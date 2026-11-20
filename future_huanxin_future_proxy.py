@@ -116,6 +116,139 @@ def usage_total(usage: dict[str, Any] | None) -> int:
     return int(usage.get("prompt_tokens") or 0) + int(usage.get("completion_tokens") or 0)
 
 
+_TELEMETRY_LOCK = threading.Lock()
+
+
+def _cached_tokens_from_usage(usage: dict[str, Any] | None) -> int | None:
+    """Provider-reported cached prompt tokens, or None when not reported.
+
+    OpenAI-style usage carries prompt_tokens_details.cached_tokens; some
+    gateways expose cache_read_input_tokens or top-level cached_tokens.
+    """
+    if not isinstance(usage, dict):
+        return None
+    details = usage.get("prompt_tokens_details")
+    if isinstance(details, dict) and isinstance(details.get("cached_tokens"), int):
+        return details["cached_tokens"]
+    for key in ("cached_tokens", "cache_read_input_tokens"):
+        value = usage.get(key)
+        if isinstance(value, int):
+            return value
+    return None
+
+
+def _output_chars_from_blocks(blocks: list[dict[str, Any]]) -> tuple[int, int, int]:
+    """(thinking, prose, tool-argument) char sizes of a content-block list."""
+    thinking = prose = tool_args = 0
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "thinking" and isinstance(block.get("thinking"), str):
+            thinking += len(block["thinking"])
+        elif block.get("type") == "text" and isinstance(block.get("text"), str):
+            prose += len(block["text"])
+        elif block.get("type") == "tool_use":
+            tool_args += len(json.dumps(block.get("input") or {}, ensure_ascii=False, separators=(",", ":")))
+    return thinking, prose, tool_args
+
+
+def emit_token_telemetry(
+    mode: str,
+    msg_id: str,
+    model: str,
+    input_tokens: int,
+    output_tokens: int,
+    cached_tokens: int | None,
+    usage_source: str,
+    body: dict[str, Any] | None,
+    thinking_chars: int,
+    prose_chars: int,
+    tool_args_chars: int,
+) -> None:
+    """E0 token-efficiency telemetry: one JSONL line per completed exchange.
+
+    Enabled only when HUANXIN_PROXY_TOKEN_TELEMETRY names a writable file.
+    Logs the raw components of the four blueprint counters — uncached input
+    share, schema+policy tax, observation bloating, non-payload output share
+    — plus the per-request ratios computable in isolation. The observation
+    bloating ratio needs task-level aggregation (sum of tool_result_chars
+    over the final diff), so its components are logged per request. Pure
+    observation: never touches request or response bytes, and any failure
+    is swallowed so logging can never break a live exchange.
+    """
+    path = os.environ.get("HUANXIN_PROXY_TOKEN_TELEMETRY", "").strip()
+    if not path:
+        return
+    try:
+        messages = body.get("messages") if isinstance(body, dict) else None
+        messages = messages if isinstance(messages, list) else []
+        tools = body.get("tools") if isinstance(body, dict) else None
+        tools = tools if isinstance(tools, list) else []
+        system = body.get("system") if isinstance(body, dict) else None
+        messages_chars = len(json.dumps(messages, ensure_ascii=False, separators=(",", ":")))
+        tools_chars = 0
+        for tool in tools:
+            if isinstance(tool, (dict, list)):
+                tools_chars += len(json.dumps(tool, ensure_ascii=False, separators=(",", ":")))
+        if isinstance(system, str):
+            system_chars = len(system)
+        elif isinstance(system, list):
+            system_chars = len(json.dumps(system, ensure_ascii=False, separators=(",", ":")))
+        else:
+            system_chars = 0
+        tool_result_count = 0
+        tool_result_chars = 0
+        for message in messages:
+            content = message.get("content") if isinstance(message, dict) else None
+            if not isinstance(content, list):
+                continue
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "tool_result":
+                    tool_result_count += 1
+                    tool_result_chars += len(json.dumps(block, ensure_ascii=False, separators=(",", ":")))
+        uncached_input_share = None
+        if usage_source == "provider" and input_tokens > 0 and cached_tokens is not None:
+            uncached_input_share = round(max(0.0, (input_tokens - cached_tokens) / input_tokens), 4)
+        schema_policy_share = None
+        if input_tokens > 0:
+            # Same ~3.5 chars/token heuristic as estimate_tokens_from_chars.
+            schema_policy_share = round(((system_chars + tools_chars) / 3.5) / input_tokens, 4)
+        output_total_chars = thinking_chars + prose_chars + tool_args_chars
+        nonpayload_output_share = None
+        if output_total_chars > 0:
+            nonpayload_output_share = round((thinking_chars + prose_chars) / output_total_chars, 4)
+        record = {
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "id": msg_id,
+            "mode": mode,
+            "model": model,
+            "requested_stream": bool(body.get("stream")) if isinstance(body, dict) else False,
+            "usage_source": usage_source,
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "cached_tokens": cached_tokens,
+            "n_messages": len(messages),
+            "tools_count": len(tools),
+            "messages_chars": messages_chars,
+            "system_chars": system_chars,
+            "tools_chars": tools_chars,
+            "tool_result_count": tool_result_count,
+            "tool_result_chars": tool_result_chars,
+            "thinking_chars": thinking_chars,
+            "prose_chars": prose_chars,
+            "tool_args_chars": tool_args_chars,
+            "uncached_input_share": uncached_input_share,
+            "schema_policy_share": schema_policy_share,
+            "nonpayload_output_share": nonpayload_output_share,
+        }
+        line = json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
+        with _TELEMETRY_LOCK:
+            with open(path, "a", encoding="utf-8") as handle:
+                handle.write(line)
+    except Exception:
+        pass
+
+
 def append_text_message(messages: list[dict[str, Any]], role: str, text: str) -> None:
     if text:
         messages.append({"role": role, "content": text})
@@ -1115,6 +1248,23 @@ def future_response(server: ThreadingHTTPServer, body: dict[str, Any], upstream:
             "output_tokens": output_tokens,
         },
     }
+    # E0 token-efficiency telemetry: log the raw counter components after the
+    # usage resolution above (provider usage when present, else the estimate).
+    try:
+        usage_source = "provider" if input_tokens + output_tokens > 0 and usage else "estimated"
+        emit_token_telemetry(
+            "buffered",
+            str(result["id"]),
+            str(result.get("model") or ""),
+            input_tokens,
+            output_tokens,
+            _cached_tokens_from_usage(usage),
+            usage_source,
+            body,
+            *_output_chars_from_blocks(content_blocks),
+        )
+    except Exception:
+        pass
     return result
 
 
@@ -1127,7 +1277,7 @@ class FutureStreamWriter:
     treats as a dropped/failed request on the next turn).
     """
 
-    def __init__(self, handler: BaseHTTPRequestHandler, msg_id: str, model: str, tool_names: list[str] | None = None, prompt_text: str = "") -> None:
+    def __init__(self, handler: BaseHTTPRequestHandler, msg_id: str, model: str, tool_names: list[str] | None = None, prompt_text: str = "", body: dict[str, Any] | None = None) -> None:
         self.handler = handler
         self.msg_id = msg_id
         self.model = model
@@ -1148,6 +1298,10 @@ class FutureStreamWriter:
         # usage we emit; all-zero usage makes its context look ~0 tokens so
         # autocompact never fires and sessions die past the real window.
         self.prompt_text = prompt_text if isinstance(prompt_text, str) else ""
+        # Request body kept for E0 token telemetry in finish(): the counter
+        # components (messages/system/tools char sizes, tool_result chars)
+        # are read from it after the stream completes.
+        self.body = body
         self.last_write = time.monotonic()
 
     def _send(self, event_type: str, data: dict[str, Any]) -> None:
@@ -1365,6 +1519,32 @@ class FutureStreamWriter:
             # as empty end_turn responses).
             input_tokens = estimate_tokens_from_chars(self.prompt_text)
             output_tokens = sum(estimate_tokens_from_chars(text) for text in self.text_parts)
+        # E0 token-efficiency telemetry: log the raw counter components after
+        # the usage resolution above (provider usage when present, else the
+        # estimate). text_parts holds prose + reasoning + tool arguments, so
+        # prose is the remainder once thinking and tool args are subtracted.
+        # Placed before the final sends so telemetry still emits if the client
+        # connection drops mid-write.
+        try:
+            thinking_chars = sum(len(part) for part in self.reasoning_buffer)
+            tool_args_chars = sum(len("".join(block["arguments"])) for block in self.tool_blocks.values())
+            prose_chars = sum(len(part) for part in self.text_parts) - thinking_chars - tool_args_chars
+            usage_source = "provider" if input_tokens + output_tokens > 0 and usage else "estimated"
+            emit_token_telemetry(
+                "stream",
+                self.msg_id,
+                self.model,
+                input_tokens,
+                output_tokens,
+                _cached_tokens_from_usage(usage),
+                usage_source,
+                self.body,
+                thinking_chars,
+                prose_chars,
+                tool_args_chars,
+            )
+        except Exception:
+            pass
         self._send(
             "message_delta",
             {
@@ -1669,7 +1849,7 @@ class Handler(BaseHTTPRequestHandler):
             prompt_text += json.dumps(tool, ensure_ascii=False, separators=(",", ":"))
         if isinstance(body.get("system"), str):
             prompt_text += body["system"]
-        writer = FutureStreamWriter(self, f"msg_{uuid.uuid4().hex}", str(getattr(server, "model_name", "")), request_tool_names, prompt_text)
+        writer = FutureStreamWriter(self, f"msg_{uuid.uuid4().hex}", str(getattr(server, "model_name", "")), request_tool_names, prompt_text, body)
         line_count = self._relay_stream(resp, writer, connect_timeout)
         if _DEBUG_LOG_PATH:
             debug_log(
