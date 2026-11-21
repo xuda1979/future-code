@@ -1,0 +1,120 @@
+{
+ "schema": 1,
+ "arms": {
+  "A_baseline": "client truncation policy (50k per-result / 32k per-message caps; never fired \u2014 corpus under caps)",
+  "B_distiller": "e4_distiller.DistillSession (deterministic, fail-safe)"
+ },
+ "token_rule": "int(len/3.5)+1",
+ "per_fixture": [
+  {
+   "id": "bun_test_pass",
+   "is_fail": false,
+   "baseline_chars": 919,
+   "distilled_chars": 88,
+   "baseline_tokens": 263,
+   "distilled_tokens": 26,
+   "verbatim": false
+  },
+  {
+   "id": "pytest_repo_pass",
+   "is_fail": false,
+   "baseline_chars": 103,
+   "distilled_chars": 39,
+   "baseline_tokens": 30,
+   "distilled_tokens": 12,
+   "verbatim": false
+  },
+  {
+   "id": "bun_test_fail",
+   "is_fail": true,
+   "baseline_chars": 582,
+   "distilled_chars": 455,
+   "baseline_tokens": 167,
+   "distilled_tokens": 131,
+   "verbatim": false
+  },
+  {
+   "id": "pytest_fail",
+   "is_fail": true,
+   "baseline_chars": 1328,
+   "distilled_chars": 1022,
+   "baseline_tokens": 380,
+   "distilled_tokens": 293,
+   "verbatim": false
+  },
+  {
+   "id": "chip_pass",
+   "is_fail": false,
+   "baseline_chars": 2936,
+   "distilled_chars": 112,
+   "baseline_tokens": 839,
+   "distilled_tokens": 33,
+   "verbatim": false
+  },
+  {
+   "id": "chip_fail",
+   "is_fail": true,
+   "baseline_chars": 2716,
+   "distilled_chars": 340,
+   "baseline_tokens": 777,
+   "distilled_tokens": 98,
+   "verbatim": false
+  },
+  {
+   "id": "read_first",
+   "is_fail": false,
+   "baseline_chars": 2631,
+   "distilled_chars": 2631,
+   "baseline_tokens": 752,
+   "distilled_tokens": 752,
+   "verbatim": true
+  },
+  {
+   "id": "read_second",
+   "is_fail": false,
+   "baseline_chars": 2631,
+   "distilled_chars": 150,
+   "baseline_tokens": 752,
+   "distilled_tokens": 43,
+   "verbatim": false
+  },
+  {
+   "id": "grep_requested",
+   "is_fail": false,
+   "baseline_chars": 635,
+   "distilled_chars": 635,
+   "baseline_tokens": 182,
+   "distilled_tokens": 182,
+   "verbatim": true
+  },
+  {
+   "id": "unknown_cmd_pass",
+   "is_fail": false,
+   "baseline_chars": 26,
+   "distilled_chars": 26,
+   "baseline_tokens": 8,
+   "distilled_tokens": 8,
+   "verbatim": true
+  }
+ ],
+ "totals": {
+  "baseline_chars": 14507,
+  "distilled_chars": 5498,
+  "char_drop_pct": 62.1,
+  "baseline_tokens": 4150,
+  "distilled_tokens": 1578,
+  "token_drop_pct": 62.0
+ },
+ "recall": {
+  "kept": 10,
+  "total": 10
+ },
+ "gates": {
+  "G1_design_intent": "pass",
+  "G2_recall": "pass",
+  "G3_passthrough": "pass",
+  "G4_failsafe_controls": "pass",
+  "G5_no_inflation": "pass"
+ },
+ "ship_bar_offline": "PASS"
+}
