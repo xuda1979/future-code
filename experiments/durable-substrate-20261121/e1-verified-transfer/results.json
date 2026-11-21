@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "question": "Does verified chunked transfer + shell lint beat size-check-only + no lint at catching silent corruption (the 315000-vs-315205 class) without false rejects?",
+  "arms": {
+    "A": "plain write + size check only, no lint",
+    "B": "chunkPayload+verifyChunks verifiedWrite + shellLint"
+  },
+  "rows": [
+    {
+      "i": 0,
+      "kind": "truncate",
+      "detectedA": 1,
+      "detectedB": 1
+    },
+    {
+      "i": 1,
+      "kind": "grow",
+      "detectedA": 1,
+      "detectedB": 1
+    },
+    {
+      "i": 2,
+      "kind": "flip",
+      "detectedA": 0,
+      "detectedB": 1
+    },
+    {
+      "i": 3,
+      "kind": "fill",
+      "detectedA": 0,
+      "detectedB": 1
+    },
+    {
+      "i": 4,
+      "kind": "truncate",
+      "detectedA": 1,
+      "detectedB": 1
+    },
+    {
+      "i": 5,
+      "kind": "grow",
+      "detectedA": 1,
+      "detectedB": 1
+    },
+    {
+      "i": 6,
+      "kind": "flip",
+      "detectedA": 0,
+      "detectedB": 1
+    },
+    {
+      "i": 7,
+      "kind": "fill",
+      "detectedA": 0,
+      "detectedB": 1
+    }
+  ],
+  "summary": {
+    "corruptionsPlanted": 200,
+    "corruptionDetectionA": 0.5,
+    "corruptionDetectionB": 1,
+    "detectionByKind": {
+      "A": {
+        "truncate": 50,
+        "grow": 50,
+        "flip": 0,
+        "fill": 0
+      },
+      "B": {
+        "truncate": 50,
+        "grow": 50,
+        "flip": 50,
+        "fill": 50
+      }
+    },
+    "cleanTransfers": 1000,
+    "falseRejectsA": 0,
+    "falseRejectsB": 0,
+    "lintRecall": 1,
+    "lintFalsePositiveRate": 0
+  }
+}

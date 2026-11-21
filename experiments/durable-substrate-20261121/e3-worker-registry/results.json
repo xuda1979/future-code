@@ -1,0 +1,99 @@
+{
+  "schema": 1,
+  "question": "After a supervisor kill -9, does the durable WorkerRegistry reconstruct the fleet, detect stale workers within one heartbeat window, and show every output tail where markdown+ps reconstruction cannot?",
+  "arms": {
+    "A": "keepalive.md parse + ps",
+    "B": "WorkerRegistry (StateStore-backed)"
+  },
+  "rows": [
+    {
+      "name": "worker-00",
+      "status": "running",
+      "stale": true,
+      "ageMs": 5000
+    },
+    {
+      "name": "worker-01",
+      "status": "running",
+      "stale": false,
+      "ageMs": 4
+    },
+    {
+      "name": "worker-02",
+      "status": "running",
+      "stale": true,
+      "ageMs": 5000
+    },
+    {
+      "name": "worker-03",
+      "status": "running",
+      "stale": false,
+      "ageMs": 4
+    },
+    {
+      "name": "worker-04",
+      "status": "running",
+      "stale": true,
+      "ageMs": 5000
+    },
+    {
+      "name": "worker-05",
+      "status": "running",
+      "stale": false,
+      "ageMs": 4
+    },
+    {
+      "name": "worker-06",
+      "status": "running",
+      "stale": true,
+      "ageMs": 5000
+    },
+    {
+      "name": "worker-07",
+      "status": "running",
+      "stale": false,
+      "ageMs": 3
+    },
+    {
+      "name": "worker-08",
+      "status": "running",
+      "stale": true,
+      "ageMs": 5000
+    },
+    {
+      "name": "worker-09",
+      "status": "running",
+      "stale": false,
+      "ageMs": 3
+    },
+    {
+      "name": "worker-10",
+      "status": "running",
+      "stale": true,
+      "ageMs": 5000
+    },
+    {
+      "name": "worker-11",
+      "status": "running",
+      "stale": false,
+      "ageMs": 1
+    }
+  ],
+  "summary": {
+    "workers": 12,
+    "reconstructionCorrectA": true,
+    "reconstructionCorrectB": true,
+    "tornTail": {
+      "baselineMisparseRisk": false,
+      "treatmentHealed": true
+    },
+    "staleDetection": {
+      "truth": 6,
+      "baselineDetected": 6,
+      "treatmentDetected": 6,
+      "baselineMatchesTruth": true,
+      "treatmentMatchesTruth": true
+    },
+    "outputTailsVisible": "12/12"
+  }
+}

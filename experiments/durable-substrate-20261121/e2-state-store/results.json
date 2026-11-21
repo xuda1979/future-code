@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "question": "Does the key-indexed StateStore beat grep-scanning a 3MB markdown append-log at latest-record lookup, at equal correctness, while surviving torn writes?",
+  "arms": {
+    "A": "markdown append-log full-file scan",
+    "B": "StateStore key index get()"
+  },
+  "rows": [
+    {
+      "lookup": 0,
+      "aMs": "32.4839",
+      "bMs": "0.1002"
+    },
+    {
+      "lookup": 1,
+      "aMs": "28.8662",
+      "bMs": "0.0092"
+    },
+    {
+      "lookup": 2,
+      "aMs": "27.4518",
+      "bMs": "0.0127"
+    },
+    {
+      "lookup": 3,
+      "aMs": "45.6306",
+      "bMs": "0.0148"
+    },
+    {
+      "lookup": 4,
+      "aMs": "28.4502",
+      "bMs": "0.0071"
+    }
+  ],
+  "summary": {
+    "fixtureMarkdownBytes": 6465620,
+    "fixtureLogBytes": 6236,
+    "lookups": 200,
+    "medianLookupMsA": 24.214,
+    "medianLookupMsB": 0.006,
+    "speedup": 4035,
+    "correctnessA": "200/200",
+    "correctnessB": "200/200",
+    "tornWrite": {
+      "baselineLatestAfterTorn": "TORN_PARTIAL_NO_NEWLINE",
+      "baselineCorrupted": true,
+      "treatmentLatestAfterTorn": "round-2999-epoch-29990-loss-0.000333-padding-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "treatmentHealed": true
+    }
+  }
+}
