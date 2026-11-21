@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "question": "Does the native CostGate block expensive actions without dry-run receipts (where no gate exists in the baseline), match the guardian's stall detection, and keep watchdog state across restart?",
+  "arms": {
+    "A": "hand-written guardian loop (spawn+read+compare)",
+    "B": "CostGate receipts + recordProgress/stalled"
+  },
+  "rows": [
+    {
+      "attempt": 0,
+      "aRan": 1,
+      "bRan": 0
+    }
+  ],
+  "summary": {
+    "attempts": 100,
+    "gateEnforcement": {
+      "ranWithoutDryRunA": 100,
+      "ranWithoutDryRunB": 0,
+      "ranWithDryRunB": 100
+    },
+    "stallCheck": {
+      "guardianCheckMs": 12.15,
+      "nativeCheckMs": 0.0741,
+      "bothDetectAfterWindow": true
+    },
+    "watchdogRestartSurvival": true
+  }
+}
