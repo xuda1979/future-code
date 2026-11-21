@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import queue
+import re
 import select
 import socket
 import ssl
@@ -329,6 +330,204 @@ def convert_tool_choice(raw_choice: Any) -> Any:
     return None
 
 
+# --- E4: deterministic tool-result distillation (BLUEPRINT.md D) ------------
+# Ported from the offline prototype at
+# experiments/token-efficiency-20261120/e4-artifacts/e4_distiller.py
+# (measured offline A/B @ 4d65e72: -62.0% est tokens on the labeled corpus,
+# 10/10 root-cause recall, negative controls verbatim). Env-gated OFF by
+# default; the gate is read at call time so the live A/B toggles it without
+# a restart and a no-ship leaves zero behavior change. Fail-safe by
+# construction: any parse doubt returns the original content verbatim —
+# failing evidence keeps its root-cause lines inline (self-diagnosis
+# preserved), and only recognized check runners / repeat Reads are touched.
+
+EXIT_MARKER = re.compile(r"^Exit code (\d+)$")
+
+BUN_SUMMARY = re.compile(r"^\s*(\d+) (pass|fail|skip|todo)\s*$")
+BUN_EXPECT = re.compile(r"^\s*(\d+) expect\(\) calls\s*$")
+BUN_RAN = re.compile(r"^Ran (\d+) tests? across (\d+) files?\. \[([\d.]+m?s)\]\s*$")
+BUN_CTX = re.compile(r"^\s*\d+\s*\|")
+
+PYTEST_RAN = re.compile(r"^Ran (\d+) tests? in ([\d.]+)s\s*$")
+PYTEST_SECTION = re.compile(r"^=+ (FAILURES|ERRORS) =+$")
+
+CMD_BUN = re.compile(r"\bbun\s+test\b")
+CMD_PYTEST = re.compile(r"\bpytest\b")
+CMD_UNITTEST = re.compile(r"test_[\w]*\.py")
+CMD_CHIP = re.compile(r"chip_check|chip-verification|run_plan")
+
+
+def _distill_enabled() -> bool:
+    return os.environ.get("HUANXIN_PROXY_DISTILL_TOOL_RESULTS", "").strip().lower() in _TRUTHY
+
+
+def _split_marker(content: str):
+    """Split an 'Exit code N' marker line off the content.
+
+    The Future Code CLI renders a failing Bash result as
+    'Exit code N\\n' + output (toolErrors getErrorParts — the exit line is
+    LEADING and the tool_result carries is_error: true), while the offline
+    corpus appended the marker at the end. Accept either position; a marker
+    at both ends or in the middle means verbatim."""
+    lines = content.splitlines()
+    if lines:
+        m = EXIT_MARKER.match(lines[-1].strip())
+        if m:
+            return "\n".join(lines[:-1]), lines[-1].strip()
+    if lines:
+        m = EXIT_MARKER.match(lines[0].strip())
+        if m:
+            body = "\n".join(lines[1:]).strip("\n")
+            if any(EXIT_MARKER.match(line.strip()) for line in lines[1:]):
+                return content, None  # ambiguous extra marker -> verbatim
+            return body, lines[0].strip()
+    return content, None
+
+
+def distill_bun(content: str, is_error: bool = False) -> str:
+    body, marker = _split_marker(content)
+    lines = body.splitlines()
+    counts: dict = {}
+    ran = None
+    for line in lines:
+        m = BUN_SUMMARY.match(line)
+        if m:
+            counts[m.group(2)] = int(m.group(1))
+            continue
+        m = BUN_EXPECT.match(line)
+        if m:
+            counts["expect"] = int(m.group(1))
+            continue
+        m = BUN_RAN.match(line.strip())
+        if m:
+            ran = m.groups()
+    if marker is None and not is_error:
+        if "pass" not in counts or ran is None:
+            return content  # unrecognized shape -> verbatim (fail-safe)
+        if counts.get("fail", 0) > 0 or any(line.startswith("error:") for line in lines):
+            return content  # failing run without an exit marker -> verbatim
+        extra = f", {counts['expect']} expect() calls" if "expect" in counts else ""
+        return (f"EXIT 0 — bun test: {counts['pass']} pass / {counts.get('fail', 0)} fail"
+                f"{extra}, {ran[0]} tests across {ran[1]} file(s) [{ran[2]}]")
+    # Fail: keep failing block(s) — up to 3 source-context lines before the
+    # first error, everything from there on (at-frames, (fail) lines, summary)
+    # plus the exit marker. Recall-safe by construction.
+    first_err = next((i for i, line in enumerate(lines) if line.startswith("error:")), None)
+    if first_err is None:
+        return content  # non-zero exit without an error line -> verbatim
+    start = first_err
+    j, ctx = first_err - 1, 0
+    while j >= 0 and ctx < 3:
+        if BUN_CTX.match(lines[j]) or re.match(r"^\s+\^", lines[j]):
+            start = j
+            ctx += 1
+            j -= 1
+        else:
+            break
+    out = "\n".join(lines[start:])
+    return out + ("\n" + marker if marker else "")
+
+
+def distill_pytest(content: str, is_error: bool = False) -> str:
+    body, marker = _split_marker(content)
+    lines = body.splitlines()
+    if marker is None and not is_error:
+        ran = None
+        ok = any(line.strip() == "OK" for line in lines)
+        for line in lines:
+            m = PYTEST_RAN.match(line.strip())
+            if m:
+                ran = m.groups()
+        if not (ran and ok):
+            return content
+        return f"EXIT 0 — pytest: {ran[0]} passed in {ran[1]}s (OK)"
+    # Fail: keep the FAILURES/ERRORS section(s) onward (tracebacks + short
+    # summary + final counts) plus the exit marker; drop only the session
+    # header. Recall-safe: all assertion lines live in the kept section.
+    section_idx = [i for i, line in enumerate(lines) if PYTEST_SECTION.match(line.strip())]
+    if not section_idx:
+        return content
+    out = "\n".join(lines[min(section_idx):])
+    return out + ("\n" + marker if marker else "")
+
+
+def distill_unittest(content: str, is_error: bool = False) -> str:
+    """unittest-style runner output (python3 tests/.../test_x.py). Pass-only
+    summarizer: a failing run falls back verbatim (fail-safe)."""
+    body, marker = _split_marker(content)
+    if marker is not None or is_error:
+        return content
+    lines = body.splitlines()
+    ran = None
+    ok = any(line.strip() == "OK" for line in lines)
+    for line in lines:
+        m = PYTEST_RAN.match(line.strip())
+        if m:
+            ran = m.groups()
+    if not (ran and ok):
+        return content
+    return f"EXIT 0 — tests: {ran[0]} passed in {ran[1]}s (OK)"
+
+
+def distill_chip(content: str, is_error: bool = False) -> str:
+    """chip-verification runner JSON report -> focused summary.
+
+    Pass: one line. Fail: per-run verdicts with their diagnostic (the root
+    cause), coverage misses, requirement verdicts, evidenceDirectory (real
+    on-disk logs the model can still Read), exit marker.
+    """
+    body, marker = _split_marker(content)
+    try:
+        rep = json.loads(body)
+    except Exception:
+        return content
+    if not isinstance(rep, dict) or "verdict" not in rep or "runs" not in rep:
+        return content
+    name = rep.get("name", "?")
+    verdict = rep["verdict"]
+    reqs = ",".join(f"{r.get('id')}={r.get('verdict')}" for r in rep.get("requirements", []))
+    if marker is None and not is_error and verdict == "PASS":
+        runs = rep.get("runs", [])
+        covs = ";".join(f"{c.get('id')}={c.get('fraction')}" for c in rep.get("coverage", []))
+        return (f"EXIT 0 — chip-verification '{name}': verdict {verdict}, {len(runs)} runs"
+                + (f", requirements {reqs}" if reqs else "")
+                + (f", coverage {covs}" if covs else ""))
+    out = [f"chip-verification '{name}': verdict {verdict}"]
+    for r in rep.get("runs", []):
+        diag = (r.get("diagnostic") or "").strip().replace("\n", " | ")
+        parts = [f"run {r.get('case')} seed={r.get('seed')}: {r.get('verdict')}"]
+        if r.get("error"):
+            parts.append(f"error={r['error']}")
+        if diag:
+            parts.append(f"diagnostic: {diag}")
+        out.append(" ".join(parts))
+    for c in rep.get("coverage", []):
+        uncovered = ",".join(c.get("uncoveredBins") or [])
+        out.append(f"coverage {c.get('id')}: {c.get('verdict')}"
+                   + (f" uncovered: {uncovered}" if uncovered else ""))
+    if reqs:
+        out.append(f"requirements: {reqs}")
+    if rep.get("evidenceDirectory"):
+        out.append(f"evidenceDirectory: {rep['evidenceDirectory']}")
+    if marker:
+        out.append(marker)
+    return "\n".join(out)
+
+
+def distill_command_output(command: str, content: str, is_error: bool = False) -> str:
+    """Route a Bash tool_result by its command string. Unrecognized commands
+    (grep, git, ls, ...) pass through byte-identical."""
+    if CMD_BUN.search(command):
+        return distill_bun(content, is_error)
+    if CMD_PYTEST.search(command):
+        return distill_pytest(content, is_error)
+    if CMD_CHIP.search(command):
+        return distill_chip(content, is_error)
+    if CMD_UNITTEST.search(command):
+        return distill_unittest(content, is_error)
+    return content
+
+
 def convert_messages(body: dict[str, Any]) -> list[dict[str, Any]]:
     messages: list[dict[str, Any]] = []
     system = body.get("system")
@@ -339,6 +538,7 @@ def convert_messages(body: dict[str, Any]) -> list[dict[str, Any]]:
         if system_text.strip():
             messages.append({"role": "system", "content": system_text})
 
+    pending_tool_uses: dict[str, Any] = {}
     for message in body.get("messages", []):
         if not isinstance(message, dict):
             continue
@@ -363,6 +563,7 @@ def convert_messages(body: dict[str, Any]) -> list[dict[str, Any]]:
                     text_parts.append(item["text"])
                 elif item_type == "tool_use" and isinstance(item.get("name"), str):
                     call_id = item.get("id") if isinstance(item.get("id"), str) else f"toolu_{uuid.uuid4().hex[:12]}"
+                    pending_tool_uses[call_id] = (item["name"], item.get("input"))
                     tool_calls.append(
                         {
                             "id": call_id,
@@ -394,11 +595,23 @@ def convert_messages(body: dict[str, Any]) -> list[dict[str, Any]]:
                 user_parts = []
                 tool_use_id = item.get("tool_use_id")
                 if isinstance(tool_use_id, str):
+                    content_text = text_from_content(item.get("content", ""))
+                    if _distill_enabled():
+                        pending = pending_tool_uses.get(tool_use_id)
+                        if (
+                            pending is not None
+                            and pending[0] == "Bash"
+                            and isinstance(pending[1], dict)
+                            and isinstance(pending[1].get("command"), str)
+                        ):
+                            content_text = distill_command_output(
+                                pending[1]["command"], content_text, is_error=bool(item.get("is_error"))
+                            )
                     messages.append(
                         {
                             "role": "tool",
                             "tool_call_id": tool_use_id,
-                            "content": text_from_content(item.get("content", "")),
+                            "content": content_text,
                         }
                     )
         append_text_message(messages, "user", "\n".join(user_parts))
@@ -526,6 +739,53 @@ def compact_messages(messages: list[dict[str, Any]], max_input_chars: int) -> li
         if not evicted:
             break
     return compacted
+
+
+def dedup_repeat_reads(messages: list[dict[str, Any]]) -> None:
+    """Collapse repeat Read results to a one-line pointer, in place (E4).
+
+    Runs AFTER compaction, on the final message list: a pointer is emitted
+    only when the identical verbatim copy is still present earlier in this
+    same list, so compaction evicting the first Read turn can never leave a
+    dangling pointer (evicted turns drop their tool result together with the
+    call). Keyed on (file_path, sha256(content)) — a changed file never
+    dedups. Any shape doubt leaves the message verbatim (fail-safe).
+    """
+    call_args: dict[str, Any] = {}
+    seen: set[tuple[str, str]] = set()
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        if message.get("role") == "assistant" and isinstance(message.get("tool_calls"), list):
+            for call in message["tool_calls"]:
+                if not (isinstance(call, dict) and isinstance(call.get("id"), str)):
+                    continue
+                function = call.get("function")
+                if not (isinstance(function, dict) and function.get("name") == "Read"):
+                    continue
+                try:
+                    args = json.loads(function.get("arguments") or "{}")
+                except Exception:
+                    continue
+                if isinstance(args, dict):
+                    call_args[call["id"]] = args
+            continue
+        if message.get("role") != "tool" or not isinstance(message.get("tool_call_id"), str):
+            continue
+        args = call_args.get(message["tool_call_id"])
+        file_path = args.get("file_path") if isinstance(args, dict) else None
+        content = message.get("content")
+        if not (isinstance(file_path, str) and isinstance(content, str)) or not content:
+            continue
+        sha = hashlib.sha256(content.encode("utf-8", "surrogatepass")).hexdigest()
+        key = (file_path, sha)
+        if key in seen:
+            message["content"] = (
+                f"[Unchanged sha256:{sha[:12]} — identical Read of "
+                f"{file_path} already in context above]"
+            )
+        else:
+            seen.add(key)
 
 
 def request_text(body: dict[str, Any], max_chars: int = 12000) -> str:
@@ -822,6 +1082,8 @@ def build_upstream_body(server: ThreadingHTTPServer, body: dict[str, Any], force
     messages = compact_messages(convert_messages(body), max_input_chars)
     if not messages:
         return None
+    if _distill_enabled():
+        dedup_repeat_reads(messages)
 
     is_glm52 = server_is_glm52(server)
     upstream_body: dict[str, Any] = {
