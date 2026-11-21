@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "tiers": {
+    "L0": {
+      "argv": ["/usr/bin/env", "bash", "-lc", "ruff check . && python -m pytest tests/test_loss_mask.py tests/test_reward.py -q --co -q"],
+      "timeoutMs": 3000,
+      "targetSeconds": 3
+    },
+    "L1": {
+      "argv": ["/usr/bin/env", "bash", "-lc", "python train.py --config configs/l1_tiny.yaml --max_steps 2 --eval_steps 1 --save_steps 1"],
+      "timeoutMs": 20000,
+      "targetSeconds": 20
+    },
+    "L2": {
+      "argv": ["/usr/bin/env", "bash", "-lc", "python adapters/llm-post-training/verify.py --audit audit/sft-qwen.json --project ."],
+      "timeoutMs": 90000,
+      "targetSeconds": 90
+    },
+    "L3": {
+      "argv": ["/usr/bin/env", "bash", "-lc", "python adapters/llm-post-training/runner.py --audit audit/sft-qwen.json --project . --argv-json '[\"python\", \"train.py\", \"--config\", \"configs/sft_qwen.yaml\"]' --log runs/current/train.log"],
+      "timeoutMs": 3600000
+    }
+  }
+}
