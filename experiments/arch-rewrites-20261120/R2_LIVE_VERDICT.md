@@ -52,3 +52,12 @@ prompt placement could interact differently with tool-selection habits).
 The one-line ship needs either (a) an A/B with the directive in the
 system prompt, or (b) an operator decision that user-prompt evidence is
 sufficient. Not shipped today; the evidence package is complete.
+
+**Resolution (2026-11-22): option (a) was executed — DECISIVE LOSS; no
+ship; item closed.** The system-prompt-placement A/B
+(`r2-systemprompt-ab.mjs`, results in `r2-systemprompt-results.json`,
+verdict in `R2_SYSTEMPROMPT_VERDICT.md`) measured treatment 26.00 round
+trips vs baseline 13.67 (1.9× WORSE), 10.33 vs 4.67 tools, 135.1 vs
+63.5 s wall, correctness parity within noise. The user-prompt win
+reverses under system-prompt placement; per the experiment-gated rule
+the directive does NOT go into `src/constants/prompts.ts`.

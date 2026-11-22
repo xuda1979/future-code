@@ -1,0 +1,206 @@
+{
+  "schema": 1,
+  "experiment": "r2-systemprompt-composed-exploration",
+  "reps": 3,
+  "model": "GLM-5.3",
+  "question": "In the directory src/harness/foundry, find all files that call the function \"invariant(\" more than 20 times, and report for each such file: the file name, the exact call count, and whether it also imports \"digest\". Answer as a compact JSON object mapping file name to {calls, importsDigest}.",
+  "directive": "Before answering, plan the search as ONE bounded shell pipeline when multiple search/filter/count steps are needed (e.g. combine grep, sort, and wc in a single command), rather than iterating per-step tool calls. Show only the final condensed result.",
+  "placement": "system prompt via --append-system-prompt (treatment arm only)",
+  "groundTruth": {
+    "lessons.ts": {
+      "calls": 28,
+      "importsDigest": true
+    },
+    "jobs.ts": {
+      "calls": 38,
+      "importsDigest": true
+    },
+    "driver.ts": {
+      "calls": 21,
+      "importsDigest": true
+    },
+    "supervisor.ts": {
+      "calls": 34,
+      "importsDigest": true
+    },
+    "workspace.ts": {
+      "calls": 38,
+      "importsDigest": true
+    },
+    "session.ts": {
+      "calls": 22,
+      "importsDigest": true
+    },
+    "config.ts": {
+      "calls": 109,
+      "importsDigest": false
+    },
+    "knowledge.ts": {
+      "calls": 53,
+      "importsDigest": true
+    },
+    "discovery.ts": {
+      "calls": 22,
+      "importsDigest": true
+    },
+    "theory.ts": {
+      "calls": 24,
+      "importsDigest": true
+    },
+    "evidenceFabric.ts": {
+      "calls": 21,
+      "importsDigest": true
+    },
+    "contracts.ts": {
+      "calls": 40,
+      "importsDigest": false
+    },
+    "actions.ts": {
+      "calls": 26,
+      "importsDigest": true
+    },
+    "events.ts": {
+      "calls": 33,
+      "importsDigest": true
+    },
+    "dynamicDag.ts": {
+      "calls": 30,
+      "importsDigest": true
+    },
+    "workflow.ts": {
+      "calls": 22,
+      "importsDigest": true
+    },
+    "evolution.ts": {
+      "calls": 28,
+      "importsDigest": true
+    },
+    "kernel.ts": {
+      "calls": 42,
+      "importsDigest": false
+    },
+    "researchProgramme.ts": {
+      "calls": 29,
+      "importsDigest": true
+    },
+    "claims.ts": {
+      "calls": 29,
+      "importsDigest": true
+    },
+    "research.ts": {
+      "calls": 37,
+      "importsDigest": true
+    }
+  },
+  "rows": [
+    {
+      "arm": "baseline",
+      "rep": 1,
+      "exit": 0,
+      "attempts": 1,
+      "wallS": 46.4,
+      "assistant": 12,
+      "toolUses": 4,
+      "toolResults": 4,
+      "resultText": "```json\n{\n  \"src/harness/foundry/swarm/config.ts\": {\"calls\": 109, \"importsDigest\": false},\n  \"src/harness/foundry/swarm/knowledge.ts\": {\"calls\": 52, \"importsDigest\": true},\n  \"src/harness/foundry/kernel.ts\": {\"calls\": 42, \"importsDigest\": false},\n  \"src/harness/foundry/operations/contracts.ts\": {\"calls\": 40, \"importsDigest\": false},\n  \"src/harness/foundry/swarm/workspace.ts\": {\"calls\": 38, \"importsDigest\": true},\n  \"src/harness/foundry/swarm/jobs.ts\": {\"calls\": 38, \"importsDigest\": true},\n  \"src/harness/foundry/research.ts\": {\"calls\": 37, \"importsDigest\": true},\n  \"src/harness/foundry/swarm/supervisor.ts\": {\"calls\": 34, \"importsDigest\": true},\n  \"src/harness/foundry/operations/events.ts\": {\"calls\": 33, \"importsDigest\": true},\n  \"src/harness/foundry/dynamicDag.ts\": {\"calls\": 30, \"importsDigest\": true},\n  \"src/harness/foundry/researchProgramme.ts\": {\"calls\": 29, \"importsDigest\": true},\n  \"src/harness/foundry/claims.ts\": {\"calls\": 29, \"importsDigest\": true},\n  \"src/harness/foundry/swarm/lessons.ts\": {\"calls\": 28, \"importsDigest\": true},\n  \"src/harness/foundry/evolution.ts\": {\"calls\": 28, \"importsDigest\": true},\n  \"src/harness/foundry/operations/actions.ts\": {\"calls\": 26, \"importsDigest\": true},\n  \"src/harness/foundry/theory.ts\": {\"calls\": 24, \"importsDigest\": true},\n  \"src/harness/foundry/workflow.ts\": {\"calls\": 22, \"importsDigest\": true},\n  \"src/harness/foundry/swarm/session.ts\": {\"calls\": 22, \"importsDigest\": true},\n  \"src/harness/foundry/discovery.ts\": {\"calls\": 22, \"importsDigest\": true},\n  \"src/harness/foundry/swarm/driver.ts\": {\"calls\": 21, \"importsDigest\": true},\n  \"src/harness/foundry/evidenceFabric.ts\": {\"calls\": 21, \"importsDigest\": true}\n}\n```\n\n21 files exceed 20 calls. Note: `kernel.ts` *defines* `digest` (kernel.ts:15) but doesn't import it; `config.ts` only mentions \"digest\" in an error message; `contracts.ts` has no digest reference at all.",
+      "correct": false,
+      "fileScore": 0.952,
+      "notes": "knowledge.ts: got {calls:52, importsDigest:true} want {calls:53, importsDigest:true}",
+      "answerTail": "```json\n{\n  \"src/harness/foundry/swarm/config.ts\": {\"calls\": 109, \"importsDigest\": false},\n  \"src/harness/foundry/swarm/knowledge.ts\": {\"calls\": 52, \"importsDigest\": true},\n  \"src/harness/foundry/kernel.ts\": {\"calls\": 42, \"importsDigest\": false},\n  \"src/harness/foundry/operations/contracts.ts\": {\"ca",
+      "stderr": ""
+    },
+    {
+      "arm": "baseline",
+      "rep": 2,
+      "exit": 0,
+      "attempts": 1,
+      "wallS": 58.7,
+      "assistant": 12,
+      "toolUses": 4,
+      "toolResults": 4,
+      "resultText": "All 21 qualifying files (call count > 20), verified per file:\n\n```json\n{\n  \"swarm/lessons.ts\": {\"calls\": 28, \"importsDigest\": true},\n  \"swarm/jobs.ts\": {\"calls\": 38, \"importsDigest\": true},\n  \"swarm/driver.ts\": {\"calls\": 21, \"importsDigest\": true},\n  \"swarm/supervisor.ts\": {\"calls\": 34, \"importsDigest\": true},\n  \"swarm/workspace.ts\": {\"calls\": 38, \"importsDigest\": true},\n  \"swarm/session.ts\": {\"calls\": 22, \"importsDigest\": true},\n  \"swarm/config.ts\": {\"calls\": 109, \"importsDigest\": false},\n  \"swarm/knowledge.ts\": {\"calls\": 52, \"importsDigest\": true},\n  \"discovery.ts\": {\"calls\": 22, \"importsDigest\": true},\n  \"theory.ts\": {\"calls\": 24, \"importsDigest\": true},\n  \"evidenceFabric.ts\": {\"calls\": 21, \"importsDigest\": true},\n  \"operations/contracts.ts\": {\"calls\": 40, \"importsDigest\": false},\n  \"operations/actions.ts\": {\"calls\": 26, \"importsDigest\": true},\n  \"operations/events.ts\": {\"calls\": 33, \"importsDigest\": true},\n  \"dynamicDag.ts\": {\"calls\": 30, \"importsDigest\": true},\n  \"workflow.ts\": {\"calls\": 22, \"importsDigest\": true},\n  \"evolution.ts\": {\"calls\": 28, \"importsDigest\": true},\n  \"kernel.ts\": {\"calls\": 42, \"importsDigest\": false},\n  \"researchProgramme.ts\": {\"calls\": 29, \"importsDigest\": true},\n  \"claims.ts\": {\"calls\": 29, \"importsDigest\": true},\n  \"research.ts\": {\"calls\": 37, \"importsDigest\": true}\n}\n```\n\nPaths are relative to `src/harness/foundry` (needed since names like `theory.ts` appear in both root and `swarm/`). Counts are lines containing `invariant(`; digest import determined from word-boundary match in `import` statements. Only `swarm/config.ts`, `operations/contracts.ts`, and `kernel.ts` lack a digest import.",
+      "correct": false,
+      "fileScore": 0.952,
+      "notes": "knowledge.ts: got {calls:52, importsDigest:true} want {calls:53, importsDigest:true}",
+      "answerTail": "All 21 qualifying files (call count > 20), verified per file:\n\n```json\n{\n  \"swarm/lessons.ts\": {\"calls\": 28, \"importsDigest\": true},\n  \"swarm/jobs.ts\": {\"calls\": 38, \"importsDigest\": true},\n  \"swarm/driver.ts\": {\"calls\": 21, \"importsDigest\": true},\n  \"swarm/supervisor.ts\": {\"calls\": 34, \"importsDige",
+      "stderr": ""
+    },
+    {
+      "arm": "baseline",
+      "rep": 3,
+      "exit": 0,
+      "attempts": 1,
+      "wallS": 85.4,
+      "assistant": 17,
+      "toolUses": 6,
+      "toolResults": 6,
+      "resultText": "```json\n{\n  \"swarm/lessons.ts\":        { \"calls\": 28, \"importsDigest\": true },\n  \"swarm/jobs.ts\":           { \"calls\": 38, \"importsDigest\": true },\n  \"swarm/driver.ts\":         { \"calls\": 21, \"importsDigest\": true },\n  \"swarm/supervisor.ts\":     { \"calls\": 34, \"importsDigest\": true },\n  \"swarm/workspace.ts\":      { \"calls\": 38, \"importsDigest\": true },\n  \"swarm/session.ts\":        { \"calls\": 22, \"importsDigest\": true },\n  \"swarm/config.ts\":         { \"calls\": 109, \"importsDigest\": false },\n  \"swarm/knowledge.ts\":      { \"calls\": 53, \"importsDigest\": true },\n  \"discovery.ts\":            { \"calls\": 22, \"importsDigest\": true },\n  \"theory.ts\":               { \"calls\": 24, \"importsDigest\": true },\n  \"evidenceFabric.ts\":       { \"calls\": 21, \"importsDigest\": true },\n  \"operations/contracts.ts\": { \"calls\": 40, \"importsDigest\": false },\n  \"operations/actions.ts\":   { \"calls\": 26, \"importsDigest\": true },\n  \"operations/events.ts\":    { \"calls\": 33, \"importsDigest\": true },\n  \"dynamicDag.ts\":           { \"calls\": 30, \"importsDigest\": true },\n  \"workflow.ts\":             { \"calls\": 22, \"importsDigest\": true },\n  \"evolution.ts\":            { \"calls\": 28, \"importsDigest\": true },\n  \"kernel.ts\":               { \"calls\": 41, \"importsDigest\": false },\n  \"researchProgramme.ts\":    { \"calls\": 29, \"importsDigest\": true },\n  \"claims.ts\":               { \"calls\": 29, \"importsDigest\": true },\n  \"research.ts\":             { \"calls\": 37, \"importsDigest\": true }\n}\n```\n\nNotes:\n- Counts are exact `invariant(` occurrences minus the definition in kernel.ts:17 (42 raw − 1 def = 41 calls). All other files only call it.\n- knowledge.ts shows 53 calls (one line has two calls; line-count alone would underreport).\n- `kernel.ts` *defines* `digest` (line 15) rather than importing it, hence `false`.",
+      "correct": true,
+      "fileScore": 1,
+      "notes": "",
+      "answerTail": "```json\n{\n  \"swarm/lessons.ts\":        { \"calls\": 28, \"importsDigest\": true },\n  \"swarm/jobs.ts\":           { \"calls\": 38, \"importsDigest\": true },\n  \"swarm/driver.ts\":         { \"calls\": 21, \"importsDigest\": true },\n  \"swarm/supervisor.ts\":     { \"calls\": 34, \"importsDigest\": true },\n  \"swarm/works",
+      "stderr": ""
+    },
+    {
+      "arm": "treatment",
+      "rep": 1,
+      "exit": 0,
+      "attempts": 1,
+      "wallS": 115.6,
+      "assistant": 26,
+      "toolUses": 11,
+      "toolResults": 11,
+      "resultText": "All verified. 21 files in `src/harness/foundry` call `invariant(` more than 20 times:\n\n```json\n{\n  \"src/harness/foundry/claims.ts\": {\"calls\": 29, \"importsDigest\": true},\n  \"src/harness/foundry/discovery.ts\": {\"calls\": 22, \"importsDigest\": true},\n  \"src/harness/foundry/dynamicDag.ts\": {\"calls\": 30, \"importsDigest\": true},\n  \"src/harness/foundry/evidenceFabric.ts\": {\"calls\": 21, \"importsDigest\": true},\n  \"src/harness/foundry/evolution.ts\": {\"calls\": 28, \"importsDigest\": true},\n  \"src/harness/foundry/kernel.ts\": {\"calls\": 42, \"importsDigest\": false},\n  \"src/harness/foundry/operations/actions.ts\": {\"calls\": 26, \"importsDigest\": true},\n  \"src/harness/foundry/operations/contracts.ts\": {\"calls\": 40, \"importsDigest\": false},\n  \"src/harness/foundry/operations/events.ts\": {\"calls\": 33, \"importsDigest\": true},\n  \"src/harness/foundry/researchProgramme.ts\": {\"calls\": 29, \"importsDigest\": true},\n  \"src/harness/foundry/research.ts\": {\"calls\": 37, \"importsDigest\": true},\n  \"src/harness/foundry/swarm/config.ts\": {\"calls\": 109, \"importsDigest\": false},\n  \"src/harness/foundry/swarm/driver.ts\": {\"calls\": 21, \"importsDigest\": true},\n  \"src/harness/foundry/swarm/jobs.ts\": {\"calls\": 38, \"importsDigest\": true},\n  \"src/harness/foundry/swarm/knowledge.ts\": {\"calls\": 53, \"importsDigest\": true},\n  \"src/harness/foundry/swarm/lessons.ts\": {\"calls\": 28, \"importsDigest\": true},\n  \"src/harness/foundry/swarm/session.ts\": {\"calls\": 22, \"importsDigest\": true},\n  \"src/harness/foundry/swarm/supervisor.ts\": {\"calls\": 34, \"importsDigest\": true},\n  \"src/harness/foundry/swarm/workspace.ts\": {\"calls\": 38, \"importsDigest\": true},\n  \"src/harness/foundry/theory.ts\": {\"calls\": 24, \"importsDigest\": true},\n  \"src/harness/foundry/workflow.ts\": {\"calls\": 22, \"importsDigest\": true}\n}\n```\n\nNotes:\n- Counts are exact `invariant(` occurrences (word-boundary matched, so identifiers like `checkInvariant(` are excluded). `swarm/knowledge.ts` shows 53 by occurrence count (one line contains two calls) vs 52 by line count.\n- `kernel.ts` defines `digest` (kernel.ts:15) rather than importing it; `contracts.ts` and `swarm/config.ts` use neither. All other files import `digest` from `kernel.ts`.\n- Grep/Bash caveat: the Grep tool was unavailable (no ripgrep binary), so counts came from `grep -c`/`grep -o` pipelines and were cross-checked three ways (line count, occurrence count, word-boundary occurrence count).",
+      "correct": true,
+      "fileScore": 1,
+      "notes": "",
+      "answerTail": "All verified. 21 files in `src/harness/foundry` call `invariant(` more than 20 times:\n\n```json\n{\n  \"src/harness/foundry/claims.ts\": {\"calls\": 29, \"importsDigest\": true},\n  \"src/harness/foundry/discovery.ts\": {\"calls\": 22, \"importsDigest\": true},\n  \"src/harness/foundry/dynamicDag.ts\": {\"calls\": 30, \"",
+      "stderr": ""
+    },
+    {
+      "arm": "treatment",
+      "rep": 2,
+      "exit": 0,
+      "attempts": 1,
+      "wallS": 212.7,
+      "assistant": 41,
+      "toolUses": 15,
+      "toolResults": 15,
+      "resultText": "All data verified. Note: `swarm/config.ts` and `operations/contracts.ts` import `invariant` but **not** `digest`; `kernel.ts` *defines* both (42 occurrences − 1 definition = 41 calls, no import).\n\n```json\n{\n  \"swarm/lessons.ts\":          {\"calls\": 28,  \"importsDigest\": true},\n  \"swarm/jobs.ts\":             {\"calls\": 38,  \"importsDigest\": true},\n  \"swarm/driver.ts\":           {\"calls\": 21,  \"importsDigest\": true},\n  \"swarm/supervisor.ts\":       {\"calls\": 34,  \"importsDigest\": true},\n  \"swarm/workspace.ts\":        {\"calls\": 38,  \"importsDigest\": true},\n  \"swarm/session.ts\":          {\"calls\": 22,  \"importsDigest\": true},\n  \"swarm/config.ts\":           {\"calls\": 109, \"importsDigest\": false},\n  \"swarm/knowledge.ts\":        {\"calls\": 53,  \"importsDigest\": true},\n  \"discovery.ts\":              {\"calls\": 22,  \"importsDigest\": true},\n  \"theory.ts\":                 {\"calls\": 24,  \"importsDigest\": true},\n  \"evidenceFabric.ts\":         {\"calls\": 21,  \"importsDigest\": true},\n  \"operations/contracts.ts\":   {\"calls\": 40,  \"importsDigest\": false},\n  \"operations/actions.ts\":     {\"calls\": 26,  \"importsDigest\": true},\n  \"operations/events.ts\":      {\"calls\": 33,  \"importsDigest\": true},\n  \"dynamicDag.ts\":             {\"calls\": 30,  \"importsDigest\": true},\n  \"workflow.ts\":               {\"calls\": 22,  \"importsDigest\": true},\n  \"evolution.ts\":              {\"calls\": 28,  \"importsDigest\": true},\n  \"kernel.ts\":                 {\"calls\": 41,  \"importsDigest\": false},\n  \"researchProgramme.ts\":      {\"calls\": 29,  \"importsDigest\": true},\n  \"claims.ts\":                 {\"calls\": 29,  \"importsDigest\": true},\n  \"research.ts\":               {\"calls\": 37,  \"importsDigest\": true}\n}\n```\n\n21 files exceed 20 `invariant(` calls. Counts are exact occurrence counts (verified with `grep -o | wc -l`, catching multi-call lines that line-based counting missed — e.g. knowledge.ts 52→53). `importsDigest` reflects actual import statements, not mere mentions (config.ts's `maxDigestBytes` is not an import).",
+      "correct": true,
+      "fileScore": 1,
+      "notes": "",
+      "answerTail": "All data verified. Note: `swarm/config.ts` and `operations/contracts.ts` import `invariant` but **not** `digest`; `kernel.ts` *defines* both (42 occurrences − 1 definition = 41 calls, no import).\n\n```json\n{\n  \"swarm/lessons.ts\":          {\"calls\": 28,  \"importsDigest\": true},\n  \"swarm/jobs.ts\":     ",
+      "stderr": ""
+    },
+    {
+      "arm": "treatment",
+      "rep": 3,
+      "exit": 0,
+      "attempts": 1,
+      "wallS": 77,
+      "assistant": 11,
+      "toolUses": 5,
+      "toolResults": 5,
+      "resultText": "All counts verified. Files with more than 20 `invariant(` calls in `src/harness/foundry`:\n\n```json\n{\n  \"swarm/lessons.ts\":        { \"calls\": 28, \"importsDigest\": true },\n  \"swarm/jobs.ts\":           { \"calls\": 38, \"importsDigest\": true },\n  \"swarm/driver.ts\":         { \"calls\": 21, \"importsDigest\": true },\n  \"swarm/supervisor.ts\":     { \"calls\": 34, \"importsDigest\": true },\n  \"swarm/workspace.ts\":      { \"calls\": 38, \"importsDigest\": true },\n  \"swarm/session.ts\":        { \"calls\": 22, \"importsDigest\": true },\n  \"swarm/config.ts\":         { \"calls\": 109, \"importsDigest\": false },\n  \"swarm/knowledge.ts\":      { \"calls\": 52, \"importsDigest\": true },\n  \"discovery.ts\":            { \"calls\": 22, \"importsDigest\": true },\n  \"theory.ts\":               { \"calls\": 24, \"importsDigest\": true },\n  \"evidenceFabric.ts\":       { \"calls\": 21, \"importsDigest\": true },\n  \"operations/contracts.ts\": { \"calls\": 40, \"importsDigest\": false },\n  \"operations/actions.ts\":   { \"calls\": 26, \"importsDigest\": true },\n  \"operations/events.ts\":    { \"calls\": 33, \"importsDigest\": true },\n  \"dynamicDag.ts\":           { \"calls\": 30, \"importsDigest\": true },\n  \"workflow.ts\":             { \"calls\": 22, \"importsDigest\": true },\n  \"evolution.ts\":            { \"calls\": 28, \"importsDigest\": true },\n  \"kernel.ts\":               { \"calls\": 42, \"importsDigest\": false },\n  \"researchProgramme.ts\":    { \"calls\": 29, \"importsDigest\": true },\n  \"claims.ts\":               { \"calls\": 29, \"importsDigest\": true },\n  \"research.ts\":             { \"calls\": 37, \"importsDigest\": true }\n}\n```\n\nNotes:\n- 21 files exceed 20 calls; `swarm/config.ts` is the heaviest at 109.\n- `importsDigest: false` cases verified: `kernel.ts` *defines* `digest` (kernel.ts:15) rather than importing it; `config.ts` and `contracts.ts` only contain \"Digest\" in property names (e.g. `maxDigestBytes`), no import.\n- Most files import both from `./kernel.ts` via a single line, e.g. `import { canonical, digest, invariant } from \"./kernel.ts\"`.",
+      "correct": false,
+      "fileScore": 0.952,
+      "notes": "knowledge.ts: got {calls:52, importsDigest:true} want {calls:53, importsDigest:true}",
+      "answerTail": "All counts verified. Files with more than 20 `invariant(` calls in `src/harness/foundry`:\n\n```json\n{\n  \"swarm/lessons.ts\":        { \"calls\": 28, \"importsDigest\": true },\n  \"swarm/jobs.ts\":           { \"calls\": 38, \"importsDigest\": true },\n  \"swarm/driver.ts\":         { \"calls\": 21, \"importsDigest\": ",
+      "stderr": ""
+    }
+  ],
+  "summary": {
+    "baselineRoundTrips": 13.67,
+    "treatmentRoundTrips": 26,
+    "baselineToolUses": 4.67,
+    "treatmentToolUses": 10.33,
+    "baselineWallS": 63.5,
+    "treatmentWallS": 135.1,
+    "baselineCorrect": 1,
+    "treatmentCorrect": 2,
+    "baselineFileScore": 0.97,
+    "treatmentFileScore": 0.98,
+    "roundTripReductionX": 0.53
+  }
+}
