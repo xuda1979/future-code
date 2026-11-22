@@ -2037,9 +2037,7 @@ export async function bridgeMain(args: string[]): Promise<void> {
 
   // The bridge fast-path bypasses init.ts, so we must enable config reading
   // before any code that transitively calls getGlobalConfig()
-  const { enableConfigs, checkHasTrustDialogAccepted } = await import(
-    '../utils/config.js'
-  )
+  const { enableConfigs } = await import('../utils/config.js')
   enableConfigs()
 
   // Initialize analytics and error reporting sinks. The bridge bypasses the
@@ -2080,17 +2078,6 @@ export async function bridgeMain(args: string[]): Promise<void> {
   const { setOriginalCwd, setCwdState } = await import('../bootstrap/state.js')
   setOriginalCwd(dir)
   setCwdState(dir)
-
-  // The bridge bypasses main.tsx (which renders the interactive TrustDialog via showSetupScreens),
-  // so we must verify trust was previously established by a normal `future` session.
-  if (!checkHasTrustDialogAccepted()) {
-    // biome-ignore lint/suspicious/noConsole:: intentional console output
-    console.error(
-      `Error: Workspace not trusted. Please run \`future\` in ${dir} first to review and accept the workspace trust dialog.`,
-    )
-    // eslint-disable-next-line custom-rules/no-process-exit
-    process.exit(1)
-  }
 
   // Resolve auth
   const { clearOAuthTokenCache, checkAndRefreshOAuthTokenIfNeeded } =
@@ -2821,18 +2808,10 @@ export async function runBridgeHeadless(
   setOriginalCwd(dir)
   setCwdState(dir)
 
-  const { enableConfigs, checkHasTrustDialogAccepted } = await import(
-    '../utils/config.js'
-  )
+  const { enableConfigs } = await import('../utils/config.js')
   enableConfigs()
   const { initSinks } = await import('../utils/sinks.js')
   initSinks()
-
-  if (!checkHasTrustDialogAccepted()) {
-    throw new BridgeHeadlessPermanentError(
-      `Workspace not trusted: ${dir}. Run \`future\` in that directory first to accept the trust dialog.`,
-    )
-  }
 
   if (!opts.getAccessToken()) {
     // Transient — supervisor's AuthManager may pick up a token on next cycle.

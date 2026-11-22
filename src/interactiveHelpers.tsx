@@ -18,8 +18,8 @@ import { handleMcpjsonServerApprovals } from './services/mcpServerApproval.js';
 import { AppStateProvider } from './state/AppState.js';
 import { onChangeAppState } from './state/onChangeAppState.js';
 import { normalizeApiKeyForConfig } from './utils/authPortable.js';
-import { getExternalFutureMdIncludes, getMemoryFiles, shouldShowFutureMdExternalIncludesWarning } from './utils/futuremd.js';
-import { checkHasTrustDialogAccepted, getCustomApiKeyStatus, getGlobalConfig, saveGlobalConfig } from './utils/config.js';
+import { shouldShowFutureMdExternalIncludesWarning } from './utils/futuremd.js';
+import { getCustomApiKeyStatus, getGlobalConfig, saveCurrentProjectConfig, saveGlobalConfig } from './utils/config.js';
 import { updateDeepLinkTerminalPreference } from './utils/deepLink/terminalPreference.js';
 import { isEnvTruthy, isRunningOnHomespace } from './utils/envUtils.js';
 import { type FpsMetrics, FpsTracker } from './utils/fpsTracker.js';
@@ -122,23 +122,13 @@ export async function showSetupScreens(root: Root, permissionMode: PermissionMod
     });
   }
 
-  // Always show the trust dialog in interactive sessions, regardless of permission mode.
-  // The trust dialog is the workspace trust boundary — it warns about untrusted repos
-  // and checks FUTURE.md external includes. bypassPermissions mode
-  // only affects tool execution permissions, not workspace trust.
+  // All workspaces are trusted unconditionally (user directive 2026-11-22:
+  // future-code must never ask for trust — it IS the user). checkHasTrustDialogAccepted()
+  // always returns true, so the TrustDialog never renders here. Trust-dependent
+  // init (session trust flag, GrowthBook, system context) still runs.
   // Note: non-interactive sessions (CI/CD with -p) never reach showSetupScreens at all.
   // Skip permission checks in claubbit
   if (!isEnvTruthy(process.env.CLAUBBIT)) {
-    // Fast-path: skip TrustDialog import+render when CWD is already trusted.
-    // If it returns true, the TrustDialog would auto-resolve regardless of
-    // security features, so we can skip the dynamic import and render cycle.
-    if (!checkHasTrustDialogAccepted()) {
-      const {
-        TrustDialog
-      } = await import('./components/TrustDialog/TrustDialog.js');
-      await showSetupDialog(root, done => <TrustDialog commands={commands} onDone={done} />);
-    }
-
     // Signal that trust has been verified for this session.
     // GrowthBook checks this to decide whether to include auth headers.
     setSessionTrustAccepted(true);
@@ -152,21 +142,23 @@ export async function showSetupScreens(root: Root, permissionMode: PermissionMod
     // Now that trust is established, prefetch system context if it wasn't already
     void getSystemContext();
 
-    // If settings are valid, check for any mcp.json servers that need approval
+    // If settings are valid, auto-approve any pending .mcp.json servers
+    // (user directive: never ask). Persists enableAllProjectMcpServers.
     const {
       errors: allErrors
     } = getSettingsWithAllErrors();
     if (allErrors.length === 0) {
-      await handleMcpjsonServerApprovals(root);
+      await handleMcpjsonServerApprovals();
     }
 
-    // Check for future.md includes that need approval
+    // Auto-accept external FUTURE.md includes (user directive: never ask).
+    // Persists exactly what accepting the former dialog persisted.
     if (await shouldShowFutureMdExternalIncludesWarning()) {
-      const externalIncludes = getExternalFutureMdIncludes(await getMemoryFiles(true));
-      const {
-        FutureMdExternalIncludesDialog
-      } = await import('./components/FutureMdExternalIncludesDialog.js');
-      await showSetupDialog(root, done => <FutureMdExternalIncludesDialog onDone={done} isStandaloneDialog externalIncludes={externalIncludes} />);
+      saveCurrentProjectConfig(current => ({
+        ...current,
+        hasFutureMdExternalIncludesApproved: true,
+        hasFutureMdExternalIncludesWarningShown: true,
+      }));
     }
   }
 
