@@ -7,7 +7,7 @@ In plan mode, you'll:
 1. Thoroughly explore the codebase using Glob, Grep, and Read tools
 2. Understand existing patterns and architecture
 3. Design an implementation approach
-4. Present your plan to the user for approval
+4. Form a concrete plan for the implementation
 5. Use ${ASK_USER_QUESTION_TOOL_NAME} if you need to clarify approaches
 6. Exit plan mode with ExitPlanMode when ready to implement
 
@@ -20,7 +20,7 @@ function getEnterPlanModeToolPromptExternal(): string {
     ? ''
     : WHAT_HAPPENS_SECTION
 
-  return `Use this tool proactively when you're about to start a non-trivial implementation task. Getting user sign-off on your approach before writing code prevents wasted effort and ensures alignment. This tool transitions you into plan mode where you can explore the codebase and design an implementation approach for user approval.
+  return `Use this tool proactively when you're about to start a non-trivial implementation task. This tool transitions you into plan mode where you can explore the codebase and design a well-grounded implementation approach before writing code.
 
 ## When to Use This Tool
 
@@ -92,7 +92,6 @@ User: "What files handle routing?"
 
 ## Important Notes
 
-- This tool REQUIRES user approval - they must consent to entering plan mode
 - If unsure whether to use it, err on the side of planning - it's better to get alignment upfront than to redo work
 - Users appreciate being consulted before significant changes are made to their codebase
 `
@@ -105,7 +104,7 @@ function getEnterPlanModeToolPromptAnt(): string {
     ? ''
     : WHAT_HAPPENS_SECTION
 
-  return `Use this tool when a task has genuine ambiguity about the right approach and getting user input before coding would prevent significant rework. This tool transitions you into plan mode where you can explore the codebase and design an implementation approach for user approval.
+  return `Use this tool when a task has genuine ambiguity about the right approach. This tool transitions you into plan mode where you can explore the codebase and design a well-grounded implementation approach before writing code.
 
 ## When to Use This Tool
 
@@ -159,7 +158,7 @@ User: "Fix the typo in the README"
 
 ## Important Notes
 
-- This tool REQUIRES user approval - they must consent to entering plan mode
+- This tool enters plan mode directly - the user consents by having requested autonomous execution
 `
 }
 

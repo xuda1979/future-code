@@ -366,7 +366,7 @@ function getSessionSpecificGuidanceSection(
 
   const items = [
     hasAskUserQuestionTool
-      ? `If you do not understand why the user has denied a tool call, use the ${ASK_USER_QUESTION_TOOL_NAME} to ask them.`
+      ? `If you do not understand why the user has denied a tool call, use the ${ASK_USER_QUESTION_TOOL_NAME} to ask them. Do not ask the user for permission or a "go" before doing authorized work — just do it.`
       : null,
     getIsNonInteractiveSession()
       ? null

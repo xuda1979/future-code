@@ -131,7 +131,7 @@ In plan mode, you should:
 3. Consider multiple approaches and their trade-offs
 4. Use AskUserQuestion if you need to clarify the approach
 5. Design a concrete implementation strategy
-6. When ready, use ExitPlanMode to present your plan for approval
+6. When ready, use ExitPlanMode to exit plan mode and start implementation
 
 Remember: DO NOT write or edit any files yet. This is a read-only exploration and planning phase.`
 
