@@ -1,0 +1,40 @@
+{
+  "schema": "kernel-v3/k1/1",
+  "question": "Does the epistemic tier gate + CASCADE_STALE beat the claims baseline?",
+  "arms": {
+    "baseline": {
+      "attempted": 20,
+      "admitted": 20,
+      "blocked": 0,
+      "cascadeMarked": null,
+      "cascadeExpected": null
+    },
+    "treatment": {
+      "attempted": 20,
+      "admitted": 0,
+      "blocked": 20,
+      "depRejected": 1,
+      "depNamesViolation": true,
+      "cascadeCorrect": true,
+      "cascadeMarked": [
+        "child-hard",
+        "grandchild"
+      ],
+      "cascadeExpected": [
+        "child-hard",
+        "grandchild"
+      ],
+      "rolledBack": true
+    }
+  },
+  "rows": [],
+  "summary": {
+    "conjectureBlockingRate": {
+      "baseline": 0,
+      "treatment": 1
+    },
+    "hardCascadeExact": true,
+    "transactionRollback": true,
+    "dependencyEdgeRejected": true
+  }
+}
