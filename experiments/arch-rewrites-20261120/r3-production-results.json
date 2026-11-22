@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "experiment": "r3-production-wiring",
+  "question": "Does the production falsificationLedger module, driven through the toolExecution dispatch semantics, stop identical falsified re-emissions without blocking legitimate retries?",
+  "rows": [
+    {
+      "arm": "baseline",
+      "executions": 8,
+      "interceptions": 0,
+      "finalOk": true
+    },
+    {
+      "arm": "treatment(ledger)",
+      "executions": 2,
+      "interceptions": 6,
+      "finalOk": true
+    },
+    {
+      "arm": "baseline",
+      "executions": 60,
+      "mutations": 20,
+      "interceptions": 0,
+      "failedFirst": 20,
+      "succeededRetry": 20
+    },
+    {
+      "arm": "treatment(ledger)",
+      "executions": 60,
+      "mutations": 20,
+      "interceptions": 0,
+      "failedFirst": 20,
+      "succeededRetry": 20
+    }
+  ],
+  "scenarioC": {
+    "intercepted": true,
+    "carriesFailure": true,
+    "forcesDivergence": true,
+    "carriesAttempt": true
+  },
+  "scenarioD": {
+    "persistedFile": true,
+    "resumedIntercepts": true
+  },
+  "metrics": {
+    "kernelRepeatExecutions": {
+      "baseline": 8,
+      "treatment": 2
+    },
+    "kernelRepeatInterceptions": {
+      "baseline": 0,
+      "treatment": 6
+    },
+    "bothArmsConverge": true,
+    "legitimateRetryInterceptions": 0,
+    "legitimateRetriesSucceeded": "20/20",
+    "divergenceInfoComplete": true,
+    "durableAcrossCrashResume": true
+  }
+}

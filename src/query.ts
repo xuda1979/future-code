@@ -126,6 +126,8 @@ import { decideAutoGoalContinuation, parkActiveAutoGoal, isAutoGoalMainThread, r
 import { appendGoalRequestAnchor, goalExecutionPolicy } from './commands/goal/context.js'
 import { hasAutonomyQuestionRejection } from './query/autonomyQuestions.js'
 import { GoalFailureEvidence } from './query/goalFailureEvidence.js'
+import { FalsificationLedger } from './query/falsificationLedger.js'
+import { getAutoGoalSessionId } from './utils/autoGoalSession.js'
 import { notifyQueryActivity, type QueryActivityEvent } from './utils/queryActivity.js'
 import { hasMainThreadQueuedCommand } from './utils/queueWakeup.js'
 import { createHash } from 'node:crypto'
@@ -368,6 +370,9 @@ async function* queryLoop(
   let rejectedAutonomyQuestions = 0
   let autonomyRecoveryModelChanged = false
   const goalFailureEvidence = new GoalFailureEvidence()
+  const falsificationLedger = mainGoalThread
+    ? new FalsificationLedger(process.cwd(), getAutoGoalSessionId())
+    : undefined
   // Select from original human input before compaction. Keep the decision
   // through summary/fallback recovery; newly drained human work releases it.
   let gitDelivery = gitDeliveryPolicy(params.messages, mainGoalThread)
@@ -460,6 +465,7 @@ async function* queryLoop(
     toolUseContext = {
       ...toolUseContext,
       queryTracking,
+      falsificationLedger,
     }
 
     let messagesForQuery = [...getMessagesAfterCompactBoundary(messages)]
@@ -719,6 +725,7 @@ async function* queryLoop(
     // Refresh after compaction, outside cached system/user context. This is
     // an ephemeral request view, never part of state.messages/transcripts.
     const goalAtRequest = mainGoalThread ? readAutoGoal() : null
+    if (falsificationLedger !== undefined) falsificationLedger.setGoal(goalAtRequest)
     let goalRequestMessages = appendGoalRequestAnchor(messagesForQuery, {
       mainThread: mainGoalThread,
       makeMessage: content => createUserMessage({ content, isMeta: true }),
@@ -1978,6 +1985,9 @@ async function* queryLoop(
         block.type === 'tool_result' && !block.is_error))
 
     if (mainGoalThread) goalFailureEvidence.record(goalAtRequest, toolUseBlocks, toolResults)
+    if (mainGoalThread && falsificationLedger !== undefined) {
+      falsificationLedger.record(goalAtRequest, toolUseBlocks, toolResults)
+    }
 
     if (mainGoalThread && deliveryRequested) gitDelivery = nextGitDeliveryPhase(gitDelivery, toolUseBlocks, toolResults)
 

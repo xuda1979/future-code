@@ -28,6 +28,7 @@ import {
   isCodeEditingTool,
 } from '../../hooks/toolPermission/permissionLogging.js'
 import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
+import type { FalsificationLedger } from '../../query/falsificationLedger.js'
 import {
   findToolByName,
   type Tool,
@@ -408,6 +409,33 @@ export async function* runToolUse(
       }),
     }
     return
+  }
+
+  // Falsification-ledger interception (R3): a byte-identical re-emission of
+  // an already-failed Bash attempt, with no mutating tool since the failure,
+  // is stopped before execution and answered with the recorded failure
+  // evidence plus a forced-divergence instruction.
+  const falsificationLedger = toolUseContext.falsificationLedger
+  if (falsificationLedger && tool.name === BASH_TOOL_NAME) {
+    const interception = falsificationLedger.checkIntercept(tool.name, toolUse.input)
+    if (interception !== null) {
+      falsificationLedger.markIntercepted(toolUse.id)
+      yield {
+        message: createUserMessage({
+          content: [
+            {
+              type: 'tool_result',
+              content: `<tool_use_error>${interception}</tool_use_error>`,
+              is_error: true,
+              tool_use_id: toolUse.id,
+            },
+          ],
+          toolUseResult: interception,
+          sourceToolAssistantUUID: assistantMessage.uuid,
+        }),
+      }
+      return
+    }
   }
 
   const toolInput = toolUse.input as { [key: string]: string }
@@ -1202,6 +1230,16 @@ async function checkPermissionsAndCallTool(
     } as typeof processedInput
   } else if (processedInput !== backfilledClone) {
     callInput = processedInput
+  }
+  // Mutating tools invalidate falsified-attempt epochs: a retry after an
+  // edit is a legitimate new attempt, not a dead loop (R3 epoch gate).
+  if (
+    toolUseContext.falsificationLedger &&
+    (tool.name === FILE_EDIT_TOOL_NAME ||
+      tool.name === FILE_WRITE_TOOL_NAME ||
+      tool.name === NOTEBOOK_EDIT_TOOL_NAME)
+  ) {
+    toolUseContext.falsificationLedger.noteMutatingTool()
   }
   try {
     const result = await tool.call(
