@@ -36,6 +36,9 @@ const result = spawnSync(process.execPath, ["--experimental-strip-types", "--tes
   "tests/foundry/durable-transfer.test.ts", "tests/foundry/durable-state-store.test.ts",
   "tests/foundry/durable-workers.test.ts", "tests/foundry/durable-watches.test.ts",
   "tests/foundry/durable-cost-gate.test.ts", "tests/foundry/durable-queue.test.ts",
-  "tests/foundry/durable-artifacts.test.ts"], { cwd, stdio: "inherit" });
+  "tests/foundry/durable-artifacts.test.ts",
+  "tests/foundry/kernel-v3-epistemic.test.ts", "tests/foundry/kernel-v3-context.test.ts",
+  "tests/foundry/kernel-v3-budget.test.ts", "tests/foundry/kernel-v3-progress.test.ts",
+  "tests/foundry/kernel-v3-falsification.test.ts"], { cwd, stdio: "inherit" });
 if (result.error) throw result.error;
 process.exitCode = result.status ?? 1;
