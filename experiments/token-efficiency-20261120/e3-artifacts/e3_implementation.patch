@@ -1,0 +1,38 @@
+diff --git a/src/constants/prompts.ts b/src/constants/prompts.ts
+index c3cb0ea..e76f7cd 100644
+--- a/src/constants/prompts.ts
++++ b/src/constants/prompts.ts
+@@ -316,6 +316,23 @@ function getUsingYourToolsSection(enabledTools: Set<string>): string {
+   return [`# Using your tools`, ...prependBullets(items)].join(`\n`)
+ }
+ 
++/**
++ * E3 (token-efficiency-20261120): composed-exploration directive, env-gated
++ * default OFF. R2 measured per-call tool iteration as the dominant round-trip
++ * sink (10x round trips, 82.9x context bytes); this directive shifts
++ * multi-step search/filter/rank work to one bounded Bash pipeline. Post-
++ * boundary: a runtime env bit in the static prefix would fragment the
++ * Blake2b cacheScope hash variants.
++ */
++function getComposedExplorationSection(): string | null {
++  if (!isEnvTruthy(process.env.FUTURE_CODE_COMPOSED_EXPLORATION)) {
++    return null
++  }
++  return `# Composed exploration
++
++When a task needs multiple search, filter, count, or rank steps over files or command output, compose them into ONE bounded pipeline in a single ${BASH_TOOL_NAME} call (chaining e.g. grep, sort, uniq, wc) instead of iterating one tool call per step and re-processing each output. Simple single-step lookups still use the dedicated tools. Show only the final condensed result, not intermediate output.`
++}
++
+ function getAgentToolSection(): string {
+   return isForkSubagentEnabled()
+     ? `Calling ${AGENT_TOOL_NAME} without a subagent_type creates a fork, which runs in the background and keeps its tool output out of your context \u2014 so you can keep chatting with the user while it works. Reach for it when research or multi-step implementation work would otherwise fill your context with raw output you won't need again. **If you ARE the fork** \u2014 execute directly; do not re-delegate.`
+@@ -527,6 +544,9 @@ ${CYBER_RISK_INSTRUCTION}`,
+       'summarize_tool_results',
+       () => SUMMARIZE_TOOL_RESULTS_SECTION,
+     ),
++    systemPromptSection('composed_exploration', () =>
++      getComposedExplorationSection(),
++    ),
+     // Numeric length anchors — research shows ~1.2% output token reduction vs
+     // qualitative "be concise". Ant-only to measure quality impact first.
+     ...(process.env.USER_TYPE === 'ant'

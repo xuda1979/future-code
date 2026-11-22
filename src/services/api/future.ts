@@ -188,6 +188,10 @@ import {
   isDeferredToolsDeltaEnabled,
   isToolSearchEnabled,
 } from 'src/utils/toolSearch.js'
+import {
+  extractLazyLoadedToolNames,
+  isLazyToolsEnabled,
+} from 'src/utils/lazyTools.js'
 import { API_MAX_MEDIA_PER_REQUEST } from '../../constants/apiLimits.js'
 import { ADVISOR_BETA_HEADER } from '../../constants/betas.js'
 import {
@@ -195,6 +199,10 @@ import {
   isDeferredTool,
   TOOL_SEARCH_TOOL_NAME,
 } from '../../tools/ToolSearchTool/prompt.js'
+import {
+  LAZY_CORE_TOOL_NAMES,
+  LOAD_CAPABILITY_TOOL_NAME,
+} from '../../tools/LoadCapabilityTool/constants.js'
 import { count } from '../../utils/array.js'
 import { insertBlockAfterToolResults } from '../../utils/contentArray.js'
 import { validateBoundedIntEnvVar } from '../../utils/envValidation.js'
@@ -1168,6 +1176,21 @@ async function* queryModel(
   } else {
     filteredTools = tools.filter(
       t => !toolMatchesName(t, TOOL_SEARCH_TOOL_NAME),
+    )
+  }
+
+  // Lazy tool registry (E2): when enabled, boot with only the core-6 tool
+  // schemas plus load_capability, deferring the rest until explicitly
+  // loaded via load_capability tool_use blocks. Deferred tools stay in the
+  // host `tools` array (call() still executes them) — they are only
+  // excluded from the API schemas sent to the provider.
+  if (isLazyToolsEnabled()) {
+    const lazyLoadedToolNames = extractLazyLoadedToolNames(messages)
+    filteredTools = filteredTools.filter(
+      t =>
+        LAZY_CORE_TOOL_NAMES.has(t.name) ||
+        toolMatchesName(t, LOAD_CAPABILITY_TOOL_NAME) ||
+        lazyLoadedToolNames.has(t.name),
     )
   }
 
