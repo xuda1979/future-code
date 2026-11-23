@@ -1,0 +1,150 @@
+{
+ "schema": 1,
+ "captured_at": "2026-11-21 17:27:58",
+ "tmp_root": "/tmp/e4-corpus-zb51bd7d",
+ "repo": "/home/david/software/fc-token-efficiency",
+ "est_tokens_rule": "int(len/3.5)+1 (proxy estimate_tokens_from_chars)",
+ "fixtures": [
+  {
+   "id": "bun_test_pass",
+   "category": "check",
+   "tool_name": "Bash",
+   "command": "/home/david/.bun/bin/bun test tests/api/model-config.test.ts",
+   "cwd": "/home/david/software/fc-token-efficiency",
+   "exit_code": 0,
+   "is_fail": false,
+   "content": "bun test v1.4.4 (38afee6c8)\n\ntests/api/model-config.test.ts:\n(pass) a saved native endpoint uses its URL/key without consulting old auth or sending old headers [20.40ms]\n(pass) replacing the same model key invalidates its previous successful validation [2.39ms]\n(pass) a saved endpoint cannot inherit the legacy env option validation bypass [1.39ms]\n(pass) provider error bodies cannot echo saved credentials into validation output [1.27ms]\n(pass) allowlists are enforced before network access, including cached valid endpoints [0.10ms]\n(pass) a configuration changed during a probe cannot be accepted using an older request receipt [1.29ms]\n(pass) production validation has a ten-second bound even when client initialization never returns [10004.53ms]\n(pass) cancelled validation cannot return a cached success or keep the request alive [0.79ms]\n\n 8 pass\n 0 fail\n 30 expect() calls\nRan 8 tests across 1 file. [10.09s]\n",
+   "root_cause": [],
+   "chars": 919
+  },
+  {
+   "id": "pytest_repo_pass",
+   "category": "check",
+   "tool_name": "Bash",
+   "command": "python3 tests/correctness/test_token_telemetry.py",
+   "cwd": "/home/david/software/fc-token-efficiency",
+   "exit_code": 0,
+   "is_fail": false,
+   "content": ".....\n----------------------------------------------------------------------\nRan 5 tests in 0.178s\n\nOK\n",
+   "root_cause": [],
+   "chars": 103
+  },
+  {
+   "id": "bun_test_fail",
+   "category": "check",
+   "tool_name": "Bash",
+   "command": "/home/david/.bun/bin/bun test bun_fail.test.ts",
+   "cwd": "/tmp/e4-corpus-zb51bd7d/bunfail",
+   "exit_code": 1,
+   "is_fail": true,
+   "content": "bun test v1.4.4 (38afee6c8)\n\nbun_fail.test.ts:\n3 | function add(a: number, b: number): number {\n4 |   return a + b;\n5 | }\n6 | \n7 | test(\"add handles positive numbers\", () => {\n8 |   expect(add(1, 1)).toBe(3);\n                        ^\nerror: expect(received).toBe(expected)\n\nExpected: 3\nReceived: 2\n\n      at <anonymous> (/tmp/e4-corpus-zb51bd7d/bunfail/bun_fail.test.ts:8:21)\n(fail) add handles positive numbers [0.31ms]\n(pass) add handles zero [0.03ms]\n(pass) add handles negative numbers [0.01ms]\n\n 2 pass\n 1 fail\n 3 expect() calls\nRan 3 tests across 1 file. [6.00ms]\nExit code 1",
+   "root_cause": [
+    "error: expect(received).toBe(expected)",
+    "Expected: 3",
+    "Received: 2",
+    "bun_fail.test.ts:8:21"
+   ],
+   "chars": 582
+  },
+  {
+   "id": "pytest_fail",
+   "category": "check",
+   "tool_name": "Bash",
+   "command": "python3 -m pytest test_bad.py",
+   "cwd": "/tmp/e4-corpus-zb51bd7d/pyfail",
+   "exit_code": 1,
+   "is_fail": true,
+   "content": "============================= test session starts ==============================\nplatform linux -- Python 3.14.4, pytest-9.2.0, pluggy-1.7.0\nrootdir: /tmp/e4-corpus-zb51bd7d/pyfail\nplugins: typeguard-4.4.4\ncollected 3 items\n\ntest_bad.py F.F                                                          [100%]\n\n=================================== FAILURES ===================================\n______________________________ test_add_positive _______________________________\n\n    def test_add_positive():\n>       assert add(1, 1) == 3, \"add(1,1) must equal 3\"\nE       AssertionError: add(1,1) must equal 3\nE       assert 2 == 3\nE        +  where 2 = add(1, 1)\n\ntest_bad.py:6: AssertionError\n______________________________ test_add_negative _______________________________\n\n    def test_add_negative():\n>       assert add(-1, -1) == -1, \"add(-1,-1) must equal -2\"\nE       AssertionError: add(-1,-1) must equal -2\nE       assert -2 == -1\nE        +  where -2 = add(-1, -1)\n\ntest_bad.py:14: AssertionError\n=========================== short test summary info ============================\nFAILED test_bad.py::test_add_positive - AssertionError: add(1,1) must equal 3\nFAILED test_bad.py::test_add_negative - AssertionError: add(-1,-1) must equal -2\n========================= 2 failed, 1 passed in 0.03s ==========================\nExit code 1",
+   "root_cause": [
+    "AssertionError: add(1,1) must equal 3",
+    "test_bad.py:6: AssertionError",
+    "AssertionError: add(-1,-1) must equal -2",
+    "test_bad.py:14: AssertionError"
+   ],
+   "chars": 1328
+  },
+  {
+   "id": "chip_pass",
+   "category": "check",
+   "tool_name": "Bash",
+   "command": "python3 chip_check.py pass",
+   "cwd": "/tmp/e4-corpus-zb51bd7d/chip",
+   "exit_code": 0,
+   "is_fail": false,
+   "content": "{\n \"schema\": 1,\n \"name\": \"protocol-test\",\n \"planHash\": \"38ec1a270a203ac060ec53a48c109149880047bf9aec8dfcf7c1792b2342ac54\",\n \"inputs\": {\n  \"producer.py\": {\n   \"sha256\": \"11b3b560a4f46256ecce7a5b7388b89627d5d6647eeff8ae523bc329f23c0293\",\n   \"bytes\": 224\n  }\n },\n \"tools\": {\n  \"/usr/bin/python3\": {\n   \"sha256\": \"52e0a13e60a981d8c4b6478be2ba5176f69da07948a056bf49cf6f077e30cb41\",\n   \"bytes\": 7477160\n  }\n },\n \"implementation\": {\n  \"verify.py\": {\n   \"sha256\": \"8225390359cda8bbcfd8e3eeb8f3384f0db4a9eebfcad696828fe0a1b60c9ee9\",\n   \"bytes\": 2152\n  },\n  \"runner.py\": {\n   \"sha256\": \"77880ec854695f0fdf4d274f66a4ed81522a146abe47bb0e04de319dd5c46f38\",\n   \"bytes\": 7218\n  },\n  \"plan.py\": {\n   \"sha256\": \"cee068b0c2ab7e493d049a43b22d022c0a41d532c0301a9869efa9558fc93e01\",\n   \"bytes\": 10203\n  },\n  \"evidence.py\": {\n   \"sha256\": \"b4f0b0feb61bb8ab74d0e8c063d665a9dfebf73ce2ff64c16d2374d443d52175\",\n   \"bytes\": 4397\n  },\n  \"prepared_commands.py\": {\n   \"sha256\": \"b152f1b1b90beff4403eb709434d52bf656a1ddff9433e38ad57945a5bf8817e\",\n   \"bytes\": 8878\n  }\n },\n \"prepared\": {},\n \"sharedArtifactsChanged\": false,\n \"verdict\": \"PASS\",\n \"inputsChanged\": false,\n \"runs\": [\n  {\n   \"case\": \"trial\",\n   \"seed\": 1,\n   \"kind\": \"simulation\",\n   \"verdict\": \"PASS\",\n   \"steps\": [\n    {\n     \"code\": 0,\n     \"reason\": null,\n     \"elapsedMs\": 36,\n     \"log\": \"step-0.log\",\n     \"truncated\": false\n    }\n   ],\n   \"artifacts\": {\n    \"step-0.log\": {\n     \"sha256\": \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\n     \"bytes\": 0\n    },\n    \"result.json\": {\n     \"sha256\": \"56dda707ceb2e7457e4c0c8afed9f4fdb4e07a57058e3db178f7a8b571e239e9\",\n     \"bytes\": 102\n    }\n   },\n   \"bins\": {\n    \"empty\": 1,\n    \"full\": 0\n   },\n   \"directory\": \"/tmp/e4-chip-tfx42gjk/out/chip-verification-ufw6sh2v/trial-1\",\n   \"failed\": [],\n   \"tests\": 1\n  },\n  {\n   \"case\": \"trial\",\n   \"seed\": 17,\n   \"kind\": \"simulation\",\n   \"verdict\": \"PASS\",\n   \"steps\": [\n    {\n     \"code\": 0,\n     \"reason\": null,\n     \"elapsedMs\": 26,\n     \"log\": \"step-0.log\",\n     \"truncated\": false\n    }\n   ],\n   \"artifacts\": {\n    \"step-0.log\": {\n     \"sha256\": \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\n     \"bytes\": 0\n    },\n    \"result.json\": {\n     \"sha256\": \"2169aa024d8e535711bab76bba12ba88111d0662db55a8b61862eea89e5e8f44\",\n     \"bytes\": 103\n    }\n   },\n   \"bins\": {\n    \"empty\": 0,\n    \"full\": 1\n   },\n   \"directory\": \"/tmp/e4-chip-tfx42gjk/out/chip-verification-ufw6sh2v/trial-17\",\n   \"failed\": [],\n   \"tests\": 1\n  }\n ],\n \"coverage\": [\n  {\n   \"id\": \"edges\",\n   \"verdict\": \"PASS\",\n   \"fraction\": 1.0,\n   \"minimum\": 1.0,\n   \"bins\": {\n    \"empty\": 1,\n    \"full\": 1\n   },\n   \"uncoveredBins\": []\n  }\n ],\n \"requirements\": [\n  {\n   \"id\": \"behavior\",\n   \"evidence\": \"simulation\",\n   \"verdict\": \"PASS\"\n  }\n ],\n \"evidenceDirectory\": \"/tmp/e4-chip-tfx42gjk/out/chip-verification-ufw6sh2v\",\n \"scope\": \"Declared RTL/tool contract only; no whole-chip or physical signoff claim\"\n}\n",
+   "root_cause": [],
+   "chars": 2936
+  },
+  {
+   "id": "chip_fail",
+   "category": "check",
+   "tool_name": "Bash",
+   "command": "python3 chip_check.py fail",
+   "cwd": "/tmp/e4-corpus-zb51bd7d/chip",
+   "exit_code": 1,
+   "is_fail": true,
+   "content": "{\n \"schema\": 1,\n \"name\": \"protocol-test\",\n \"planHash\": \"38ec1a270a203ac060ec53a48c109149880047bf9aec8dfcf7c1792b2342ac54\",\n \"inputs\": {\n  \"producer.py\": {\n   \"sha256\": \"ce46f368b15a03c2b2984b0b41ec61e8c9e07b4b7caff3ab5f2e8969de3b1c50\",\n   \"bytes\": 67\n  }\n },\n \"tools\": {\n  \"/usr/bin/python3\": {\n   \"sha256\": \"52e0a13e60a981d8c4b6478be2ba5176f69da07948a056bf49cf6f077e30cb41\",\n   \"bytes\": 7477160\n  }\n },\n \"implementation\": {\n  \"verify.py\": {\n   \"sha256\": \"8225390359cda8bbcfd8e3eeb8f3384f0db4a9eebfcad696828fe0a1b60c9ee9\",\n   \"bytes\": 2152\n  },\n  \"runner.py\": {\n   \"sha256\": \"77880ec854695f0fdf4d274f66a4ed81522a146abe47bb0e04de319dd5c46f38\",\n   \"bytes\": 7218\n  },\n  \"plan.py\": {\n   \"sha256\": \"cee068b0c2ab7e493d049a43b22d022c0a41d532c0301a9869efa9558fc93e01\",\n   \"bytes\": 10203\n  },\n  \"evidence.py\": {\n   \"sha256\": \"b4f0b0feb61bb8ab74d0e8c063d665a9dfebf73ce2ff64c16d2374d443d52175\",\n   \"bytes\": 4397\n  },\n  \"prepared_commands.py\": {\n   \"sha256\": \"b152f1b1b90beff4403eb709434d52bf656a1ddff9433e38ad57945a5bf8817e\",\n   \"bytes\": 8878\n  }\n },\n \"prepared\": {},\n \"sharedArtifactsChanged\": false,\n \"verdict\": \"FAIL\",\n \"inputsChanged\": false,\n \"runs\": [\n  {\n   \"case\": \"trial\",\n   \"seed\": 1,\n   \"kind\": \"simulation\",\n   \"verdict\": \"FAIL\",\n   \"steps\": [\n    {\n     \"code\": 1,\n     \"reason\": null,\n     \"elapsedMs\": 25,\n     \"log\": \"step-0.log\",\n     \"truncated\": false\n    }\n   ],\n   \"artifacts\": {\n    \"step-0.log\": {\n     \"sha256\": \"9759b1e0fe20ae7d414708f145d41e6a44e8869e53ef99a1cc3cd3dca25889ca\",\n     \"bytes\": 16\n    }\n   },\n   \"bins\": {},\n   \"directory\": \"/tmp/e4-chip-vlbtsqye/out/chip-verification-z7rfuuv6/trial-1\",\n   \"error\": \"TOOL_EXIT\",\n   \"diagnostic\": \"design mismatch\\n\"\n  },\n  {\n   \"case\": \"trial\",\n   \"seed\": 17,\n   \"kind\": \"simulation\",\n   \"verdict\": \"FAIL\",\n   \"steps\": [\n    {\n     \"code\": 1,\n     \"reason\": null,\n     \"elapsedMs\": 18,\n     \"log\": \"step-0.log\",\n     \"truncated\": false\n    }\n   ],\n   \"artifacts\": {\n    \"step-0.log\": {\n     \"sha256\": \"9759b1e0fe20ae7d414708f145d41e6a44e8869e53ef99a1cc3cd3dca25889ca\",\n     \"bytes\": 16\n    }\n   },\n   \"bins\": {},\n   \"directory\": \"/tmp/e4-chip-vlbtsqye/out/chip-verification-z7rfuuv6/trial-17\",\n   \"error\": \"TOOL_EXIT\",\n   \"diagnostic\": \"design mismatch\\n\"\n  }\n ],\n \"coverage\": [\n  {\n   \"id\": \"edges\",\n   \"verdict\": \"UNKNOWN\",\n   \"fraction\": null,\n   \"minimum\": 1.0,\n   \"bins\": {\n    \"empty\": 0,\n    \"full\": 0\n   },\n   \"uncoveredBins\": [\n    \"empty\",\n    \"full\"\n   ]\n  }\n ],\n \"requirements\": [\n  {\n   \"id\": \"behavior\",\n   \"evidence\": \"simulation\",\n   \"verdict\": \"FAIL\"\n  }\n ],\n \"evidenceDirectory\": \"/tmp/e4-chip-vlbtsqye/out/chip-verification-z7rfuuv6\",\n \"scope\": \"Declared RTL/tool contract only; no whole-chip or physical signoff claim\"\n}\nExit code 1",
+   "root_cause": [
+    "design mismatch",
+    "TOOL_EXIT"
+   ],
+   "chars": 2716
+  },
+  {
+   "id": "read_first",
+   "category": "read",
+   "tool_name": "Read",
+   "command": "Read /home/david/software/fc-token-efficiency/src/constants/toolLimits.ts",
+   "cwd": "/home/david/software/fc-token-efficiency",
+   "exit_code": 0,
+   "is_fail": false,
+   "content": "     1\t/**\n     2\t * Constants related to tool result size limits\n     3\t */\n     4\t\n     5\t/**\n     6\t * Default maximum size in characters for tool results before they get persisted\n     7\t * to disk. When exceeded, the result is saved to a file and the model receives\n     8\t * a preview with the file path instead of the full content.\n     9\t *\n    10\t * Individual tools may declare a lower maxResultSizeChars, but this constant\n    11\t * acts as a system-wide cap regardless of what tools declare.\n    12\t */\n    13\texport const DEFAULT_MAX_RESULT_SIZE_CHARS = 50_000\n    14\t\n    15\t/**\n    16\t * Maximum size for tool results in tokens.\n    17\t * Based on analysis of tool result sizes, we set this to a reasonable upper bound\n    18\t * to prevent excessively large tool results from consuming too much context.\n    19\t *\n    20\t * This is approximately 400KB of text (assuming ~4 bytes per token).\n    21\t */\n    22\texport const MAX_TOOL_RESULT_TOKENS = 100_000\n    23\t\n    24\t/**\n    25\t * Bytes per token estimate for calculating token count from byte size.\n    26\t * This is a conservative estimate - actual token count may vary.\n    27\t */\n    28\texport const BYTES_PER_TOKEN = 4\n    29\t\n    30\t/**\n    31\t * Maximum size for tool results in bytes (derived from token limit).\n    32\t */\n    33\texport const MAX_TOOL_RESULT_BYTES = MAX_TOOL_RESULT_TOKENS * BYTES_PER_TOKEN\n    34\t\n    35\t/**\n    36\t * Default maximum aggregate size in characters for tool_result blocks within\n    37\t * a SINGLE user message (one turn's batch of parallel tool results). When a\n    38\t * message's blocks together exceed this, the largest blocks in that message\n    39\t * are persisted to disk and replaced with previews until under budget.\n    40\t * Messages are evaluated independently. Full outputs remain on disk and\n    41\t * the model can read relevant sections through the resulting references.\n    42\t *\n    43\t * This prevents N parallel tools from each hitting the per-tool max and\n    44\t * collectively producing e.g. 10 \u00d7 40K = 400K in one turn's user message.\n    45\t *\n    46\t * Overridable via FUTURE_CODE_TOOL_RESULT_BUDGET_CHARS or the GrowthBook\n    47\t * flag tengu_hawthorn_window \u2014 see\n    48\t * getPerMessageBudgetLimit() in toolResultStorage.ts.\n    49\t */\n    50\texport const MAX_TOOL_RESULTS_PER_MESSAGE_CHARS = 32_000\n    51\t\n    52\t/**\n    53\t * Maximum character length for tool summary strings in compact views.\n    54\t * Used by getToolUseSummary() implementations to truncate long inputs\n    55\t * for display in grouped agent rendering.\n    56\t */\n    57\texport const TOOL_SUMMARY_MAX_LENGTH = 50\n    58\t",
+   "root_cause": [],
+   "chars": 2631,
+   "file_path": "/home/david/software/fc-token-efficiency/src/constants/toolLimits.ts",
+   "span": "1-58",
+   "sha256": "d4f2b43780eef04ae9f482d8c8020e5c1764acec55ff89671308bbdfae834594",
+   "synthetic_read": true
+  },
+  {
+   "id": "read_second",
+   "category": "read",
+   "tool_name": "Read",
+   "command": "Read /home/david/software/fc-token-efficiency/src/constants/toolLimits.ts",
+   "cwd": "/home/david/software/fc-token-efficiency",
+   "exit_code": 0,
+   "is_fail": false,
+   "content": "     1\t/**\n     2\t * Constants related to tool result size limits\n     3\t */\n     4\t\n     5\t/**\n     6\t * Default maximum size in characters for tool results before they get persisted\n     7\t * to disk. When exceeded, the result is saved to a file and the model receives\n     8\t * a preview with the file path instead of the full content.\n     9\t *\n    10\t * Individual tools may declare a lower maxResultSizeChars, but this constant\n    11\t * acts as a system-wide cap regardless of what tools declare.\n    12\t */\n    13\texport const DEFAULT_MAX_RESULT_SIZE_CHARS = 50_000\n    14\t\n    15\t/**\n    16\t * Maximum size for tool results in tokens.\n    17\t * Based on analysis of tool result sizes, we set this to a reasonable upper bound\n    18\t * to prevent excessively large tool results from consuming too much context.\n    19\t *\n    20\t * This is approximately 400KB of text (assuming ~4 bytes per token).\n    21\t */\n    22\texport const MAX_TOOL_RESULT_TOKENS = 100_000\n    23\t\n    24\t/**\n    25\t * Bytes per token estimate for calculating token count from byte size.\n    26\t * This is a conservative estimate - actual token count may vary.\n    27\t */\n    28\texport const BYTES_PER_TOKEN = 4\n    29\t\n    30\t/**\n    31\t * Maximum size for tool results in bytes (derived from token limit).\n    32\t */\n    33\texport const MAX_TOOL_RESULT_BYTES = MAX_TOOL_RESULT_TOKENS * BYTES_PER_TOKEN\n    34\t\n    35\t/**\n    36\t * Default maximum aggregate size in characters for tool_result blocks within\n    37\t * a SINGLE user message (one turn's batch of parallel tool results). When a\n    38\t * message's blocks together exceed this, the largest blocks in that message\n    39\t * are persisted to disk and replaced with previews until under budget.\n    40\t * Messages are evaluated independently. Full outputs remain on disk and\n    41\t * the model can read relevant sections through the resulting references.\n    42\t *\n    43\t * This prevents N parallel tools from each hitting the per-tool max and\n    44\t * collectively producing e.g. 10 \u00d7 40K = 400K in one turn's user message.\n    45\t *\n    46\t * Overridable via FUTURE_CODE_TOOL_RESULT_BUDGET_CHARS or the GrowthBook\n    47\t * flag tengu_hawthorn_window \u2014 see\n    48\t * getPerMessageBudgetLimit() in toolResultStorage.ts.\n    49\t */\n    50\texport const MAX_TOOL_RESULTS_PER_MESSAGE_CHARS = 32_000\n    51\t\n    52\t/**\n    53\t * Maximum character length for tool summary strings in compact views.\n    54\t * Used by getToolUseSummary() implementations to truncate long inputs\n    55\t * for display in grouped agent rendering.\n    56\t */\n    57\texport const TOOL_SUMMARY_MAX_LENGTH = 50\n    58\t",
+   "root_cause": [],
+   "chars": 2631,
+   "file_path": "/home/david/software/fc-token-efficiency/src/constants/toolLimits.ts",
+   "span": "1-58",
+   "sha256": "d4f2b43780eef04ae9f482d8c8020e5c1764acec55ff89671308bbdfae834594",
+   "synthetic_read": true
+  },
+  {
+   "id": "grep_requested",
+   "category": "requested",
+   "tool_name": "Bash",
+   "command": "grep -n \"estimate_tokens_from_chars\" future_huanxin_future_proxy.py",
+   "cwd": "/home/david/software/fc-token-efficiency",
+   "exit_code": 0,
+   "is_fail": false,
+   "content": "103:def estimate_tokens_from_chars(text: str) -> int:\n214:            # Same ~3.5 chars/token heuristic as estimate_tokens_from_chars.\n608:            \"input_tokens\": estimate_tokens_from_chars(json.dumps(body.get(\"messages\") or [], ensure_ascii=False)),\n609:            \"output_tokens\": estimate_tokens_from_chars(text),\n1236:        input_tokens = estimate_tokens_from_chars(prompt_text)\n1237:        output_tokens = estimate_tokens_from_chars(output_text)\n1520:            input_tokens = estimate_tokens_from_chars(self.prompt_text)\n1521:            output_tokens = sum(estimate_tokens_from_chars(text) for text in self.text_parts)\n",
+   "root_cause": [],
+   "chars": 635
+  },
+  {
+   "id": "unknown_cmd_pass",
+   "category": "unknown",
+   "tool_name": "Bash",
+   "command": "python3 -c \"print('build artifact listing ok')\"",
+   "cwd": "/home/david/software/fc-token-efficiency",
+   "exit_code": 0,
+   "is_fail": false,
+   "content": "build artifact listing ok\n",
+   "root_cause": [],
+   "chars": 26
+  }
+ ]
+}
