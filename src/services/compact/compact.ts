@@ -91,6 +91,10 @@ import {
   extractDiscoveredToolNames,
   isToolSearchEnabled,
 } from '../../utils/toolSearch.js'
+import {
+  extractLazyLoadedToolNames,
+  isLazyToolsEnabled,
+} from '../../utils/lazyTools.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../analytics/growthbook.js'
 import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
@@ -609,6 +613,17 @@ export async function compactConversation(
         ...preCompactDiscovered,
       ].sort()
     }
+    // Lazy tool registry (E2): carry loaded capability names across the
+    // boundary for the same reason — post-compact requests must keep
+    // sending the schemas of tools loaded via load_capability.
+    if (isLazyToolsEnabled()) {
+      const preCompactLazyLoaded = extractLazyLoadedToolNames(messages)
+      if (preCompactLazyLoaded.size > 0) {
+        boundaryMarker.compactMetadata.preCompactLazyLoadedTools = [
+          ...preCompactLazyLoaded,
+        ].sort()
+      }
+    }
 
     const transcriptPath = getTranscriptPath()
     const summaryMessages: UserMessage[] = [
@@ -1025,6 +1040,15 @@ export async function partialCompactConversation(
       boundaryMarker.compactMetadata.preCompactDiscoveredTools = [
         ...preCompactDiscovered,
       ].sort()
+    }
+    // Lazy tool registry (E2): same carry for load_capability loads.
+    if (isLazyToolsEnabled()) {
+      const preCompactLazyLoaded = extractLazyLoadedToolNames(allMessages)
+      if (preCompactLazyLoaded.size > 0) {
+        boundaryMarker.compactMetadata.preCompactLazyLoadedTools = [
+          ...preCompactLazyLoaded,
+        ].sort()
+      }
     }
 
     const transcriptPath = getTranscriptPath()

@@ -188,6 +188,11 @@ import {
   isDeferredToolsDeltaEnabled,
   isToolSearchEnabled,
 } from 'src/utils/toolSearch.js'
+import {
+  extractLazyLoadedToolNames,
+  isLazyToolsEnabled,
+} from 'src/utils/lazyTools.js'
+import { resolveRoutineEffort } from 'src/utils/routineEffort.js'
 import { API_MAX_MEDIA_PER_REQUEST } from '../../constants/apiLimits.js'
 import { ADVISOR_BETA_HEADER } from '../../constants/betas.js'
 import {
@@ -195,6 +200,10 @@ import {
   isDeferredTool,
   TOOL_SEARCH_TOOL_NAME,
 } from '../../tools/ToolSearchTool/prompt.js'
+import {
+  LAZY_CORE_TOOL_NAMES,
+  LOAD_CAPABILITY_TOOL_NAME,
+} from '../../tools/LoadCapabilityTool/constants.js'
 import { count } from '../../utils/array.js'
 import { insertBlockAfterToolResults } from '../../utils/contentArray.js'
 import { validateBoundedIntEnvVar } from '../../utils/envValidation.js'
@@ -1171,6 +1180,21 @@ async function* queryModel(
     )
   }
 
+  // Lazy tool registry (E2): when enabled, boot with only the core-6 tool
+  // schemas plus load_capability, deferring the rest until explicitly
+  // loaded via load_capability tool_use blocks. Deferred tools stay in the
+  // host `tools` array (call() still executes them) — they are only
+  // excluded from the API schemas sent to the provider.
+  if (isLazyToolsEnabled()) {
+    const lazyLoadedToolNames = extractLazyLoadedToolNames(messages)
+    filteredTools = filteredTools.filter(
+      t =>
+        LAZY_CORE_TOOL_NAMES.has(t.name) ||
+        toolMatchesName(t, LOAD_CAPABILITY_TOOL_NAME) ||
+        lazyLoadedToolNames.has(t.name),
+    )
+  }
+
   // Add tool search beta header if enabled - required for defer_loading to be accepted
   // Header differs by provider: 1P/Foundry use advanced-tool-use, Vertex/Bedrock use tool-search-tool
   // For Bedrock, this header must go in extraBodyParams, not the betas array
@@ -1455,7 +1479,13 @@ async function* queryModel(
     }
   }
 
-  const effort = resolveAppliedEffort(options.model, options.effortValue)
+  // E5 routine-turn effort router (env-gated, default OFF): on turns the
+  // router classifies as routine, send the configured effort level; on
+  // turns with any failure signal, send nothing so the model's default
+  // reasoning engages. When the router is off this stays exactly the
+  // existing chain (resolveAppliedEffort unchanged).
+  const routineEffort = resolveRoutineEffort(messages)
+  const effort = routineEffort ?? resolveAppliedEffort(options.model, options.effortValue)
 
   if (feature('PROMPT_CACHE_BREAK_DETECTION')) {
     // Exclude defer_loading tools from the hash -- the API strips them from the
