@@ -19,6 +19,10 @@ import { getTranscriptPath } from '../../utils/sessionStorage.js'
 import { tokenCountFromLastAPIResponse } from '../../utils/tokens.js'
 import { extractDiscoveredToolNames } from '../../utils/toolSearch.js'
 import {
+  extractLazyLoadedToolNames,
+  isLazyToolsEnabled,
+} from '../../utils/lazyTools.js'
+import {
   getDynamicConfig_BLOCKS_ON_INIT,
   getFeatureValue_CACHED_MAY_BE_STALE,
 } from '../analytics/growthbook.js'
@@ -454,6 +458,15 @@ function createCompactionResultFromSessionMemory(
     boundaryMarker.compactMetadata.preCompactDiscoveredTools = [
       ...preCompactDiscovered,
     ].sort()
+  }
+  // Lazy tool registry (E2): carry load_capability loads across the boundary.
+  if (isLazyToolsEnabled()) {
+    const preCompactLazyLoaded = extractLazyLoadedToolNames(messages)
+    if (preCompactLazyLoaded.size > 0) {
+      boundaryMarker.compactMetadata.preCompactLazyLoadedTools = [
+        ...preCompactLazyLoaded,
+      ].sort()
+    }
   }
 
   // Truncate oversized sections to prevent session memory from consuming
