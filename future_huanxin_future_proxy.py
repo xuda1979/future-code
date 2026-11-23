@@ -1116,6 +1116,20 @@ def build_upstream_body(server: ThreadingHTTPServer, body: dict[str, Any], force
         if requested_effort not in {"low", "medium", "high", "max"}:
             requested_effort = "max"
         upstream_body["reasoning_effort"] = requested_effort
+    elif _is_glm53(server) and os.environ.get(
+        "HUANXIN_GLM53_SEND_REASONING_PARAMS", "0"
+    ).strip().lower() in _TRUTHY:
+        # E5 (token-efficiency plan): forward the client's per-request effort
+        # to GLM-5.3 too. Unlike the 5.2 wiring above, NO default effort is
+        # injected — when the CLI sends no output_config.effort the param is
+        # omitted, so the model's own default reasoning mode decides. This
+        # keeps the ON arm fully host-controlled (the CLI's routine-turn
+        # router decides when to send "low") and the OFF arm byte-identical
+        # to today's behavior. Default OFF.
+        output_config = body.get("output_config")
+        requested_effort = output_config.get("effort") if isinstance(output_config, dict) else None
+        if requested_effort in {"low", "medium", "high", "max"}:
+            upstream_body["reasoning_effort"] = requested_effort
     tools = convert_tools(body.get("tools"))
     if tools:
         upstream_body["tools"] = tools

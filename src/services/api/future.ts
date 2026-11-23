@@ -192,6 +192,7 @@ import {
   extractLazyLoadedToolNames,
   isLazyToolsEnabled,
 } from 'src/utils/lazyTools.js'
+import { resolveRoutineEffort } from 'src/utils/routineEffort.js'
 import { API_MAX_MEDIA_PER_REQUEST } from '../../constants/apiLimits.js'
 import { ADVISOR_BETA_HEADER } from '../../constants/betas.js'
 import {
@@ -1478,7 +1479,13 @@ async function* queryModel(
     }
   }
 
-  const effort = resolveAppliedEffort(options.model, options.effortValue)
+  // E5 routine-turn effort router (env-gated, default OFF): on turns the
+  // router classifies as routine, send the configured effort level; on
+  // turns with any failure signal, send nothing so the model's default
+  // reasoning engages. When the router is off this stays exactly the
+  // existing chain (resolveAppliedEffort unchanged).
+  const routineEffort = resolveRoutineEffort(messages)
+  const effort = routineEffort ?? resolveAppliedEffort(options.model, options.effortValue)
 
   if (feature('PROMPT_CACHE_BREAK_DETECTION')) {
     // Exclude defer_loading tools from the hash -- the API strips them from the
