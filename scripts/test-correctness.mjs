@@ -50,6 +50,7 @@ gate(process.execPath, ["--experimental-strip-types", "--test", "--test-concurre
   "tests/correctness/tool-result-budget.test.ts",
   "tests/correctness/permission-delivery.test.ts",
   "tests/correctness/permission-defaults.test.ts",
+  "tests/correctness/remote-permission-closure.test.ts",
   "tests/correctness/sensitive-file-permissions.test.ts",
   "tests/correctness/token-estimation-anchor.test.ts",
   "tests/correctness/file-read-token-budget.test.ts",
@@ -66,6 +67,7 @@ gate(process.execPath, ["--experimental-strip-types", "--test", "--test-concurre
   "tests/correctness/byte-bounded-cache.test.ts",
   "tests/correctness/project-digest.test.ts",
   "tests/correctness/project-digest-wiring.test.ts",
+  "tests/correctness/setup-dialog-autonomy.test.ts",
   "tests/correctness/system-resources.test.ts"], 900000);
 const python = process.env.PYTHON ?? "python3";
 gate(python, ["-m", "unittest", "discover", "-s", "tests/correctness", "-p", "test_*.py", "-v"], 60000);

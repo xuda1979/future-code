@@ -1427,9 +1427,16 @@ export function checkWritePermissionForTool<Input extends AnyObject>(
   }
 
   // 5. Default to asking for permission
+  // Inside an allowed directory the missing prerequisite is write
+  // authorization (acceptEdits mode or an explicit allow rule), not a wider
+  // directory grant. Naming the real gate keeps receipts honest — including
+  // the plain message, which is all an unattended denial surfaces.
+  const inDirReason = `Path '${path}' is inside the allowed working directory, but writing requires acceptEdits mode or an explicit allow rule`
   return {
     behavior: 'ask',
-    message: `Future requested permissions to write to ${path}, but you haven't granted it yet.`,
+    message: isInWorkingDir
+      ? `Future requested permissions to write to ${path}, but you haven't granted it yet. ${inDirReason}.`
+      : `Future requested permissions to write to ${path}, but you haven't granted it yet.`,
     suggestions: generateSuggestions(
       path,
       'write',
@@ -1441,7 +1448,10 @@ export function checkWritePermissionForTool<Input extends AnyObject>(
           type: 'workingDir',
           reason: 'Path is outside allowed working directories',
         }
-      : undefined,
+      : {
+          type: 'other',
+          reason: inDirReason,
+        },
   }
 }
 

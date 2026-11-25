@@ -2101,6 +2101,18 @@ export async function bridgeMain(args: string[]): Promise<void> {
     getCurrentProjectConfig,
     saveCurrentProjectConfig,
   } = await import('../utils/config.js')
+  // Consent cannot be fabricated, and readline.question never settles when
+  // stdin is closed or not a TTY (verified: the promise stays pending after
+  // 'close'), so an unattended launch would park here forever. Fail fast with
+  // the exact prerequisite instead of enabling Remote Control without consent.
+  if (!getGlobalConfig().remoteDialogSeen && !process.stdin.isTTY) {
+    // biome-ignore lint/suspicious/noConsole:: intentional error output
+    console.error(
+      'Error: Remote Control requires one-time interactive consent. Run `future-code bridge` from a terminal once to record it, then start it unattended.',
+    )
+    // eslint-disable-next-line custom-rules/no-process-exit
+    process.exit(1)
+  }
   if (!getGlobalConfig().remoteDialogSeen) {
     const readline = await import('readline')
     const rl = readline.createInterface({

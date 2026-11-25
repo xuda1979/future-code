@@ -3,6 +3,18 @@ import type { KnowledgeRef } from "./researchProgramme.ts";
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type Verdict = "PASS" | "FAIL" | "UNKNOWN" | "INVALID";
 export type Metric = "durationMs" | "tokens" | "costUsd" | "progressDensity";
+/** Hardware classes a DAG node may declare. Shared with the promotion ladder:
+ *  a rung and a task describe the same physical resource. */
+export type ResourceClass = "CPU_LIGHT" | "CPU_HEAVY" | "ACCELERATOR_SHARED" | "ACCELERATOR_EXCLUSIVE";
+export const RESOURCE_CLASSES: ResourceClass[] = ["CPU_LIGHT", "CPU_HEAVY", "ACCELERATOR_SHARED", "ACCELERATOR_EXCLUSIVE"];
+/** Limit kinds a node may declare. Omitted kinds mean zero, not unlimited. */
+export const RESOURCE_LIMITS = ["cpuMs", "memoryBytes", "ioOps", "acceleratorSlots", "modelCalls"] as const;
+export type ResourceLimit = (typeof RESOURCE_LIMITS)[number];
+/** Advisory per-node resource declaration for the shadow DAG. These are
+ *  reservations and predictions, never acceptance criteria or hard caps. */
+export interface TaskResources extends Partial<Record<ResourceLimit, number>> {
+  class: ResourceClass;
+}
 export interface Contract {
   schema: 1;
   /** Set only by a host that guarantees private pinned read snapshots. */
@@ -75,6 +87,9 @@ export interface Task {
   /** Explicit RFC 6901 projections of direct, verified dependency artifacts.
    *  Omitted dependencies retain their full output. No automatic truncation. */
   dependencyViews?: Record<string, string[]>;
+  /** Declared resource class and limits. Scheduling and shadow admission only;
+   *  never a correctness claim and never a hard execution cap. */
+  resources?: TaskResources;
 }
 export interface Capsule {
   schema: 1;

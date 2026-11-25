@@ -51,11 +51,30 @@ export class StateStore {
   private readonly logPath: string;
   private latest = new Map<string, StateRecord>();
   private seq = 0;
+  /** Signature of the log as last read or written by this instance; used to
+   * skip reloads when no other writer touched it. */
+  private loaded: string | null = null;
 
   constructor(directory: string, name: string) {
     invariant(typeof directory === "string" && directory.length > 0, "invalid store directory");
     invariant(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(name), "invalid store name");
     this.logPath = join(directory, `${name}.log`);
+    this.loadLog();
+  }
+
+  /** Re-read the log when another writer (process or instance) changed it.
+   * The log is the authority: a controller that was superseded must see the
+   * newer owner's record rather than its own stale copy. Stat-guarded, so a
+   * no-change refresh is one syscall. */
+  refresh(): void {
+    const signature = this.signature();
+    if (this.loaded !== null && signature === this.loaded) return;
+    this.loadLog();
+  }
+
+  private loadLog(): void {
+    this.latest.clear();
+    this.seq = 0;
     if (existsSync(this.logPath)) {
       const raw = readFileSync(this.logPath, "utf8");
       invariant(Buffer.byteLength(raw) <= MAX_LOG_BYTES, "state log exceeds byte bound");
@@ -71,6 +90,17 @@ export class StateStore {
       }
       if (torn) this.persist(); // heal the log so the next writer starts clean
     }
+    this.loaded = this.signature();
+  }
+
+  private signature(): string {
+    try {
+      if (!existsSync(this.logPath)) return "";
+      const s = statSync(this.logPath);
+      return `${s.size}:${s.mtimeMs}`;
+    } catch {
+      return "";
+    }
   }
 
   /** Write a key. O(1) index update + one append; later writes win. */
@@ -82,6 +112,7 @@ export class StateStore {
     mkdirSync(dirname(this.logPath), { recursive: true });
     appendSync(this.logPath, line);
     this.latest.set(key, record);
+    this.loaded = this.signature();
     if (this.logBytes() > COMPACTION_SLACK * this.compactedBytes()) this.compact();
     return record;
   }

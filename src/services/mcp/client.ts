@@ -73,6 +73,7 @@ import { getMCPUserAgent } from '../../utils/http.js'
 import { maybeNotifyIDEConnected } from '../../utils/ide.js'
 import { maybeResizeAndDownsampleImageBuffer } from '../../utils/imageResizer.js'
 import { logMCPDebug, logMCPError } from '../../utils/log.js'
+import { interactivePromptsEnabled } from '../../utils/permissions/interactivePrompts.js'
 import {
   getBinaryBlobSavedMessage,
   getFormatDescription,
@@ -2948,6 +2949,14 @@ export async function callMCPToolWithUrlElicitationRetry({
         if (handleElicitation) {
           // Print/SDK mode: delegate to structuredIO which sends a control request
           userResult = await handleElicitation(serverName, elicitation, signal)
+        } else if (!interactivePromptsEnabled()) {
+          // Unattended REPL: no dialog will ever drain the queue, so the retry
+          // promise would stay pending forever. Cancel it in place.
+          logMCPDebug(
+            serverName,
+            `Unattended: cancelling URL elicitation ${elicitationId} for tool '${tool}'; no interactive surface to answer it`,
+          )
+          userResult = { action: 'cancel' }
         } else {
           // REPL mode: queue for ElicitationDialog with two-phase consent/waiting flow
           const waitingState: ElicitationWaitingState = {

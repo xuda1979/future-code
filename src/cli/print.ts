@@ -4163,6 +4163,12 @@ export function createCanUseToolWithPermissionPrompt(
         tool, input, toolUseContext, assistantMessage, toolUseId,
       )),
       tool.name,
+      undefined,
+      {
+        externalDecider:
+          forceDecision === undefined &&
+          toolUseContext.options?.externalPermissionDecider === true,
+      },
     )
 
     // If the tool is allowed or denied, return the result

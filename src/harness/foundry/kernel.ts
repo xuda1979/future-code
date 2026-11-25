@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Capsule, Contract, Json, Measurement, Recipe, Task, Verification, Verdict } from "./types.ts";
+import { RESOURCE_CLASSES, RESOURCE_LIMITS } from "./types.ts";
 
 /** Stable JSON: reject non-finite values and objects with surprising semantics. */
 export function canonical(value: unknown): string {
@@ -96,6 +97,17 @@ export function validateTasks(c: Contract, tasks: Task[]): void {
     invariant(t.priority === undefined || Number.isFinite(t.priority), "invalid priority");
     if (t.contextBudget !== undefined) positive(t.contextBudget, c.limits.contextBytes, "task context budget");
     if (t.estimatedDurationMs !== undefined) positive(t.estimatedDurationMs, c.limits.timeoutMs, "duration estimate");
+    if (t.resources !== undefined) {
+      invariant(t.resources !== null && typeof t.resources === "object" && !Array.isArray(t.resources), "invalid task resources");
+      invariant(RESOURCE_CLASSES.includes(t.resources.class), "invalid task resource class");
+      for (const key of Object.keys(t.resources)) {
+        invariant(key === "class" || (RESOURCE_LIMITS as readonly string[]).includes(key), `unexpected task resource field ${key}`);
+      }
+      for (const kind of RESOURCE_LIMITS) {
+        const value = t.resources[kind];
+        if (value !== undefined) invariant(Number.isSafeInteger(value) && value > 0, `invalid task ${kind} limit`);
+      }
+    }
     if (t.dependencyViews !== undefined) {
       invariant(t.dependencyViews !== null && !Array.isArray(t.dependencyViews) && typeof t.dependencyViews === "object", "invalid dependency views");
       for (const [id, pointers] of Object.entries(t.dependencyViews)) {
