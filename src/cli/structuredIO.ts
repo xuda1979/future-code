@@ -547,6 +547,12 @@ export class StructuredIO {
           tool, input, toolUseContext, assistantMessage, toolUseID,
         )),
         tool.name,
+        undefined,
+        {
+          externalDecider:
+            forceDecision === undefined &&
+            toolUseContext.options?.externalPermissionDecider === true,
+        },
       )
       // If the tool is allowed or denied, return the result
       if (

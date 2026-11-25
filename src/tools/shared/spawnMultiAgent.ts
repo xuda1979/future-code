@@ -25,6 +25,7 @@ import { logForDebugging } from '../../utils/debug.js'
 import { errorMessage } from '../../utils/errors.js'
 import { execFileNoThrow } from '../../utils/execFileNoThrow.js'
 import { parseUserSpecifiedModel } from '../../utils/model/model.js'
+import { interactivePromptsEnabled } from '../../utils/permissions/interactivePrompts.js'
 import type { PermissionMode } from '../../utils/permissions/PermissionMode.js'
 import { isTmuxAvailable } from '../../utils/swarm/backends/detection.js'
 import {
@@ -339,8 +340,15 @@ async function handleSpawnSplitPane(
   // Detect the appropriate backend and check if setup is needed
   let detectionResult = await detectAndGetBackend()
 
-  // If in iTerm2 but it2 isn't set up, prompt the user
-  if (detectionResult.needsIt2Setup && context.setToolJSX) {
+  // If in iTerm2 but it2 isn't set up, prompt the user. Unattended runs skip
+  // the dialog: detection only sets needsIt2Setup when tmux is already the
+  // selected fallback backend, so going straight to tmux is equivalent and
+  // avoids awaiting a prompt nothing can answer.
+  if (
+    detectionResult.needsIt2Setup &&
+    context.setToolJSX &&
+    interactivePromptsEnabled()
+  ) {
     const tmuxAvailable = await isTmuxAvailable()
 
     // Show the setup prompt and wait for user decision

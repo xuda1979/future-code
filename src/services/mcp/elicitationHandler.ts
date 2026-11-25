@@ -12,6 +12,7 @@ import {
   executeNotificationHooks,
 } from '../../utils/hooks.js'
 import { logMCPDebug, logMCPError } from '../../utils/log.js'
+import { interactivePromptsEnabled } from '../../utils/permissions/interactivePrompts.js'
 import { jsonStringify } from '../../utils/slowOperations.js'
 import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
@@ -110,6 +111,23 @@ export function registerElicitationHandler(
           mode === 'url' && 'elicitationId' in request.params
             ? (request.params.elicitationId as string | undefined)
             : undefined
+
+        // Unattended: hooks had their chance above, and nothing else can answer
+        // a REPL dialog. Resolve the request now instead of queueing a prompt
+        // that never drains and leaving the server's request pending forever.
+        if (!interactivePromptsEnabled()) {
+          logMCPDebug(
+            serverName,
+            `Unattended: cancelling ${mode} elicitation ${String(elicitationId ?? extra.requestId)}; no interactive surface to answer it`,
+          )
+          return runElicitationResultHooks(
+            serverName,
+            { action: 'cancel' },
+            extra.signal,
+            mode,
+            elicitationId,
+          )
+        }
 
         const response = new Promise<ElicitResult>(resolve => {
           const onAbort = () => {

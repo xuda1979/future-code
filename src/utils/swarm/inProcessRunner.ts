@@ -79,6 +79,7 @@ import {
   persistPermissionUpdates,
 } from '../permissions/PermissionUpdate.js'
 import type { PermissionUpdate } from '../permissions/PermissionUpdateSchema.js'
+import { automaticPermissionDecision } from '../permissions/interactivePrompts.js'
 import { hasPermissionsToUseTool } from '../permissions/permissions.js'
 import { emitTaskTerminatedSdk } from '../sdkEventQueue.js'
 import { sleep } from '../sleep.js'
@@ -148,9 +149,15 @@ function createInProcessCanUseTool(
         toolUseID,
       ))
 
-    // Pass through allow/deny decisions directly
-    if (result.behavior !== 'ask') {
-      return result
+    // Pass through allow/deny decisions directly. An ask that survives
+    // the closure (unattended default) is converted to a deny here so a
+    // teammate never enqueues a dialog nothing can answer.
+    const effectiveResult = automaticPermissionDecision(
+      result,
+      (tool as Tool).name,
+    )
+    if (effectiveResult.behavior !== 'ask') {
+      return effectiveResult
     }
 
     // For bash commands, try classifier auto-approval before showing leader dialog.

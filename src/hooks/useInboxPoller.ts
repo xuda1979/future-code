@@ -26,6 +26,10 @@ import {
   toExternalPermissionMode,
 } from '../utils/permissions/PermissionMode.js'
 import { applyPermissionUpdate } from '../utils/permissions/PermissionUpdate.js'
+import {
+  automaticPermissionDecision,
+  interactivePromptsEnabled,
+} from '../utils/permissions/interactivePrompts.js'
 import { jsonStringify } from '../utils/slowOperations.js'
 import { isInsideTmux } from '../utils/swarm/backends/detection.js'
 import {
@@ -35,7 +39,10 @@ import {
 import type { PaneBackendType } from '../utils/swarm/backends/types.js'
 import { TEAM_LEAD_NAME } from '../utils/swarm/constants.js'
 import { getLeaderToolUseConfirmQueue } from '../utils/swarm/leaderPermissionBridge.js'
-import { sendPermissionResponseViaMailbox } from '../utils/swarm/permissionSync.js'
+import {
+  sendPermissionResponseViaMailbox,
+  sendSandboxPermissionResponseViaMailbox,
+} from '../utils/swarm/permissionSync.js'
 import {
   removeTeammateFromTeamFile,
   setMemberMode,
@@ -275,6 +282,33 @@ export function useInboxPoller({
             continue
           }
 
+          // Unattended leaders cannot answer a dialog. Route the
+          // worker's ask through the same closure used everywhere else
+          // and reject in place via the mailbox instead of parking an
+          // unanswerable prompt. Interactive prompts opt back in via
+          // FUTURE_CODE_INTERACTIVE_PROMPTS.
+          const effectiveDecision = automaticPermissionDecision(
+            {
+              behavior: 'ask',
+              message: parsed.description,
+              decisionReason: { type: 'other', reason: 'worker request' },
+            },
+            parsed.tool_name,
+          )
+          if (effectiveDecision.behavior === 'deny') {
+            void sendPermissionResponseViaMailbox(
+              parsed.agent_id,
+              {
+                decision: 'rejected',
+                resolvedBy: 'leader',
+                feedback: effectiveDecision.message,
+              },
+              parsed.request_id,
+              teamName,
+            )
+            continue
+          }
+
           const entry: ToolUseConfirm = {
             assistantMessage: createAssistantMessage({ content: '' }),
             tool,
@@ -282,10 +316,7 @@ export function useInboxPoller({
             input: parsed.input,
             toolUseContext: {} as ToolUseConfirm['toolUseContext'],
             toolUseID: parsed.tool_use_id,
-            permissionResult: {
-              behavior: 'ask',
-              message: parsed.description,
-            },
+            permissionResult: effectiveDecision,
             permissionPromptStartTimeMs: Date.now(),
             workerBadge: {
               name: parsed.agent_id,
@@ -350,9 +381,17 @@ export function useInboxPoller({
         }
       }
 
-      // Send desktop notification for the first request
+      // Send desktop notification for the first request. Unattended, each
+      // request above was already denied in place and nothing was queued, so a
+      // "needs permission" notification would ask the operator to answer a
+      // question that no longer exists.
       const firstParsed = isPermissionRequest(permissionRequests[0]?.text ?? '')
-      if (firstParsed && !isLoading && !focusedInputDialog) {
+      if (
+        firstParsed &&
+        interactivePromptsEnabled() &&
+        !isLoading &&
+        !focusedInputDialog
+      ) {
         void sendNotification(
           {
             message: `${firstParsed.agent_id} needs permission for ${firstParsed.tool_name}`,
@@ -414,6 +453,8 @@ export function useInboxPoller({
         createdAt: number
       }> = []
 
+      const sandboxTeamName = currentAppState.teamContext?.teamName
+
       for (const m of sandboxPermissionRequests) {
         const parsed = isSandboxPermissionRequest(m.text)
         if (!parsed) continue
@@ -422,6 +463,23 @@ export function useInboxPoller({
         if (!parsed.hostPattern?.host) {
           logForDebugging(
             `[InboxPoller] Invalid sandbox permission request: missing hostPattern.host`,
+          )
+          continue
+        }
+
+        // Unattended leader: nothing can answer this dialog, so resolve the
+        // worker's pending gate immediately instead of queueing a prompt that
+        // never drains and leaves the worker hanging.
+        if (!interactivePromptsEnabled()) {
+          logForDebugging(
+            `[InboxPoller] Unattended: denying sandbox request ${parsed.requestId} for host ${parsed.hostPattern.host}`,
+          )
+          void sendSandboxPermissionResponseViaMailbox(
+            parsed.workerName,
+            parsed.requestId,
+            parsed.hostPattern.host,
+            false,
+            sandboxTeamName,
           )
           continue
         }

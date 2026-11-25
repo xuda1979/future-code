@@ -177,6 +177,12 @@ export type ToolUseContext = {
     querySource?: QuerySource
     /** Optional callback to get the latest tools (e.g., after MCP servers connect mid-query) */
     refreshTools?: () => Tools
+    /**
+     * Set when the owner supplied an explicit machine-resident permission
+     * decider (--permission-prompt-tool). Asks are then delegated to that
+     * decider instead of being closed by the unattended boundary.
+     */
+    externalPermissionDecider?: boolean
   }
   abortController: AbortController
   readFileState: FileStateCache

@@ -126,6 +126,7 @@ import type { ToolPermissionContext, Tool } from '../Tool.js';
 import { applyPermissionUpdate, applyPermissionUpdates, persistPermissionUpdate } from '../utils/permissions/PermissionUpdate.js';
 import { buildPermissionUpdates } from '../components/permissions/ExitPlanModePermissionRequest/ExitPlanModePermissionRequest.js';
 import { stripDangerousPermissionsForAutoMode } from '../utils/permissions/permissionSetup.js';
+import { interactivePromptsEnabled } from '../utils/permissions/interactivePrompts.js';
 import { getScratchpadDir, isScratchpadEnabled } from '../utils/permissions/filesystem.js';
 import { WEB_FETCH_TOOL_NAME } from '../tools/WebFetchTool/prompt.js';
 import { SLEEP_TOOL_NAME } from '../tools/SleepTool/prompt.js';
@@ -2242,6 +2243,14 @@ export function REPL({
       return new Promise(resolveShouldAllowHost => {
         if (!sent) {
           // If we couldn't send via mailbox, fall back to local handling
+          if (!interactivePromptsEnabled()) {
+            // Unattended: the local dialog never drains, so deny in place.
+            logForDebugging(
+              `[REPL] Unattended: denying sandbox request for ${hostPattern.host}; mailbox delivery failed and no interactive surface can answer it`,
+            );
+            resolveShouldAllowHost(false);
+            return;
+          }
           setSandboxPermissionRequestQueue(prev => [...prev, {
             hostPattern,
             resolvePromise: resolveShouldAllowHost
@@ -2275,6 +2284,16 @@ export function REPL({
         if (resolved) return;
         resolved = true;
         resolveShouldAllowHost(allow);
+      }
+
+      // Unattended: nothing can answer the local dialog, so deny in place
+      // rather than queueing a prompt that never drains.
+      if (!interactivePromptsEnabled()) {
+        logForDebugging(
+          `[REPL] Unattended: denying sandbox request for ${hostPattern.host}; no interactive surface can answer it`,
+        );
+        resolveOnce(false);
+        return;
       }
 
       // Queue the local sandbox permission dialog
@@ -2399,15 +2418,26 @@ export function REPL({
     return () => unregisterLeaderSetToolPermissionContext();
   }, [setToolPermissionContext]);
   const canUseTool = useCanUseTool(setToolUseConfirmQueue, setToolPermissionContext);
-  const requestPrompt = useCallback((title: string, toolInputSummary?: string | null) => (request: PromptRequest): Promise<PromptResponse> => new Promise<PromptResponse>((resolve, reject) => {
-    setPromptQueue(prev => [...prev, {
-      request,
-      title,
-      toolInputSummary,
-      resolve,
-      reject
-    }]);
-  }), []);
+  const requestPrompt = useCallback((title: string, toolInputSummary?: string | null) => (request: PromptRequest): Promise<PromptResponse> => {
+    // Unattended: nothing can answer the dialog, so fail the request in place.
+    // The hook runner catches this and closes the hook's stdin instead of
+    // parking the hook until timeout.
+    if (!interactivePromptsEnabled()) {
+      logForDebugging(
+        `[REPL] Unattended: refusing hook prompt "${title}" (no interactive surface can answer it)`,
+      );
+      return Promise.reject(new Error('Unattended execution cannot obtain interactive hook input.'));
+    }
+    return new Promise<PromptResponse>((resolve, reject) => {
+      setPromptQueue(prev => [...prev, {
+        request,
+        title,
+        toolInputSummary,
+        resolve,
+        reject
+      }]);
+    });
+  }, []);
   const getToolUseContext = useCallback((messages: MessageType[], newMessages: MessageType[], abortController: AbortController, mainLoopModel: string): ProcessUserInputContext => {
     // Read mutable values fresh from the store rather than closure-capturing
     // useAppState() snapshots. Same values today (closure is refreshed by the
