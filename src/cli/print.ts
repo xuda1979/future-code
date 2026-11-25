@@ -988,6 +988,7 @@ function runHeadlessStreaming(
   options: {
     verbose: boolean | undefined
     jsonSchema: Record<string, unknown> | undefined
+    sdkUrl: string | undefined
     permissionPromptToolName: string | undefined
     allowedTools: string[] | undefined
     thinkingConfig: ThinkingConfig | undefined
@@ -2200,7 +2201,8 @@ function runHeadlessStreaming(
               agents: currentAgents,
               orphanedPermission: cmd.orphanedPermission,
               externalPermissionDecider:
-                effectivePermissionPromptToolName !== undefined,
+                options.sdkUrl !== undefined ||
+                options.permissionPromptToolName !== undefined,
               setSDKStatus: status => {
                 output.enqueue({
                   type: 'system',
