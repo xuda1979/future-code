@@ -2199,6 +2199,8 @@ function runHeadlessStreaming(
                 ),
               agents: currentAgents,
               orphanedPermission: cmd.orphanedPermission,
+              externalPermissionDecider:
+                effectivePermissionPromptToolName !== undefined,
               setSDKStatus: status => {
                 output.enqueue({
                   type: 'system',

@@ -188,6 +188,16 @@ test('production permission boundary returns errors instead of dialog requests, 
     process.env.FUTURE_CODE_INTERACTIVE_PROMPTS = '1'
     const ask = { behavior: 'ask' }
     assert.equal(await boundary(ask)({ name: 'AskUserQuestion' }), ask)
+    delete process.env.FUTURE_CODE_INTERACTIVE_PROMPTS
+    // An explicit owner-supplied machine decider keeps the ask so the wrapper
+    // can delegate it instead of closing it at the boundary.
+    const trusted = { behavior: 'ask', message: 'delegate me', decisionReason: { type: 'rule', rule: { ruleBehavior: 'ask' } } }
+    assert.equal(
+      await boundary(trusted)({ name: 'Bash' }, undefined, { options: { externalPermissionDecider: true } }),
+      trusted,
+    )
+    // Without that flag the very same ask still closes.
+    assert.equal((await boundary(trusted)({ name: 'Bash' }, undefined, { options: {} })).behavior, 'deny')
   } finally { if (old === undefined) delete process.env.FUTURE_CODE_INTERACTIVE_PROMPTS; else process.env.FUTURE_CODE_INTERACTIVE_PROMPTS = old }
 })
 
@@ -205,7 +215,8 @@ test('forced hook decisions cannot open terminal, prompt-tool or SDK dialogs', a
       const body = stripTypeScriptTypes(source.slice(start, end), { mode: 'transform' })
       const run = new Function('scope', `return (async () => {
         const {forceDecision, hasPermissionsToUseTool, automaticPermissionDecision} = scope;
-        const tool = {name: 'Bash'}, input = {}, toolUseContext = {}, assistantMessage = {}, toolUseID = 'id', toolUseId = 'id';
+        const tool = {name: 'Bash'}, input = {}, assistantMessage = {}, toolUseID = 'id', toolUseId = 'id';
+        const toolUseContext = scope.toolUseContext ?? {};
         ${body}
         return ${terminal ? 'await decisionPromise' : 'mainPermissionResult'};
       })();`)
@@ -217,6 +228,17 @@ test('forced hook decisions cannot open terminal, prompt-tool or SDK dialogs', a
         assert.equal(final.behavior, 'deny', file)
         assert.equal(checks, forced ? 0 : 1, 'permission checks are not duplicated')
       }
+      // Only the delegating wrappers honour the explicit decider flag; a forced
+      // hook decision must stay closed even then.
+      if (terminal) continue
+      const trustedContext = { options: { externalPermissionDecider: true } }
+      const genuine = await run({ hasPermissionsToUseTool: async () => ({ behavior: 'ask', message: 'policy prerequisite' }),
+        automaticPermissionDecision, toolUseContext: trustedContext })
+      assert.equal(genuine.behavior, 'ask', file)
+      const forcedWithTrust = await run({ forceDecision: { behavior: 'ask', message: 'hook prerequisite' },
+        hasPermissionsToUseTool: async () => { throw new Error('must not be consulted') },
+        automaticPermissionDecision, toolUseContext: trustedContext })
+      assert.equal(forcedWithTrust.behavior, 'deny', file)
     }
   } finally { if (old === undefined) delete process.env.FUTURE_CODE_INTERACTIVE_PROMPTS; else process.env.FUTURE_CODE_INTERACTIVE_PROMPTS = old }
 })
