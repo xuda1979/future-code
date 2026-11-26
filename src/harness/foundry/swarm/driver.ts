@@ -38,6 +38,7 @@ import { assertTheoryAcceptance, theoryTaskContext } from "./theory.ts";
 import { Operations, actionEvidenceGate } from "../operations/actions.ts";
 import { completionMaterialKey, eligibleVerifiedCompletion, fullCompletionVerificationPassed } from "./verifiedCompletion.ts";
 import { InvariantsRatchet, deriveInvariantChecks } from "../../invariants-ratchet.ts";
+import { VelocityGovernor } from "../../velocity-governor.ts";
 import { parseLHFlags } from "../../long-horizon-types.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -198,6 +199,11 @@ export class SwarmDriver implements Driver {
     // zero standing prompt tokens, bounded provenance trace only on trip.
     const lhFlags = parseLHFlags(process.env.FUTURE_CODE_LH_FLAGS);
     const ratchet = lhFlags.has("invariant_ratchet") ? new InvariantsRatchet(this.cfg.spec.project) : null;
+    // velocity_governor: falsification spikes + dV/dC EMA thrash breaker.
+    // Clean short tasks sit below MIN_COMMITMENT_TURNS and bypass entirely.
+    const governor = lhFlags.has("velocity_governor")
+      && VelocityGovernor.shouldGovern(budget.maxTurns)
+      ? new VelocityGovernor(this.cfg.spec.project, c.task.id) : null;
     const budget = this.cfg.spec.budget;
     const timedTool = async <T>(work: () => Promise<T>): Promise<T> => {
       const started = performance.now();
@@ -550,6 +556,22 @@ export class SwarmDriver implements Driver {
               const patch = await hands.snapshot();
               if (patch !== t.state.patchHash) control?.progress(`patch:${patch}`);
               t.state.patchHash = patch;
+              // velocity_governor: feed dV/dC on every verified-patch step.
+              if (governor && call.name === "run_check") {
+                const ban = governor.sample({
+                  verifiedDelta: (result as any)?.code === 0 ? 1 : 0,
+                  expenditure: Math.max(1, t.state.turns),
+                  atMs: Date.now(),
+                });
+                if (ban) {
+                  t.state.history.push({ role: "user", content: canonical({
+                    mechanismBanned: ban.mechanism, evidence: ban.evidence,
+                    instruction: "Sustained near-zero milestone velocity banned this approach path. Change mechanism; do not retry the banned trajectory.",
+                  }) });
+                  this.journal.checkpoint(t, "governor.ban", { mechanism: ban.mechanism, evidence: ban.evidence });
+                  control?.activity?.("governor:thrash-ban");
+                }
+              }
               // Ratchet gate: run deterministic invariant checks over the edit
               // and inject the bounded provenance trace ONLY when one trips.
               if (ratchet && (call.name === "write_file" || call.name === "edit_file")) {

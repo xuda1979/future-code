@@ -4,6 +4,7 @@ import { mkdtempSync, writeFileSync, mkdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InvariantsRatchet, deriveInvariantChecks } from "../../src/harness/invariants-ratchet.ts";
+import { VelocityGovernor } from "../../src/harness/velocity-governor.ts";
 import { parseLHFlags, LH_FLAG_NAMES } from "../../src/harness/long-horizon-types.ts";
 
 function workdir() {
@@ -76,4 +77,41 @@ test("LH flags parse known names and ignore unknown", () => {
   assert.equal(flags.size, 2);
   assert.deepEqual(parseLHFlags(undefined).size, 0);
   assert.deepEqual([...LH_FLAG_NAMES].length, 5);
+});
+
+test("velocity governor enforces spike budgets and clean-task bypass", () => {
+  const dir = mkdtempSync(join(tmpdir(), "lh-gov-"));
+  const gov = new VelocityGovernor(dir, "task-1");
+  // spike budgets enforced
+  assert.throws(() => gov.recordSpike("risky-assumption", "falsified", 200, 5));
+  assert.throws(() => gov.recordSpike("risky-assumption", "falsified", 100, 12));
+  const receipt = gov.recordSpike("risky-assumption", "falsified", 120, 6);
+  assert.equal(receipt.verdict, "falsified");
+  assert.ok(receipt.loc <= 150 && receipt.turns <= 10);
+  // clean short tasks bypass the governor entirely
+  assert.equal(VelocityGovernor.shouldGovern(5), false);
+  assert.equal(VelocityGovernor.shouldGovern(12), true);
+});
+
+test("velocity governor EMA breaker bans after sustained zero-velocity window", () => {
+  const dir = mkdtempSync(join(tmpdir(), "lh-gov-"));
+  const gov = new VelocityGovernor(dir, "task-2");
+  let banned = 0;
+  for (let i = 0; i < 10; i++) {
+    const ban = gov.sample({ verifiedDelta: 0, expenditure: 50, atMs: i * 1000 });
+    if (ban) banned++;
+  }
+  assert.ok(banned >= 1, "sustained zero velocity must trip the breaker");
+  assert.ok(gov.currentEma() !== null && gov.currentEma()! < 0.02);
+  // healthy velocity never trips
+  const healthy = new VelocityGovernor(mkdtempSync(join(tmpdir(), "lh-gov-")), "task-3");
+  let healthyBans = 0;
+  for (let i = 0; i < 20; i++) {
+    const ban = healthy.sample({ verifiedDelta: 2, expenditure: 10, atMs: i * 1000 });
+    if (ban) healthyBans++;
+  }
+  assert.equal(healthyBans, 0);
+  // bans persist in intervention memory for restarted workers
+  const reloaded = new VelocityGovernor(dir, "task-2");
+  assert.ok(reloaded.bannedMechanisms().length >= 1);
 });
