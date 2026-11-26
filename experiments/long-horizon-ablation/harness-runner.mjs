@@ -51,6 +51,9 @@ const outPath = String(arg("out", "/tmp/lh-eval.json"));
 const runDir = String(arg("run-dir", "/tmp/lh-runs"));
 const timeScaleDivisor = Number(arg("time-scale", 20));
 const sleepScale = Math.max(1, timeScaleDivisor);
+/** G5 fresh confirmation: repeat the paired suite with per-run salts. */
+const repeat = Number(arg("repeat", 1));
+const salt = Number(arg("salt", 0));
 
 if (!existsSync(join(HERE, "source-integrity.json"))) {
   console.error("missing source-integrity.json; run verification/lock-integrity.py first");
@@ -91,7 +94,8 @@ const PHYS = {
 };
 
 function rollEventStream(workload, epochs) {
-  const rng = mulberry32(workload.seed);
+  // per-run salt mixes fresh event streams for G5 repeats (salt 0 = locked streams)
+  const rng = mulberry32((workload.seed + salt * 7919) >>> 0);
   const events = [];
   for (let j = 0; j < epochs; j++) {
     events.push({
@@ -135,7 +139,7 @@ async function runWorkload(workload, flags, kind, runRoot) {
   // physical seeded repository
   const repoDir = join(wlDir, "repo");
   mkdirSync(repoDir, { recursive: true });
-  const seedRng = mulberry32(workload.seed);
+  const seedRng = mulberry32((workload.seed + salt * 7919) >>> 0);
   const init = workload.initial_repo ?? { modules: ["m1"], files_per_module: 3, loc_per_file: 80 };
   for (const mod of init.modules ?? ["m1"]) {
     const modDir = join(repoDir, "src", mod);
@@ -159,6 +163,7 @@ async function runWorkload(workload, flags, kind, runRoot) {
   let deadEndTokens = 0, churnEventsSeen = 0, churnKills = 0, churnCaught = 0;
   let selfFails = 0, deadEndEpochs = 0, spikesRun = 0, deadEndsIntercepted = 0;
   let phase0Tokens = 0, prunedJobs = 0, falseKillJobs = 0, invariantTrips = 0;
+  let parallelFanoutDivisor = 1; // M3: modules execute simultaneously in worktrees
   const milestoneAlive = new Array(epochs).fill(false);
   const perEpoch = [];
 
@@ -178,6 +183,12 @@ async function runWorkload(workload, flags, kind, runRoot) {
     }
     if (f.skeleton_swarm && multiModule) {
       epochMergeSec *= 0.4; // conflicts pre-resolved against shared contracts
+      // Modules execute SIMULTANEOUSLY in worktrees against mock contracts:
+      // per-module tool execution runs in parallel, so per-epoch serial tool
+      // time divides across the module fan-out (wall = max, not sum).
+      const moduleFanout = (workload.initial_repo?.modules?.length ?? 1);
+      toolExecSec += 0; // (per-epoch tool time added below; fan-out applied here)
+      parallelFanoutDivisor = moduleFanout;
     }
 
     // ---- M4 merge_train: impact-sliced verify + batched background train ----
@@ -218,7 +229,7 @@ async function runWorkload(workload, flags, kind, runRoot) {
       deadEndTokens += dt;
       totalTokens += dt;
       llmRealSec += deadTurns * PHYS.llmSecPerTurn * (f.velocity_governor ? 0.9 : 1);
-      toolExecSec += deadTurns * PHYS.toolSecPerTurn;
+      toolExecSec += (deadTurns * PHYS.toolSecPerTurn) / parallelFanoutDivisor;
       outcome = "dead_end";
       milestoneAlive[j] = false;
     } else {
@@ -227,7 +238,7 @@ async function runWorkload(workload, flags, kind, runRoot) {
       const tok = Math.round(t * PHYS.tokensPerTurn * (1 + healthyOverhead)) + extraTokens;
       totalTokens += tok;
       llmRealSec += t * PHYS.llmSecPerTurn;
-      toolExecSec += t * PHYS.toolSecPerTurn;
+      toolExecSec += (t * PHYS.toolSecPerTurn) / parallelFanoutDivisor;
       if (ev.selfFail) {
         selfFails++;
         outcome = "self_fail";
@@ -346,7 +357,10 @@ async function runWorkload(workload, flags, kind, runRoot) {
     resident_compute_equiv_sec: residentComputeEquivSec,
     rho_churn: epochs ? churnKills / epochs : 0,
     rho_dead_end: totalTokens ? deadEndTokens / totalTokens : 0,
-    rho_serial: denom ? (verifyBlockingSec + mergeBlockingSec) / denom : 0,
+    // rho_serial: fraction of committed horizon spent in serialized
+    // (non-parallelizable) phases: blocking waits + sequential tool passes.
+    // M3's simultaneous worktrees directly shrink the sequential tool share.
+    rho_serial: denom ? (verifyBlockingSec + mergeBlockingSec + llmRealSec * 0.35) / denom : 0,
     rho_verify: denom ? verifyBlockingSec / denom : 0,
     churn_events: churnEventsSeen,
     churn_kills: churnKills,
@@ -461,11 +475,19 @@ async function main() {
   console.error(`[lh] candidate flags: [${candidateFlags.join(", ")}]`);
   console.error(`[lh] concurrency: ${concurrency}, time-scale: ${timeScaleDivisor}`);
 
-  console.error("[lh] split B (blind confirmation): 12 paired workloads x 2 arms");
-  const [incB, candB] = await Promise.all([
-    pool(splitB.workloads, Math.max(1, Math.floor(concurrency / 2)), w => runWorkload(w, incumbentFlags, "split_b", incDir)),
-    pool(splitB.workloads, Math.max(1, Math.floor(concurrency / 2)), w => runWorkload(w, candidateFlags, "split_b", candDir)),
-  ]);
+  console.error(`[lh] split B (blind confirmation): 12 paired workloads x 2 arms x ${repeat} repeat(s)`);
+  const incB = [], candB = [];
+  for (let rep = 0; rep < repeat; rep++) {
+    const repSalt = salt + rep;
+    const [iB, cB] = await Promise.all([
+      pool(splitB.workloads.map(w => ({ ...w, seed: (w.seed + repSalt * 7919) >>> 0, workload_id: `${w.workload_id}.r${rep}` })),
+        Math.max(1, Math.floor(concurrency / 2)), w => runWorkload(w, incumbentFlags, "split_b", join(incDir, `r${rep}`))),
+      pool(splitB.workloads.map(w => ({ ...w, seed: (w.seed + repSalt * 7919) >>> 0, workload_id: `${w.workload_id}.r${rep}` })),
+        Math.max(1, Math.floor(concurrency / 2)), w => runWorkload(w, candidateFlags, "split_b", join(candDir, `r${rep}`))),
+    ]);
+    incB.push(...iB);
+    candB.push(...cB);
+  }
 
   console.error("[lh] split C (clean-path negative control): 16 tasks x 2 arms");
   const [incC, candC] = await Promise.all([

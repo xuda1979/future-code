@@ -1,10 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, mkdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InvariantsRatchet, deriveInvariantChecks } from "../../src/harness/invariants-ratchet.ts";
 import { VelocityGovernor } from "../../src/harness/velocity-governor.ts";
+import { ContractRegistry, phase0Budget } from "../../src/harness/swarm-skeleton.ts";
+import { MergeTrain } from "../../src/harness/merge-train.ts";
+import { ImpactSlicer } from "../../src/harness/impact-slicer.ts";
+import { ResidentSavs, dedupCheckpoint } from "../../src/harness/resident-savs.ts";
 import { parseLHFlags, LH_FLAG_NAMES } from "../../src/harness/long-horizon-types.ts";
 
 function workdir() {
@@ -114,4 +118,107 @@ test("velocity governor EMA breaker bans after sustained zero-velocity window", 
   // bans persist in intervention memory for restarted workers
   const reloaded = new VelocityGovernor(dir, "task-2");
   assert.ok(reloaded.bannedMechanisms().length >= 1);
+});
+
+test("skeleton swarm phase-0 emits contracts and locks read-only", () => {
+  const dir = mkdtempSync(join(tmpdir(), "lh-swarm-"));
+  mkdirSync(join(dir, "src", "alpha"), { recursive: true });
+  const registry = new ContractRegistry(dir);
+  registry.emit({ schema: 1, module: "alpha",
+    exports: { run: { signature: "export\\s+function\\s+run\\b" } },
+    imports: {}, fixtures: ["run.test.ts"], lockedAt: new Date().toISOString() });
+  registry.emitFixture("alpha", "run.test.ts", "import assert from 'node:assert';\n");
+  registry.lock();
+  assert.ok(registry.isLocked());
+  // locked registry refuses contract edits with a typed fault
+  assert.throws(() => registry.emit({ schema: 1, module: "beta", exports: {}, imports: {}, fixtures: [], lockedAt: new Date().toISOString() }), /RAISE_INTERFACE_FAULT/);
+  assert.throws(() => registry.emitFixture("beta", "x", "y"), /RAISE_INTERFACE_FAULT/);
+  // validation against implementation
+  writeFileSync(join(dir, "src", "alpha", "index.ts"), "export function run() { return 1; }\n");
+  registry.validate("alpha", () => "export function run() { return 1; }");
+  assert.throws(() => registry.validate("alpha", () => "export function walk() {}"), /RAISE_INTERFACE_FAULT/);
+  // phase-0 budget is a bounded fraction of planned turns
+  assert.ok(phase0Budget(100) <= 6);
+  assert.equal(phase0Budget(50), 3);
+  registry.unlock();
+  assert.ok(!registry.isLocked());
+});
+
+test("merge train lands clean batches and evicts only the breaking commit", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "lh-train-"));
+  const failing = new Set(["c2"]);
+  const ran: string[] = [];
+  const runTests = async (tests: readonly string[]) => {
+    ran.push(...tests);
+    return !tests.some(t => failing.has(t));
+  };
+  const train = new MergeTrain(dir, runTests);
+  for (const id of ["c1", "c2", "c3"]) train.queue({ id, message: `m-${id}`, queuedAt: Date.now() });
+  // slice resolution: all tests map 1:1 to commit ids for this test
+  const res = await train.dispatch([], ["c1", "c2", "c3"]);
+  assert.deepEqual(res.evicted, ["c2"]);
+  assert.ok(res.landed.includes("c1") && res.landed.includes("c3"));
+  assert.ok(res.bisected);
+  assert.equal(train.queued(), 0);
+  // clean batch lands without bisection
+  train.queue({ id: "c4", message: "m4", queuedAt: Date.now() });
+  const clean = await train.dispatch([], ["c4"]);
+  assert.deepEqual(clean.landed, ["c4"]);
+  assert.equal(clean.bisected, false);
+});
+
+test("impact slicer builds static edges and slices transitively", () => {
+  const dir = mkdtempSync(join(tmpdir(), "lh-slicer-"));
+  const files = ["src/kernel.ts", "tests/kernel.test.ts", "tests/other.test.ts"];
+  const contents: Record<string, string> = {
+    "tests/kernel.test.ts": `import { run } from "../src/kernel.ts";\n`,
+    "tests/other.test.ts": `import { z } from "../src/other.ts";\n`,
+  };
+  const slicer = new ImpactSlicer(dir);
+  slicer.buildStaticEdges(p => contents[p] ?? "", () => files);
+  const slice = slicer.slice(["src/kernel.ts"], files);
+  assert.ok(slice.includes("tests/kernel.test.ts"));
+  assert.ok(!slice.includes("tests/other.test.ts"));
+  // dynamic receipts extend coverage
+  slicer.recordDynamic("tests/other.test.ts", "src/kernel.ts");
+  const extended = slicer.slice(["src/kernel.ts"], files);
+  assert.ok(extended.includes("tests/other.test.ts"));
+});
+
+test("resident savs prunes dominated jobs after warmup with evidence archive", () => {
+  const dir = mkdtempSync(join(tmpdir(), "lh-savs-"));
+  const savs = new ResidentSavs(dir);
+  // incumbent job: strong metric stream; weakling is dominated.
+  // mSPRT (delta=0.4, alpha=0.01) prunes a -0.8 gap at ~13 heartbeats.
+  savs.register("incumbent", 30);
+  savs.register("weakling", 30);
+  let pruned = 0;
+  for (let i = 0; i < 16; i++) {
+    const a = savs.heartbeat({ jobId: "incumbent", atMs: i * 1000, metric: 0.9, healthy: true });
+    if (a) pruned++;
+    const b = savs.heartbeat({ jobId: "weakling", atMs: i * 1000, metric: 0.1, healthy: true });
+    if (b) pruned++;
+  }
+  assert.ok(pruned >= 1, "dominated job must be pruned");
+  assert.ok(!savs.activeJobs().includes("weakling"));
+  assert.ok(savs.activeJobs().includes("incumbent"));
+  // evidence archived
+  assert.ok(existsSync(join(dir, ".control", "pruned-jobs", "weakling.json")));
+  const evidence = JSON.parse(readFileSync(join(dir, ".control", "pruned-jobs", "weakling.json"), "utf8"));
+  assert.equal(evidence.reason, "msprt");
+  // heartbeat log written
+  assert.ok(readFileSync(join(dir, "heartbeat.jsonl"), "utf8").split("\n").filter(Boolean).length >= 10);
+  // warmup floor: no prune before 12% of planned samples
+  const savs2 = new ResidentSavs(dir);
+  savs2.register("quick", 100);
+  let earlyPrune = null;
+  for (let i = 0; i < 5; i++) {
+    earlyPrune = savs2.heartbeat({ jobId: "quick", atMs: i * 1000, metric: 0.01, healthy: true });
+  }
+  assert.equal(earlyPrune, null, "no prune before warmup floor");
+  // stall kills are non-statistical and immediate post-warmup
+  const stall = savs2.heartbeat({ jobId: "quick", atMs: 6000, metric: 0.0, healthy: false });
+  assert.ok(stall && stall.reason === "stall");
+  // checkpoint dedup
+  assert.deepEqual(dedupCheckpoint(["a", "b", "a", "c", "b"]), ["a", "b", "c"]);
 });
