@@ -108,6 +108,23 @@ export function validateTasks(c: Contract, tasks: Task[]): void {
         if (value !== undefined) invariant(Number.isSafeInteger(value) && value > 0, `invalid task ${kind} limit`);
       }
     }
+    if (t.closure !== undefined) {
+      // Additive contract-closure envelope (FC-Convergent Layer 1). Optional;
+      // absent for every legacy task. Bounded so a malformed envelope fails at
+      // admission rather than mid-run.
+      invariant(t.closure !== null && typeof t.closure === "object" && !Array.isArray(t.closure), "invalid task closure");
+      if (t.closure.hardGoalPredicateId !== undefined) identifier(t.closure.hardGoalPredicateId);
+      if (t.closure.scopeExclusions !== undefined) {
+        invariant(Array.isArray(t.closure.scopeExclusions) && t.closure.scopeExclusions.length <= 64 &&
+          t.closure.scopeExclusions.every(s => typeof s === "string" && s.length > 0 && s.length <= 256 && !s.includes("\0")),
+          "invalid closure exclusions");
+      }
+      if (t.closure.maxDeferredOptimizations !== undefined) {
+        invariant(Number.isSafeInteger(t.closure.maxDeferredOptimizations) &&
+          t.closure.maxDeferredOptimizations >= 0 && t.closure.maxDeferredOptimizations <= 3,
+          "invalid deferred-optimization cap");
+      }
+    }
     if (t.dependencyViews !== undefined) {
       invariant(t.dependencyViews !== null && !Array.isArray(t.dependencyViews) && typeof t.dependencyViews === "object", "invalid dependency views");
       for (const [id, pointers] of Object.entries(t.dependencyViews)) {
