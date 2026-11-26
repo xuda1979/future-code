@@ -37,6 +37,10 @@ import { assertResearchFrontierExpansion } from "./researchStrategy.ts";
 import { assertTheoryAcceptance, theoryTaskContext } from "./theory.ts";
 import { Operations, actionEvidenceGate } from "../operations/actions.ts";
 import { completionMaterialKey, eligibleVerifiedCompletion, fullCompletionVerificationPassed } from "./verifiedCompletion.ts";
+import { InvariantsRatchet, deriveInvariantChecks } from "../../invariants-ratchet.ts";
+import { parseLHFlags } from "../../long-horizon-types.ts";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 
 export const workerIdentity = (cfg: PinnedSwarm): string => digest({ adapter: "foundry-swarm-worker-v1", cfg });
 export const verifierIdentity = (cfg: PinnedSwarm): string => digest({ adapter: "foundry-swarm-independent-checks-v1", cfg });
@@ -189,6 +193,11 @@ export class SwarmDriver implements Driver {
       Math.max(0, deadline - Date.now()));
     };
     const hands = this.backend.open(this.store, this.cfg, c, profile, signal, t.state.patchHash);
+    // Long-horizon invariant ratchet (FUTURE_CODE_LH_FLAGS=invariant_ratchet):
+    // deterministic <200ms checks appended at context retirement (v3 mode);
+    // zero standing prompt tokens, bounded provenance trace only on trip.
+    const lhFlags = parseLHFlags(process.env.FUTURE_CODE_LH_FLAGS);
+    const ratchet = lhFlags.has("invariant_ratchet") ? new InvariantsRatchet(this.cfg.spec.project) : null;
     const budget = this.cfg.spec.budget;
     const timedTool = async <T>(work: () => Promise<T>): Promise<T> => {
       const started = performance.now();
@@ -479,6 +488,17 @@ export class SwarmDriver implements Driver {
                   patchHash: t.state.patchHash, atTurn: t.state.turns };
                 t.state.progress = progress;
                 memory.push(progressMemory(progress, this.journal.receipt(c, toJson(progress))));
+                // v3 retirement mode: the checkpoint that precedes context
+                // retirement ratchets the current interface/schema state.
+                if (ratchet) {
+                  try {
+                    const changed = await hands.changedPaths();
+                    for (const check of deriveInvariantChecks(changed, t.state.turns,
+                      (p: string) => readFileSync(join(this.cfg.spec.project, p), "utf8"))) {
+                      ratchet.append(check);
+                    }
+                  } catch { /* ratchet append is best-effort; never blocks work */ }
+                }
                 result = { saved: true, trust: "UNVERIFIED_AGENT_NOTE_NOT_ACCEPTANCE", turn: progress.atTurn };
               } else if (call.name === "record_experience") {
                 invariant(this.knowledge, "project knowledge not configured");
@@ -530,6 +550,22 @@ export class SwarmDriver implements Driver {
               const patch = await hands.snapshot();
               if (patch !== t.state.patchHash) control?.progress(`patch:${patch}`);
               t.state.patchHash = patch;
+              // Ratchet gate: run deterministic invariant checks over the edit
+              // and inject the bounded provenance trace ONLY when one trips.
+              if (ratchet && (call.name === "write_file" || call.name === "edit_file")) {
+                try {
+                  const changed = await hands.changedPaths();
+                  const gate = ratchet.run(new Set(changed));
+                  if (gate.tripped.length) {
+                    const trace = ratchet.provenanceTrace(gate.tripped);
+                    if (trace) {
+                      t.state.history.push({ role: "user", content: trace });
+                      this.journal.checkpoint(t, "invariant.trip", { tripped: gate.tripped, elapsedMs: gate.elapsedMs });
+                      control?.activity?.("invariant:ratchet-trip");
+                    }
+                  }
+                } catch { /* ratchet gate is best-effort; admission still applies */ }
+              }
             }
             if (admitted && ["run_check", "run_probe"].includes(call.name)) { t.state.lastCheckAt = Date.now(); control?.checked?.(); }
             const receipt = this.journal.receipt(c, result);

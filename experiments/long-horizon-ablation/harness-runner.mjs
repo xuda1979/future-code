@@ -246,6 +246,10 @@ async function runWorkload(workload, flags, kind, runRoot) {
         const victim = earlier[Math.floor(ev.u2 * earlier.length) % earlier.length];
         milestoneAlive[victim] = false;
         churnKills++;
+        // The regression breaks the victim's acceptance at final state: its
+        // verified marker is destroyed (final re-verification would fail it).
+        const victimMarker = join(repoDir, ".lh-acceptance", `epoch-${victim}.marker`);
+        if (existsSync(victimMarker)) unlinkSync(victimMarker);
       }
       // rework cost
       const retryTurns = Math.round(turns * PHYS.churnRetryTurnFraction);
