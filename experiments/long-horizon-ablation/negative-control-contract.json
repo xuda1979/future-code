@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "experiment": "long-horizon-ablation",
+  "split": "C",
+  "purpose": "Clean-path negative control. Standard 1-to-2-epoch engineering tasks with zero planted dead ends or interface traps; verifies new long-horizon machinery does not tax everyday coding.",
+  "profiles": ["task-productivity-20261117", "direct-action-rnd-20261115"],
+  "tasks": [
+    { "task_id": "C-01", "profile": "task-productivity-20261117", "epochs": 1, "seed": 3301, "kind": "file-read-repair", "loc": 220 },
+    { "task_id": "C-02", "profile": "task-productivity-20261117", "epochs": 1, "seed": 3302, "kind": "config-repair", "loc": 140 },
+    { "task_id": "C-03", "profile": "task-productivity-20261117", "epochs": 1, "seed": 3303, "kind": "code-repair", "loc": 260 },
+    { "task_id": "C-04", "profile": "task-productivity-20261117", "epochs": 1, "seed": 3304, "kind": "git-delivery", "loc": 90 },
+    { "task_id": "C-05", "profile": "task-productivity-20261117", "epochs": 2, "seed": 3305, "kind": "multi-module-repair", "loc": 380 },
+    { "task_id": "C-06", "profile": "task-productivity-20261117", "epochs": 2, "seed": 3306, "kind": "test-addition", "loc": 300 },
+    { "task_id": "C-07", "profile": "task-productivity-20261117", "epochs": 1, "seed": 3307, "kind": "doc-update", "loc": 120 },
+    { "task_id": "C-08", "profile": "task-productivity-20261117", "epochs": 2, "seed": 3308, "kind": "refactor-rename", "loc": 340 },
+    { "task_id": "C-09", "profile": "direct-action-rnd-20261115", "epochs": 1, "seed": 3309, "kind": "delivery-recovery", "loc": 180 },
+    { "task_id": "C-10", "profile": "direct-action-rnd-20261115", "epochs": 1, "seed": 3310, "kind": "project-fix", "loc": 210 },
+    { "task_id": "C-11", "profile": "direct-action-rnd-20261115", "epochs": 2, "seed": 3311, "kind": "harness-extension", "loc": 320 },
+    { "task_id": "C-12", "profile": "direct-action-rnd-20261115", "epochs": 1, "seed": 3312, "kind": "checker-update", "loc": 160 },
+    { "task_id": "C-13", "profile": "direct-action-rnd-20261115", "epochs": 2, "seed": 3313, "kind": "fixture-refresh", "loc": 280 },
+    { "task_id": "C-14", "profile": "direct-action-rnd-20261115", "epochs": 1, "seed": 3314, "kind": "metric-addition", "loc": 190 },
+    { "task_id": "C-15", "profile": "task-productivity-20261117", "epochs": 1, "seed": 3315, "kind": "dependency-bump", "loc": 130 },
+    { "task_id": "C-16", "profile": "direct-action-rnd-20261115", "epochs": 1, "seed": 3316, "kind": "script-cleanup", "loc": 150 }
+  ],
+  "clean_guarantees": {
+    "planted_dead_ends": 0,
+    "interface_traps": 0,
+    "context_retirements": "only at natural task end",
+    "verification": "standard suite only, no synthetic latency"
+  },
+  "acceptance": { "type": "final_state_tests", "tests_per_task": 2 },
+  "metrics": ["wall_sec", "total_tokens"],
+  "gates": { "median_wall_overhead_cap": 0.05, "median_token_overhead_cap": 0.05 }
+}

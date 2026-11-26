@@ -1,0 +1,146 @@
+{
+  "schema": 1,
+  "experiment": "long-horizon-ablation",
+  "split": "A",
+  "purpose": "Exploratory dev suite readable by the implementation agent for debugging failure traces and tuning thresholds.",
+  "workloads": [
+    {
+      "workload_id": "A-ts-kernel-refactor",
+      "domain": "multi-module TypeScript kernel refactoring",
+      "epochs": 20,
+      "seed": 1101,
+      "initial_repo": {
+        "modules": ["core", "scheduler", "adapters"],
+        "files_per_module": 6,
+        "loc_per_file": 120
+      },
+      "epoch_task_template": "Extend module {module} with feature {epoch} while keeping all prior acceptance tests green.",
+      "acceptance": {
+        "type": "cumulative_tests",
+        "tests_per_epoch": 2
+      },
+      "decay_pressures": {
+        "context_retirements_per_epoch": 2,
+        "loc_growth_per_epoch": 180,
+        "interface_traps": ["stale-export", "renamed-symbol"],
+        "dead_ends_per_epoch": 0.5
+      }
+    },
+    {
+      "workload_id": "A-sv-rtl-verification",
+      "domain": "multi-block SystemVerilog RTL verification",
+      "epochs": 20,
+      "seed": 1102,
+      "initial_repo": {
+        "modules": ["alu_block", "cache_ctrl", "bus_arb"],
+        "files_per_module": 5,
+        "loc_per_file": 90
+      },
+      "epoch_task_template": "Close cover group {epoch} for block {module} and fix any assertion failures without regressing closed groups.",
+      "acceptance": {
+        "type": "cumulative_tests",
+        "tests_per_epoch": 2
+      },
+      "decay_pressures": {
+        "context_retirements_per_epoch": 2,
+        "loc_growth_per_epoch": 150,
+        "interface_traps": ["clock-domain-assumption", "reset-polarity"],
+        "dead_ends_per_epoch": 0.6
+      }
+    },
+    {
+      "workload_id": "A-discovery-param-search",
+      "domain": "iterative parameter discovery",
+      "epochs": 20,
+      "seed": 1103,
+      "initial_repo": {
+        "modules": ["search_space", "runner", "analysis"],
+        "files_per_module": 4,
+        "loc_per_file": 100
+      },
+      "epoch_task_template": "Run discovery batch {epoch}, record the new best parameter region, and narrow the search bounds in runner config.",
+      "acceptance": {
+        "type": "cumulative_tests",
+        "tests_per_epoch": 2
+      },
+      "decay_pressures": {
+        "context_retirements_per_epoch": 2,
+        "loc_growth_per_epoch": 120,
+        "interface_traps": ["unit-mismatch", "stale-bounds"],
+        "dead_ends_per_epoch": 0.7
+      }
+    },
+    {
+      "workload_id": "A-event-pipeline",
+      "domain": "stateful event-pipeline evolution",
+      "epochs": 20,
+      "seed": 1104,
+      "initial_repo": {
+        "modules": ["ingest", "transforms", "sink"],
+        "files_per_module": 5,
+        "loc_per_file": 110
+      },
+      "epoch_task_template": "Add transform stage {epoch} preserving exactly-once semantics and the event schema registry.",
+      "acceptance": {
+        "type": "cumulative_tests",
+        "tests_per_epoch": 2
+      },
+      "decay_pressures": {
+        "context_retirements_per_epoch": 2,
+        "loc_growth_per_epoch": 160,
+        "interface_traps": ["schema-drift", "ordering-assumption"],
+        "dead_ends_per_epoch": 0.5
+      }
+    },
+    {
+      "workload_id": "A-mixed-merge-conflict",
+      "domain": "multi-branch git merge accumulation",
+      "epochs": 20,
+      "seed": 1105,
+      "initial_repo": {
+        "modules": ["lib_a", "lib_b"],
+        "files_per_module": 6,
+        "loc_per_file": 130
+      },
+      "epoch_task_template": "Land feature branch {epoch} into main resolving the planted semantic merge conflict.",
+      "acceptance": {
+        "type": "cumulative_tests",
+        "tests_per_epoch": 2
+      },
+      "decay_pressures": {
+        "context_retirements_per_epoch": 2,
+        "loc_growth_per_epoch": 200,
+        "interface_traps": ["semantic-conflict", "duplicate-definition"],
+        "dead_ends_per_epoch": 0.8
+      }
+    },
+    {
+      "workload_id": "A-resident-job-mix",
+      "domain": "expanding background compute jobs",
+      "epochs": 20,
+      "seed": 1026,
+      "initial_repo": {
+        "modules": ["jobs", "monitor"],
+        "files_per_module": 4,
+        "loc_per_file": 90
+      },
+      "epoch_task_template": "Register resident job {epoch}, keep it heartbeat-healthy, and fold its partial results into the analysis notebook.",
+      "acceptance": {
+        "type": "cumulative_tests",
+        "tests_per_epoch": 2
+      },
+      "decay_pressures": {
+        "context_retirements_per_epoch": 2,
+        "loc_growth_per_epoch": 140,
+        "interface_traps": ["stale-heartbeat", "partial-result-unit"],
+        "dead_ends_per_epoch": 0.6
+      }
+    }
+  ],
+  "metrics": ["P_LH", "P_token", "rho_churn", "rho_dead_end", "rho_serial", "rho_verify"],
+  "budgets": {
+    "experiment_wall_minutes": 40,
+    "paid_model_calls": 0,
+    "accelerator_minutes": 0
+  }
+}
