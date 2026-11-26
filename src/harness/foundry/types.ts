@@ -90,6 +90,19 @@ export interface Task {
   /** Declared resource class and limits. Scheduling and shadow admission only;
    *  never a correctness claim and never a hard execution cap. */
   resources?: TaskResources;
+  /** Optional contract-closure envelope (FC-Convergent Layer 1). Absent for
+   *  every legacy task; when present the kernel enforces exclusions before each
+   *  tool call and stops the lease the instant the hard goal passes. */
+  closure?: TaskClosure;
+}
+/** Additive, host-enforced closure envelope for one task binding. */
+export interface TaskClosure {
+  /** Boolean DoD check id; a clean PASS terminates the lease immediately. */
+  hardGoalPredicateId?: string;
+  /** Forbidden globs, tool classes and task kinds, checked before every call. */
+  scopeExclusions?: string[];
+  /** Total deferred optimizations a worker may file (kernel caps, never the model). */
+  maxDeferredOptimizations?: number;
 }
 export interface Capsule {
   schema: 1;
@@ -198,6 +211,76 @@ export interface Evaluation {
   reasons: string[];
   relativeGain: number | null;
 }
+/** Convergence phase driven by remaining normalized budget τ in [0,1].
+ *  EXPLORE (>0.60) → CONVERGE (0.25–0.60) → ENDGAME_LOCK (≤0.25). */
+export type AnnealingPhase = "EXPLORE" | "CONVERGE" | "ENDGAME_LOCK";
+/** Epistemic class of a mission's unknowns; decides how many probes it gets.
+ *  KNOWN_FROZEN is served from the FactLeaseStore (zero probing);
+ *  KNOWN_UNKNOWN gets one bounded falsifiable probe; UNKNOWN_ESCALATE gets
+ *  zero speculative LLM debugging and escalates to the operator. */
+export type EpistemicClass = "KNOWN_FROZEN" | "KNOWN_UNKNOWN" | "UNKNOWN_ESCALATE";
+
+/** The objective envelope, extended for contract-closure enforcement. The hard
+ *  goal is a host-executed boolean predicate: the instant it passes in clean
+ *  verification the kernel commits the receipt and terminates the lease. */
+export interface ObjectiveFrameV2 {
+  rootId: string;
+  rootRevision: number;
+  originalInstructionHash: string;
+  /** Boolean DoD checkRef; PASS in clean verification => immediate stop. */
+  hardGoalPredicateId: string;
+  /** Forbidden globs, tool classes and task types, checked before every call. */
+  scopeExclusions: string[];
+  /** τ in [0,1]; drives AnnealingPhase. */
+  budgetRatioRemaining: number;
+  phase: AnnealingPhase;
+  /** Digest reference to the append-only falsified ledger projection. */
+  falsifiedLedgerRef: string;
+}
+
+/** One mission binding. `relation` records whether the mission is on the direct
+ *  path to the hard goal or a counterfactual-verified prerequisite repair. */
+export interface MissionBindingV2 {
+  frameHash: string;
+  taskId: string;
+  relation:
+    | { kind: "direct"; assertionId: string; computeRung: 0 | 1 | 2 }
+    | {
+        kind: "prerequisite";
+        blockedReceiptHash: string;
+        consumerTaskId: string;
+        /** Kernel-checked: bypass/stub still fails the Hard Goal. */
+        counterfactualVerified: true;
+      };
+  epistemicClass: EpistemicClass;
+  falsifierSpec?: { hypothesisId: string; probeCmdId: string; falsifyCondition: string };
+  readScope: string[];
+  /** Seed + 1-hop import closure (≤12 direct, ≤5 prerequisite). */
+  writeScope: string[];
+  scopeExclusions: string[];
+  /** Served from FactLeaseStore; repeat probes of these keys are blocked. */
+  frozenFactKeys: string[];
+  hardLimits: {
+    maxTurns: number;
+    maxActiveWallSec: number;
+    maxDiagnosticProbes: number;
+    maxUnverifiedEdits: number;
+  };
+}
+
+/** Worker receipt with an explicit deferred-optimization sink. Anything a
+ *  worker wants to improve but is non-blocking goes here (max 3) and is routed
+ *  by the deterministic Steward to the Tier-2 backlog, never executed inline. */
+export interface WorkerReceiptV2 {
+  taskId: string;
+  fence: number;
+  outcome: "PASS" | "FAIL_FALSIFIED" | "PARTIAL_RETIRED" | "BLOCKED_COUNTERFACTUAL" | "BLOCKED_EXTERNAL";
+  artifactRef?: string;
+  checkReceiptHash?: string;
+  deferredOptimizations: Array<{ summary: string; path: string; witnessHash?: string }>;
+  blockerWitness?: { file: string; reproCmdId: string; errorSignature: string };
+}
+
 export interface CommandSpec {
   argv: string[];
   /** Explicit environment capabilities; all others are withheld. */
