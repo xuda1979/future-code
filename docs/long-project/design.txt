@@ -1,0 +1,244 @@
+ARCHITECTURE DESIGN     /     EXPERIMENTAL BRANCH     /     26 NOVEMBER 2026
+Future Code on long projects
+Keep the root objective and the current sub-objective attached to every action. Make a diversion visible while the worker is still spending time on it.
+The reported failure is concrete. Roughly 90% of time appears to go into indirect details, and the agent loses track of the outcome it was asked to deliver. A worker can spend hours improving a permitted file and pass every local test while the next experiment never launches. File scope alone cannot catch this.
+The change to build first
+Route the normal long-horizon /goal command into one durable Foundry objective. Before dispatch, the host resolves the active sub-objective, the next evidence due, and the smallest authorized action that can obtain it. After compaction, a restart, or a child task, it restores those same fields from the journal. The worker can propose a different action with a testable reason.
+
+The scheduler can dispatch known work immediately. The planner runs when the evidence requires a new decision. Repeated mechanics become candidates for automation in the background.
+What would count as a dramatic improvement?
+Release question
+Proposed threshold
+Does the agent stay on the objective?
+At most 20% of agent-controlled critical-path time is avoidably indirect or unattributed. Measure the reported 90% on the baseline with the same rules.
+Does the project actually finish?
+Shorter time to verified completion of the original goal at equal or higher completion rate, plus at least 2× the independently accepted, predeclared milestones per calendar day at matched budgets.
+Does it reach the real experiment?
+The first field trial starts from the last reproducible quantum-gpt adapter, produces a scored candidate, and recovers the same job after interruption.
+
+References   Reviewed commit eddbba5   ·   Comparison with the supplied snapshot
+BRANCH REVIEW
+What the experimental branch already runs
+The reviewed experimental head is eddbba531016. Relative to the supplied 3bf935f snapshot, this branch has 34 unique commits and lacks five commits on the other side of the comparison.
+Area
+Behavior at the pinned head
+Design consequence
+Terminal /goal
+query.ts makes the foreground provider call and invokes decideAutoGoalContinuation. work-state.json projects baseline, active job and next action as operational hints.
+Hand qualifying long goals to one supervised objective before the first generic model call. Route continuation and restart to the same owner.
+Foundry and Swarm
+tasks and spawn_edges own execution. Tool admission checks profiles and scopes. initializeSwarm pins checks. The supervisor requires durable task evidence and resolves conflicts before completion.
+Extend the existing proposal, claim and verification paths. Derive any DAG, score and manifest views from durable records.
+Progress evaluation
+Kernel v3 already tracks verified and stale obligations and limited credit for disambiguation. Its K4 verdict explicitly identifies /goal wiring as follow-up work.
+Supply job state and measurement opportunities before using its branch-reframe signal. Preserve the independent objective gate.
+Remote work
+ResearchJobs records submission intent, reconciles remote IDs, backs off and wakes waiters. Experiment promotion binds a result to source and inputs within the task/run.
+Attach the active goal to this lifecycle. Preserve run/task evidence boundaries when a replacement plan adopts an in-flight job.
+Reusable mechanics
+prepared_commands.py shares a checked artifact within a single verification invocation. E6 tested compact observer input on 40 labeled tasks and shipped a bench verdict.
+Reuse prepared operations. Add evidence-based promotion for new routines and retain fresh independent acceptance.
+
+Evidence behind the priorities
+Local rerun. All 30 tests passed across the progress evaluator, objective liveness, experiment pipeline and job availability suites (Node 24.22.3). They exercise controls including duplicate launches, missing evidence and stale observations. The separate six-cycle probe on page 5 exposes a decision the evaluator cannot make from score data alone.
+Archived experiments. E6 reduced observer input from 4,196 to 428 tokens per task. The archived 192-hour virtual-clock outage comparison recorded one submission and zero accepted tasks in each arm. One result supports compact evidence, the other supports recovery. End-to-end productivity requires a live trial.
+References   CLI query   ·   Goal state   ·   Runtime boundary   ·   K4 verdict   ·   E6 verdict   ·   Outage data
+OBJECTIVE RETENTION
+Catch a tangent before the mission ends
+The host carries an objective frame across decisions. A model can propose new work. The scheduler admits the proposal against the same root, sub-objective and evidence contract after every handoff.
+ObjectiveFrame v1rootId, rootRevision, originalInstructionHash, acceptanceContractHashsubgoalId, parentSubgoalId, planEpoch, requiredAssertionIdlastVerifiedReceipt, nextEvidenceKind, nextEvidenceDue, nextActionId
+
+Keep the original instruction and constraints losslessly in the host store. Give every decision a stable root statement, active sub-objective, acceptance condition and next action. Expose the exact instruction through a typed objective-only view. On child return, restore the parent frame and recheck its next step. User steering advances the revision and fences late writers.
+Day zero. Resolve an existing evaluator and establish a known passing and failing control. When none exists, admit one bounded bootstrap mission to bind a project-owned test or falsifiable deliverable. Record the baseline as unknown until measured. Seal the verified contract before granting full-run or final acceptance authority.
+Qualify the action before it spends the budget
+Action class
+Host admission and accounting
+Direct work
+Bind the operation to an open assertion, candidate, or predeclared hypothesis and a named expected artifact. Allow the scoped implementation, launch, comparison or targeted probe that could change the next decision.
+Necessary prerequisite
+Require a fresh failing receipt and a minimal reproducer from an admitted direct mission. Bind one repair to its consumer. Replay the consumer immediately. Count it as useful prerequisite time only after that link is verified.
+Uncertain exploration
+Grant a short read-only or reversible probe with a falsifier and deadline. A new fact can justify the next step. Repeating the same explanation, reading the same logs or editing a status report cannot renew the allowance.
+Unrelated work
+Decline the effect before execution. Preserve a compact deferred issue only when it has a concrete witness. Return the worker to the recorded next action. General tooling enters a separate background budget.
+
+Intervene inside a worker turn
+At each proposed tool group and before the next provider request, check the objective revision, capability, operation class and expected evidence. Start in observation mode with a trigger of three consecutive unproductive tool groups or ten minutes of actionable drift, whichever comes first. A timer also covers a worker that never finishes. One bounded diagnostic may follow new evidence. For a repeated identical failure, resume the recorded direct action or admit a different hypothesis.
+Check whether the predicted evidence was actually consumed by the next objective decision. Audit a blind sample against the underlying artifacts, including apparently direct work. Charge unsupported labels and unclassified active time to the drift budget. Renaming a mission or writing a status report cannot reset the root clock. A registered compute job has its own deadline.
+References   Goal context   ·   Action-focus review   ·   Proposal admission   ·   Dynamic task admission
+AUTHORITY AND ADMISSION
+Four roles, one scheduler
+The four roles are capability profiles. A routine mission can finish with zero planning calls, zero worker calls and one deterministic verification. The host alone owns execution state and publishes receipts.
+Role
+Read authority
+Effects and starting budget
+Planner
+Objective frame, obligation and resource summaries, bounded receipts, and a typed catalog of path and command handles. Its process sees only these projections.
+Submit plans or branch-prune proposals. Host validates each one. Up to four turns per real decision, zero turns when the next action is ready.
+Worker
+Mission, scoped paths, selected dependency evidence, named tools. A bounded probe may supply missing path or symbol handles.
+Write in a private workspace. Start with 20 active minutes or 20 turns. Renew on fresh evidence. Detach long compute under a durable job lease. The root can span many leases.
+Verifier
+Exact candidate artifact or patch, independent pinned checker, required data and negative controls in a clean workspace.
+Issue PASS, FAIL or UNKNOWN. Host integrates an accepted patch or records a verified artifact. Optional one-turn cold audit can request a check or quarantine an anomaly.
+Crystallizer
+Redacted, project-scoped trace fixtures with input and effect contracts. No production credentials or evaluator write access.
+Propose a tool in isolated staging, up to 12 turns on spare capacity. Host independently tests and publishes it. Task workers cannot install routine tools mid-mission.
+
+Mission admission
+Extend Foundry Task with a versioned binding to the objective frame, evidence kind, reproducible check ID, permitted operation IDs, scope, and active-time, turn and resource limits. The host derives hop 0 from a direct obligation and hop 1 from an authenticated, open hop-0 blocker. A helper cannot create another helper. A genuine deeper dependency requires a revised plan with the original acceptance obligation and an explicit dependency proof.
+Start with five active decision branches and suggested scopes of 12 or five concrete files for direct or prerequisite work. Resolve names to literal path/prefix scopes. Count actual paths and preserve locks. A wider coherent change needs a host-admitted revision. Reserve the primary job’s resources first. Replicas use job quotas. Block a scope violation before the effect and emit its witness within two worker turns.
+Enforcement at the execution boundary
+Reuse pinned argv, declared input files, protected paths and fresh-worktree checks. Enforce physical confinement for generated executables in a restricted process or container with an isolated writable overlay and brokered external effects. On a backend without that capability, expose only supported typed operations. Discard a failed private overlay. A pre/post Git status check cannot enforce read scope or undo an external effect.
+References   Tool admission   ·   Path rules   ·   Command pins   ·   Hands boundary   ·   R4 audit   ·   Git worktrees
+LIVENESS AND RECOVERY
+A flat score has several meanings
+Keep three clocks per active branch. Record the last host contact, the last meaningful execution event or checkpoint, and the deadline for the next comparable measurement. Each clock answers a different question.
+Observation
+Deterministic action
+Running, score not yet due
+Release the worker lease and model slot. Subscribe to the durable job and use bounded host-side backoff. A compatible independent mission can run on spare capacity.
+Measurement is overdue
+Use the latest complete checkpoint to request the smallest valid score. If no checkpoint is due or a dependency is unavailable, record the actual cause, next wake and deadline. Track overdue time even when no worker returns.
+Comparable result improves or regresses
+Apply the frozen metric direction, tolerance and uncertainty rule. Preserve the signed delta. A confirmed regression restores the incumbent or triggers a validating run. Task-count gains cannot hide it.
+Comparable results stay flat
+After six distinct eligible decisions with no material progress, retire the hypothesis and admit an alternative. Trigger a review earlier on 90 minutes of actionable branch delay. Preserve healthy jobs, other branches and unresolved obligations.
+Transport or submission is uncertain
+Record UNKNOWN. Reconcile the original operation key on the target and fence obsolete owners. Resume from a verified checkpoint if execution actually failed. Block duplicate work while independent branches continue.
+The goal appears complete
+Run the frozen independent verifier on the integrated artifact, then check all objective obligations and open conflicts. The supervisor closes the root only after both gates pass.
+
+Why K4 needs a measurement deadline
+In a deterministic local probe, K4 received one unmet obligation of weight 1, 1,000 input tokens, one tool call and no evidence change in each of six cycles. Idle edits and a healthy job awaiting its first scheduled score look identical with these inputs. Both returned FORCE_INSIGHT_REFRAME at cycle 3 and HALT_DIMINISHING_RETURNS at cycle 6. Give the supervisor the missing job and deadline evidence before acting on this recommendation.
+Evidence eligible for a decision
+Deduplicate by revision, hypothesis, candidate and evaluation identity. Apply direction × (candidate score − incumbent score) only to comparable measurements. Count a newly satisfied frozen assertion once. A preregistered, independently refuted hypothesis can retire that branch once. Missing or inconclusive readings stay unknown. Restore windows from the journal. A branch pivot preserves the root, its budget and its evidence clock. Record wall time, tokens and device-hours separately.
+References   ProgressEvaluator   ·   Remote job lifecycle   ·   Wake waiting tasks   ·   Objective gate
+PROGRESSIVE CRYSTALLIZATION
+Automate only the work that repeats
+A crystal is a versioned deterministic operation scoped to a project. Put the router before a fresh provider request. Keep synthesis and repair off the experiment’s critical path.
+Stage
+Admission, behavior and exit
+Observe
+Mine committed tool and job events by cursor. Group by operation ID, typed argument shape, evidence kind, effect and dependency version. Redact secrets and volatile identifiers. Examine new groups every five episodes. Multiple retries or polls of one job count once.
+Nominate
+Require at least three independent compatible episodes AND projected savings of at least 3× the synthesis and validation cost. A >15% token share raises inspection priority only. Cap nominations by spare capacity and expected remaining uses.
+Validate
+Replay all historical fixtures. Challenge a fresh held-out input, negative and boundary cases, and a schema-valid wrong answer. Compare semantic outputs with the existing trusted route in shadow mode. Scope effectful shadows to a dry run.
+Publish and dispatch
+Host publishes an immutable version. Require an exact typed signature, compatible versions, allowed effect and valid input. Run before an LLM and emit the ordinary receipt. Ambiguous matches take the normal authorized worker path.
+Melt and repair
+On contract, equivalence, version or timeout anomaly, atomically degrade the version. A pure operation may use a bounded fallback once. Reconcile an ambiguous external effect first. Repair asynchronously, up to five turns, and requalify as a new version.
+
+What the registry holds
+CrystalSpec v1projectId, operationId, version, implementationHash, dependencyHashinputSchemaHash, outputSchemaHash, semanticCheckId, requiredCapseffectClass, replayPolicy, idempotencyPolicy, timeout, resourceClassfixtureSetHash, holdoutReceipt, status, usage, cost, anomalyCount
+
+Select build/test commands and metric extraction first when they dominate measured loss. Add error classification, sweep launchers and packaging in observed order. Unknown error classes return UNKNOWN. A sweep launcher hands execution to ResearchJobs. The five-second replay target applies to small local fixtures. Verify long operations with representative canaries and artifact checks.
+ROI rule. Conservative remaining uses × (measured worker cost − dispatch, validation and expected fallback cost) ≥ 3 × (synthesis, replay and expected maintenance cost). Use the same cost unit throughout and separately check wall time and compute. With uncertain future demand, keep observing.
+After 25 eligible mission opportunities without use, archive the version from active tool lists. Keep versions referenced by in-flight work. The host publishes immutable implementations and a manifest view under .future-code/crystals/. prepared_commands.py may share work within a check. A final independent verifier rebuilds its own inputs.
+References   Reusable preparation   ·   Effect and replay contracts   ·   Event journal   ·   Request accounting
+WORKED EXAMPLE
+From a known adapter to a scored candidate
+Use quantum-gpt as the first field trial. The project supplies the weights, runner, data, scoring contract and thresholds. Future Code supplies objective retention, scheduling, durable execution and independent evidence.
+Moment
+What the runtime does
+What the root can count
+Open the long goal
+Resolve the last reproducible adapter from project records. Freeze its digest, data and split fingerprints, scorer, metric direction, seed policy, minimum useful gain, resource envelope and first measurement due.
+The independently reproduced baseline starts the comparison. An unresolved artifact or missing evaluator opens one bounded discovery mission.
+Choose a candidate
+Record one hypothesis, one change, its falsifier and the cheapest representative canary. When the gate passes, submit the first candidate using its intended replicate identity.
+Record the candidate, planned evaluation and submission time. A successful launch only establishes execution.
+A peripheral tool fails
+With the sub-objective “launch candidate A”, a failed dashboard export may tempt the worker into repairing the dashboard. Check whether training or scoring reads the exporter. If neither depends on it, continue directly with canonical metrics.
+A mock may unblock an isolated development check with provenance. Final scoring requires the real data path. A real input-loader failure gets a witnessed, scoped repair.
+Controller disconnects
+Persist intent before launch. On reconnect, restore the exact root and sub-objective, target, operation key, job ID, checkpoint and evaluation due time. Inspect or reattach to the same job.
+Reconciliation confirms identity. Heartbeats, repeated inspections and progress messages cannot increase the project score.
+The score arrives
+Compare on the development split under the frozen rules. A negative result retires A and triggers candidate B. Promote a reproducible winner and use an untouched independent final evaluation for the selected artifact.
+Report the signed score change, uncertainty and artifact digest. The root remains open until the requested threshold and quality obligations pass.
+
+Decision after a missed measurement
+If training steps advance but the scheduled score is late, evaluate the most recent complete checkpoint while the job continues when resources allow. If the controller has no evidence that a lost submission failed, reuse its durable request identity for reconciliation. Declare a deliberate replicate explicitly so it receives its own key. Charge waiting, failed attempts and evaluation to the field trial.
+For a long compile or a simulation sweep, the same path uses the project’s binary or output manifest in place of an adapter and its independent regression or numerical check in place of the score.
+References   Experiment binding and promotion   ·   Scientific obligations   ·   Recovery replay   ·   Idempotent request identity
+KERNEL INTERFACES
+The records and the dispatch decision
+Keep one authoritative task graph and one effect journal. Add versioned records bound to existing task, contract, recipe and lease identities. A JSON export can serve a dashboard.
+Mission binding and host receipt
+type Relation = { kind: 'direct', assertionId: string }  | { kind: 'prerequisite', blockedReceipt: Digest, consumer: TaskId }MissionBinding = { frameHash, taskId, parentAuthority, relation,  readScope, writeScope, operationId, expectedEvidence, checkRef,  allowedCrystalVersions, executionBudget, resourceClass, dueAt }Receipt = { schema, rootId, revision, subgoalId, taskId, epoch, fence,  outcome, evidenceClass, artifactRef, checkRef, observationRef?,  blockerRef?, jobRef?, nextEvidenceDue?, accountingRef }
+
+These field sketches extend Task and Capsule. A worker proposes an artifact, patch, blocker witness or job reference. The host authenticates it, validates the fence and assigns the outcome. Cap each canonical UTF-8 planner receipt at 2,047 bytes. Expose at most six recent receipts plus bounded open-blocker and obligation summaries. Store full detail out of line. Use hashes, counts and explicit overflow. A scoped worker can supply a new typed fact on request.
+Dispatch from a leased mission
+1  Restore the frame, journal cursor, lease and pending effects.2  If an admitted effect is pending, reconcile it under its old key.3  Validate the frame revision, authority, dependency and evidence due.4  If a healthy job owns the step, persist its wake and release the slot.5  For a known operation, resolve one ACTIVE, compatible crystal.6  On a match, run through the normal effect broker and capture output.7  On a miss, issue a scoped worker request with the same mission binding.8  Verify the candidate and commit the receipt under the current fence.9  Wake the consumer or planner only when the decision state changes.
+
+Persist intent and reservation before an external effect. Bind the receiver’s idempotency key to the objective, logical operation, argument digest and intended replicate. Reject reuse with changed arguments. At publication, compare owner generation, contract, candidate and base. If the base advanced, re-integrate and rerun the affected checks. Commit verdict, evidence pointer and wake event together. A crash between effect and receipt enters reconciliation.
+Propagate fixture provenance through every derived artifact. Stub-assisted work may advance an explicitly exploratory check. Final acceptance requires a clean replay against real inputs. A model audit can request another check or quarantine an anomaly. A legitimate evaluator change gets a new contract version and re-baselines both comparable artifacts.
+Retiring a hypothesis archives its failed attempts and opens a successor plan epoch. Carry forward every frozen root obligation. The existing objective evidence gate still checks each required task in the successor run. Cross-run adoption reconciles the prior job, then rebinds and independently verifies its artifact before any new promotion.
+References   Task and Capsule   ·   Task and event store   ·   Verified completion   ·   Attempt execution
+IMPLEMENTATION ON EXPERIMENTAL
+Deliver in five independently testable changes
+The first release candidate must connect an ordinary long /goal to a scored experiment. Add crystal synthesis only after that complete path works. Keep the default short-task entry and direct command path fast.
+Change and integration points
+Exit test through the public entry point
+1. Objective handoff and timing. In commands/goal/index.ts and query.ts, attach the foreground long goal to one supervised Foundry objective before provider dispatch. Handle both continuation sites. Persist ObjectiveFrame and owner generation.
+/goal, compaction, restart, child return and steering all restore the right root, sub-objective and next action. Two foreground sessions cannot launch duplicate work. Instrument the unchanged baseline using the same clock definitions.
+2. Scope, receipts and immediate drift detection. Extend foundry/proposals.ts, dynamicDag.ts, swarm/toolAdmission.ts, workspace.ts and supervisor.ts. Use typed capabilities for configured check IDs. Capture verified output and the compact planner view.
+A worker modifying an allowed but irrelevant helper returns to the experiment within the pilot drift budget. Out-of-scope effects are refused. A fresh checker rejects planted bad artifacts. Benchmark legitimate cross-file work and exploratory debugging.
+3. Durable research and plateau handling. Use swarm/jobs.ts, experimentPipeline.ts and continuation.ts. Extend kernel-v3/progressEvaluator.ts with measurement status and persisted windows. Preserve signed regressions and the frozen root.
+Lose a submission reply, drop the observer, restart the controller and restore the same job. Inject late scores and a genuine flat branch. The first stays live and the second pivots. Neither case requests a routine user decision.
+4. Read-only crystal routing. Add src/harness/foundry/crystals/ for registry and mining code. Feed events and agent_events by sequence. In SwarmDriver, restore pending effects first and choose the route before HttpBrain reserves a fresh provider request.
+A known operation produces a verified outcome with zero new provider calls. A version change or ambiguous signature takes the worker path. Bind dependencies and keep outcomes equivalent on hidden inputs.
+5. Background synthesis, then controlled rollout. Stage executable candidates outside the worker worktree. Host publication owns the protected project registry. Use spare quotas, shadow then canary, and keep per-feature switches.
+A generated tool cannot assign itself ACTIVE. A semantic anomaly degrades the version. An in-flight effect reconciles once during fallback or rollback. Matched live runs meet the release scorecard on page 11.
+
+Compatibility. safePath reserves .future-code and uses literal path prefixes. Preserve that policy. Add a separate host-owned publishing operation for the crystal registry. Migrate older runs additively, bind in-flight attempts to their original contracts, derive indexes from tasks and spawn_edges, and drain existing work under its original executor during rollback.
+CI. Extend the existing offline suites and the productivity workflow’s path filters for the new replay fixtures. Keep live model/device trials in a separate explicitly provisioned workflow. A configured unavailable backend reports the blocked capability and the host continues other admissible work.
+References   Query entry   ·   Swarm driver   ·   Core offline CI   ·   Productivity CI   ·   Repository contract
+EVALUATION DESIGN
+Measure where the ninety percent goes
+Start with elapsed time on the user’s workload. Keystrokes, model turns and completed missions miss a worker that spends an afternoon diagnosing the wrong thing.
+Instrument an attributed critical-path clock
+Emit host timestamps at objective attach, runnable, model request and response, admitted tool or job effect, queue/start/checkpoint, evaluation due/result, branch decision and independent acceptance. Bind each interval to root, revision, sub-objective, branch and operation. Record both the requested action and the effect observed. Track external outages and human interventions.
+Time class
+Attribution rule
+Direct or necessary
+Count a direct evidence-producing attempt, including a well-formed failed hypothesis. Count a prerequisite once the consuming mission confirms it was necessary. Use the original signed assessment and the result of the consumption check.
+Indirect or unattributed
+Include speculative cleanup, repeated reads or probes with no discriminating result, duplicate launches, needless polling, planner/crafting overhead that delays the objective, and unexplained gaps while a useful action was runnable.
+Compute, queue and external wait
+Record real compute, resource queues, evaluator time and external outages separately. A preventable queue or handoff delay is attributable when the host could advance the project. A healthy job waiting for its first scheduled score has no drift charge.
+Overlap and audit
+Reconstruct the realized dependency and resource critical path. Partition overlapping elapsed intervals once. Keep per-resource sums separately. At 24h/48h/72h, use the outstanding root milestone as the endpoint if unfinished. Audit a stratified blind sample of all classes.
+
+Live comparison
+Freeze the baseline at eddbba5. Use matched project snapshots, prompts, provider/model, hardware class and quotas, held-out evaluation, seeds, and outage schedule. Give baseline and candidate the same project capabilities and permissions. Alternate arm order and isolate caches and learned crystals. Record cold and warm arms separately.
+Start with three pilot pairs on the 72-hour window, then run quantum-gpt through a full seven-day horizon. Hold out a heavy-tailed simulation/evaluator and a build/verification project for transfer. Size the confirmatory trial from pilot variance before inspecting holdout results. Compare bridge only, bridge plus drift policy, and full routing on matched runs. Add a router-on/synthesis-off arm to isolate the value of automatic synthesis.
+Include trials that time out, stall or lose a provider. Record verified root completion and time to first scored candidate separately. At the fixed horizon, report the fraction attaining each event, its time-to-event curve and the mean time capped at the horizon. With a zero baseline, use absolute completions and a preregistered rate-difference threshold. A per-project speed claim requires observed completions.
+References   Archived productivity protocol   ·   Existing project evaluation   ·   Adaptive scheduling
+RELEASE SCORECARD
+The decision to enable the new design
+The thresholds below are proposed targets. Freeze the milestone definitions, attribution rules and tolerances before the comparison. Publish arm-level wall time, cost, artifacts, verdicts and failures.
+Measure
+Proposed promotion rule
+Verified root completion
+At the fixed horizon, require equal or higher root completion rate and lower mean capped time to verified completion. Require an actual completed candidate goal in each claimed workload class.
+Accepted work per day
+At least 2× the baseline’s fixed-milestone rate at matched compute and spend. Project-paired 95% lower bound above 1× where estimable, with gains in both held-out classes. Count every milestone once.
+Objective retention and drift
+Zero wrong-root or wrong-sub-objective dispatches in steering, restart and compaction controls. Indirect plus unknown time ≤20% of agent-controlled critical-path time over the 72h run. Show day slices and absolute calendar hours lost.
+Time to evidence
+Report time to first independently scored candidate and the longest avoidable gap between decisions. Pilot targets: dispatch within 15 minutes once prerequisites and capacity are ready, and act within five minutes of a verified decision-changing result.
+Quality and autonomy
+Zero false acceptances on planted controls, duplicate billable submissions, unsupported prerequisite admissions, out-of-scope commits or lost checkpoints. Final held-out quality meets the frozen tolerance. Report interventions, false pivots and missed due dates.
+Offload and focus
+Track the proposed ≥80% direct-work token share, ≥40%/70% eligible offload at hours 24/72 and ≥3× fewer LLM turns per comparable experiment. Use a frozen operation taxonomy and include planner, verifier-audit, repair and synthesis tokens. Treat these as diagnostics.
+Cost and short tasks
+Report device-hours, input/output tokens and measured spend per accepted milestone. Unknown spend stays unknown. In at least 100 paired short tasks, target ≤5% p95 latency regression at equal acceptance.
+
+Drift share = (avoidable indirect + unattributed active time) / agent-controlled critical-path time. Report the denominator and its share of total calendar time. Offload share = eligible logical operations fulfilled with zero provider calls / all eligible logical operations, deduplicated by operation instance. Report fallback, repair and synthesis costs alongside it.
+How the 90% estimate translates into speed
+Suppose indirect time really falls from 90% to 20% of agent-controlled time and useful work is fixed. If the full 100-hour critical path is agent-controlled, 10 useful hours need 12.5 hours in total, an 8× speedup. If 60 hours are fixed compute and 40 are agent-controlled, four useful hours need five active hours. The project then takes 65 hours, a 1.54× speedup. In that case, reaching 2× also requires shortening, avoiding or overlapping compute.
+Use independent projects and whole paired runs as bootstrap units. Publish project-level uncertainty and expand the holdout if the interval is inconclusive. Keep a feature in observation mode if it reduces tokens while delaying verified results.
+References   Observed round trips and wall time   ·   Experimental baseline

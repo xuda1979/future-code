@@ -48,6 +48,9 @@ export interface ThreadState {
   feedbackHash: string | null;
   /** Immutable admitted provider-input envelope for this durable thread. */
   contextLimit?: number;
+  /** Long-project drift counters (FUTURE_CODE_LONG_PROJECT=drift_guard),
+   * persisted so a restart resumes instead of resetting the drift clock. */
+  drift?: unknown;
 }
 export interface Thread { capsule: Capsule; seq: number; state: ThreadState }
 const json = (value: unknown): Json => JSON.parse(canonical(value));

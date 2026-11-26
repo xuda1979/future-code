@@ -22,6 +22,12 @@ export interface CycleMetrics {
   epistemicDisambiguation: boolean; // ΔE_t: refuted an active hypothesis or adjudicated an OPEN conflict
   checkPassVectorChanged: boolean;  // any independent check's pass/fail vector changed
   staleNodesCleared: number;
+  /** Optional three-clock liveness status (long-project). When it reports a
+   *  healthy job awaiting its first score, or an overdue/unknown transport, the
+   *  diminishing-returns breaker is suppressed: a flat score is not evidence of
+   *  idle polish. Undefined preserves the pre-existing behaviour exactly. */
+  measurementStatus?: "idle_runnable" | "running_not_due" | "measurement_overdue"
+    | "result_improved_or_regressed" | "result_flat" | "transport_unknown" | "complete";
 }
 
 export type LifecycleAction =
@@ -96,6 +102,18 @@ export class ProgressEvaluator {
         return this.decision(p, deltaP, mrc, rolling3, "TERMINATE_VERIFIED_COMPLETE");
       }
       return this.decision(p, 0, mrc, rolling3, "TERMINATE_VERIFIED_COMPLETE");
+    }
+
+    // Three-clock liveness: a healthy job awaiting its score, an overdue
+    // measurement or an unknown transport is not idle polish. Release the slot
+    // and let the scheduler drive; the breaker stays armed for real flat cycles.
+    const waiting = cycle.measurementStatus === "running_not_due" ||
+      cycle.measurementStatus === "measurement_overdue" ||
+      cycle.measurementStatus === "transport_unknown";
+    if (waiting) {
+      this.lowMrcStreak = 0;
+      this.previousP = p;
+      return this.decision(p, deltaP, mrc, rolling3, "CONTINUE_NEXT_CYCLE");
     }
 
     // Diminishing-returns double breaker.

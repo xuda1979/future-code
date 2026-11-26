@@ -11,7 +11,7 @@ import { FatalAttemptError } from "../errors.ts";
 import { spawnTasks } from "../dynamicDag.ts";
 import type { Store } from "../store.ts";
 import type { AttemptControl, Capsule, Driver, Json, Verification, WorkerResult, Lease, Measurement } from "../types.ts";
-import { keys, type PinnedSwarm } from "./config.ts";
+import { keys, validateSwarmTasks, type PinnedSwarm } from "./config.ts";
 import { inlineReceipt, type Call, type ProgressCheckpoint } from "./context.ts";
 import { surfaceObservation } from "../../surface/projection.ts";
 import { definitionsFor, HttpBrain } from "./model.ts";
@@ -40,6 +40,9 @@ import { completionMaterialKey, eligibleVerifiedCompletion, fullCompletionVerifi
 import { InvariantsRatchet, deriveInvariantChecks, SHADOW_MODE } from "../../invariants-ratchet.ts";
 import { VelocityGovernor } from "../../velocity-governor.ts";
 import { parseLHFlags } from "../../long-horizon-types.ts";
+import { parseLongProjectFeatures, driftMode, shadowMode as lpShadowMode } from "../../long-project/types.ts";
+import { DriftGuard, restoreDriftState } from "../../long-project/driftGuard.ts";
+import { observationForTool, widenSpawnScopes } from "../../long-project/driverBridge.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -197,6 +200,7 @@ export class SwarmDriver implements Driver {
     // Long-horizon invariant ratchet (FUTURE_CODE_LH_FLAGS=invariant_ratchet):
     // deterministic <200ms checks appended at context retirement (v3 mode);
     // zero standing prompt tokens, bounded provenance trace only on trip.
+    const budget = this.cfg.spec.budget;
     const lhFlags = parseLHFlags(process.env.FUTURE_CODE_LH_FLAGS);
     const ratchet = lhFlags.has("invariant_ratchet") ? new InvariantsRatchet(this.cfg.spec.project) : null;
     // velocity_governor: falsification spikes + dV/dC EMA thrash breaker.
@@ -204,7 +208,14 @@ export class SwarmDriver implements Driver {
     const governor = lhFlags.has("velocity_governor")
       && VelocityGovernor.shouldGovern(budget.maxTurns)
       ? new VelocityGovernor(this.cfg.spec.project, c.task.id) : null;
-    const budget = this.cfg.spec.budget;
+    // long-project drift_guard (FUTURE_CODE_LONG_PROJECT=drift_guard):
+    // four deterministic triggers over persisted counters. State is restored
+    // from the thread's own durable state so a restart resumes instead of
+    // resetting the drift clock.
+    const lpFeatures = parseLongProjectFeatures(process.env.FUTURE_CODE_LONG_PROJECT);
+    const drift = driftMode(lpFeatures, lpShadowMode());
+    const guard = drift === "off" ? null : new DriftGuard({}, restoreDriftState(t.state.drift));
+    let lastToolAt = Date.now();
     const timedTool = async <T>(work: () => Promise<T>): Promise<T> => {
       const started = performance.now();
       try { return await work(); } finally { control?.timing?.("tool", Math.max(0, performance.now() - started)); }
@@ -435,6 +446,22 @@ export class SwarmDriver implements Driver {
                 invariant(policy, "dynamic DAG spawning is not configured");
                 const a = call.arguments; keys(a, ["children"]);
                 const children = decodeSpawnChildren(this.cfg.spec, c.task, a.children);
+                // import_closure: widen child scopes by a host-computed 1-hop
+                // import closure inside the parent's write authority. Refuses
+                // (never truncates) on overflow. Flag-gated; default off.
+                if (lpFeatures.has("import_closure")) {
+                  for (const child of children) {
+                    const widened = widenSpawnScopes({ projectRoot: this.cfg.spec.project, parent: c.task,
+                      child, protectedPaths: this.cfg.spec.protectedPaths });
+                    invariant(!widened.refused, widened.refused ?? "closure refused");
+                    child.writeScope = widened.writeScope;
+                    child.readScope = widened.readScope;
+                    if (widened.added.length) {
+                      this.journal.checkpoint(t, "scope.closure", { child: child.id, added: widened.added.slice(0, 32) });
+                    }
+                  }
+                  validateSwarmTasks(this.cfg.spec, children);
+                }
                 const reason = `Spawned ${children.length} child task(s); parent resumes after independent verification`;
                 const spawned = spawnTasks(this.store, c, call.id, digest(call.arguments), children, policy,
                   Date.now(), { reason, wakeAt: Date.now(), measurement: {
@@ -610,7 +637,37 @@ export class SwarmDriver implements Driver {
             const diagnostic = recordDiagnostic(t, this.journal, this.cfg, call, result, receipt, beforePatch, admitted);
             scheduleDeadline();
             if (diagnostic) memory.push(failureMemory(diagnostic, t.state.turns));
+            // long-project drift_guard: classify this admitted result into one
+            // deterministic observation. Shadow journals only; hard schedules a
+            // typed interruption for AFTER the tool pair closes (order matters:
+            // the tool result must directly follow its assistant call).
+            let driftNotice: string | null = null;
+            if (guard && admitted) {
+              const now = Date.now();
+              const signals = guard.observe(observationForTool({
+                call: call as { name: string; arguments: Record<string, unknown> },
+                result, activeMs: Math.max(0, now - lastToolAt),
+                patchHash: t.state.patchHash, scopes: [...c.task.writeScope, ...(c.task.readScope ?? [])],
+              }), drift);
+              lastToolAt = now;
+              t.state.drift = guard.snapshot();
+              if (signals.length) {
+                const bounded = signals.slice(0, 4).map(s => ({ trigger: s.trigger, detail: s.detail.slice(0, 200), counter: s.counter }));
+                if (drift === "shadow") {
+                  this.journal.checkpoint(t, "drift.signal.shadow", { signals: bounded });
+                  control?.activity?.("drift:shadow");
+                } else {
+                  driftNotice = canonical({ driftGuard: { signals: bounded,
+                    instruction: "DRIFT_GUARD: this action group is indirect. Your next turn must produce objective evidence (a declared check, probe or job submission) or a blocker witness. Do not continue polish or repeat this loop." } });
+                  control?.activity?.(`drift:${bounded[0]!.trigger}`);
+                }
+              }
+            }
             t.state.history.push({ role: "tool", callId: call.id, receipt, content: inlineReceipt(receipt, result) });
+            if (driftNotice !== null) {
+              t.state.history.push({ role: "user", content: driftNotice });
+              this.journal.checkpoint(t, "drift.interrupt", driftNotice);
+            }
             t.state.pending = null;
             if (t.state.pendingBatch) {
               t.state.pendingBatch = t.state.pendingBatch.filter(id => id !== call.id);
