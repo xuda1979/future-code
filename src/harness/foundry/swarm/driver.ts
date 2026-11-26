@@ -37,7 +37,7 @@ import { assertResearchFrontierExpansion } from "./researchStrategy.ts";
 import { assertTheoryAcceptance, theoryTaskContext } from "./theory.ts";
 import { Operations, actionEvidenceGate } from "../operations/actions.ts";
 import { completionMaterialKey, eligibleVerifiedCompletion, fullCompletionVerificationPassed } from "./verifiedCompletion.ts";
-import { InvariantsRatchet, deriveInvariantChecks } from "../../invariants-ratchet.ts";
+import { InvariantsRatchet, deriveInvariantChecks, SHADOW_MODE } from "../../invariants-ratchet.ts";
 import { VelocityGovernor } from "../../velocity-governor.ts";
 import { parseLHFlags } from "../../long-horizon-types.ts";
 import { readFileSync } from "node:fs";
@@ -564,12 +564,17 @@ export class SwarmDriver implements Driver {
                   atMs: Date.now(),
                 });
                 if (ban) {
-                  t.state.history.push({ role: "user", content: canonical({
-                    mechanismBanned: ban.mechanism, evidence: ban.evidence,
-                    instruction: "Sustained near-zero milestone velocity banned this approach path. Change mechanism; do not retry the banned trajectory.",
-                  }) });
-                  this.journal.checkpoint(t, "governor.ban", { mechanism: ban.mechanism, evidence: ban.evidence });
-                  control?.activity?.("governor:thrash-ban");
+                  if (SHADOW_MODE) {
+                    // observe-only: journal shadow telemetry, no history mutation
+                    this.journal.checkpoint(t, "governor.ban.shadow", { mechanism: ban.mechanism, evidence: ban.evidence });
+                  } else {
+                    t.state.history.push({ role: "user", content: canonical({
+                      mechanismBanned: ban.mechanism, evidence: ban.evidence,
+                      instruction: "Sustained near-zero milestone velocity banned this approach path. Change mechanism; do not retry the banned trajectory.",
+                    }) });
+                    this.journal.checkpoint(t, "governor.ban", { mechanism: ban.mechanism, evidence: ban.evidence });
+                    control?.activity?.("governor:thrash-ban");
+                  }
                 }
               }
               // Ratchet gate: run deterministic invariant checks over the edit
@@ -581,9 +586,16 @@ export class SwarmDriver implements Driver {
                   if (gate.tripped.length) {
                     const trace = ratchet.provenanceTrace(gate.tripped);
                     if (trace) {
-                      t.state.history.push({ role: "user", content: trace });
-                      this.journal.checkpoint(t, "invariant.trip", { tripped: gate.tripped, elapsedMs: gate.elapsedMs });
-                      control?.activity?.("invariant:ratchet-trip");
+                      // Shadow-canary mode journals the decision WITHOUT
+                      // injecting it, so the shadow arm never mutates the
+                      // real session (observe-only promotion evidence).
+                      if (SHADOW_MODE) {
+                        this.journal.checkpoint(t, "invariant.trip.shadow", { tripped: gate.tripped, elapsedMs: gate.elapsedMs });
+                      } else {
+                        t.state.history.push({ role: "user", content: trace });
+                        this.journal.checkpoint(t, "invariant.trip", { tripped: gate.tripped, elapsedMs: gate.elapsedMs });
+                        control?.activity?.("invariant:ratchet-trip");
+                      }
                     }
                   }
                 } catch { /* ratchet gate is best-effort; admission still applies */ }

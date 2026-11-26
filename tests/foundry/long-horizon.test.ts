@@ -222,3 +222,31 @@ test("resident savs prunes dominated jobs after warmup with evidence archive", (
   // checkpoint dedup
   assert.deepEqual(dedupCheckpoint(["a", "b", "a", "c", "b"]), ["a", "b", "c"]);
 });
+
+test("shadow canary verdict evaluates rolling-window telemetry", async () => {
+  const canary = await import("../../experiments/long-horizon-ablation/shadow-canary.mjs");
+  // healthy window: shadow actions allowed, no faults, low tax
+  const healthy = canary.canaryVerdict([
+    { kind: "ratchet.trip", payload: { tripped: ["iface:src/a.ts:x"] }, at: new Date().toISOString() },
+    { kind: "clean.tax", payload: { tax: 0.01 }, at: new Date().toISOString() },
+    { kind: "savs.prune", payload: { jobId: "j1" }, at: new Date().toISOString() },
+  ]);
+  assert.equal(healthy.verdict, "HEALTHY");
+  assert.equal(healthy.shadowActions, 2);
+  // degraded: kernel fault
+  const faulted = canary.canaryVerdict([
+    { kind: "kernel.fault", payload: {}, at: new Date().toISOString() },
+  ]);
+  assert.equal(faulted.verdict, "DEGRADED");
+  // degraded: clean-path tax above 3%
+  const taxed = canary.canaryVerdict([
+    { kind: "clean.tax", payload: { tax: 0.05 }, at: new Date().toISOString() },
+  ]);
+  assert.equal(taxed.verdict, "DEGRADED");
+  // samples older than the window drop out of the verdict
+  const stale = canary.canaryVerdict([
+    { kind: "kernel.fault", payload: {}, at: new Date(Date.now() - 100 * 24 * 3600 * 1000).toISOString() },
+  ]);
+  assert.equal(stale.verdict, "HEALTHY");
+  assert.equal(stale.samplesInWindow, 0);
+});

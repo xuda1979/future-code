@@ -22,6 +22,12 @@ import type { InvariantCheck, RatchetResult } from "./long-horizon-types.ts";
 
 export const INVARIANTS_LOCK_PATH = ".control/invariants.lock";
 export const CHECK_BUDGET_MS = 200;
+/**
+ * Shadow-canary mode (FUTURE_CODE_LH_SHADOW=1): the ratchet computes trip
+ * decisions and journals them as telemetry but does NOT inject the trace
+ * into agent history, so a shadow arm never mutates a real session.
+ */
+export const SHADOW_MODE = process.env.FUTURE_CODE_LH_SHADOW === "1";
 
 /**
  * Derive ratchet checks from a completed patch's changed files (v3
