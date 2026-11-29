@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import signal
@@ -68,6 +69,8 @@ class CircuitBreaker:
     def _trip(self, key, kind, value):
         if any(t["key"] == key and t["kind"] == kind for t in self.trips):
             return
+        if isinstance(value, float) and not math.isfinite(value):
+            value = str(value)
         self.trips.append({"key": key, "kind": kind, "value": value, "at": time.time()})
 
 
@@ -96,9 +99,29 @@ def supervise(argv, breaker_config, metric_keys, output_path, timeout_s, poll_s=
         child = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT,
                                  stdin=subprocess.DEVNULL, start_new_session=True, env=env)
         tail_bytes = 0
+        incomplete_line = b""
         while True:
             code = child.poll()
             elapsed = time.monotonic() - started
+            # Drain the trainer's last metrics before interpreting its exit.
+            # Writes can split one metric across multiple reads.
+            size = output.stat().st_size
+            if size > tail_bytes or (code is not None and incomplete_line):
+                with output.open("rb") as handle:
+                    handle.seek(tail_bytes)
+                    chunk = handle.read(size - tail_bytes)
+                tail_bytes += len(chunk)
+                lines = (incomplete_line + chunk).split(b"\n")
+                incomplete_line = lines.pop() if code is None else b""
+                for line in lines:
+                    record = evidence_module.parse_step_line(line.decode("utf-8", errors="replace"), metric_keys)
+                    if record:
+                        breaker.observe(record)
+            if breaker.trips:
+                how = _kill_tree(child.pid) if code is None else "already_exited"
+                child.wait(timeout=10)
+                return {"verdict": "ABORTED", "elapsedS": round(elapsed, 1),
+                        "trips": breaker.trips, "abort": how}
             if code is not None:
                 return {"verdict": "EXIT", "exitCode": code, "elapsedS": round(elapsed, 1), "trips": breaker.trips}
             if elapsed >= timeout_s:
@@ -106,22 +129,6 @@ def supervise(argv, breaker_config, metric_keys, output_path, timeout_s, poll_s=
                 child.wait(timeout=10)
                 return {"verdict": "TIMEOUT", "elapsedS": round(elapsed, 1), "trips": breaker.trips, "abort": how}
             time.sleep(poll_s)
-            # Incremental tail parse: only new bytes since the last poll.
-            size = output.stat().st_size
-            if size > tail_bytes:
-                with output.open("rb") as handle:
-                    handle.seek(tail_bytes)
-                    chunk = handle.read(size - tail_bytes).decode("utf-8", errors="replace")
-                tail_bytes = size
-                for line in chunk.splitlines():
-                    record = evidence_module.parse_step_line(line, metric_keys)
-                    if record:
-                        breaker.observe(record)
-                if breaker.trips:
-                    how = _kill_tree(child.pid)
-                    child.wait(timeout=10)
-                    return {"verdict": "ABORTED", "elapsedS": round(elapsed, 1),
-                            "trips": breaker.trips, "abort": how}
 
 
 def main():
@@ -140,8 +147,11 @@ def main():
         result = supervise(argv, breaker, metric_keys, Path(args.project) / args.log, args.timeout_s)
         log_text = (Path(args.project) / args.log).read_text(errors="replace")
         result["health"] = evidence_module.health_receipt(log_text, metric_keys, max_bytes=4096)
-        print(json.dumps(result))
-        return {"EXIT": 0, "ABORTED": 1, "TIMEOUT": 2}[result["verdict"]]
+        print(json.dumps(result, allow_nan=False))
+        if result["verdict"] == "EXIT":
+            code = result["exitCode"]
+            return code if code >= 0 else 128 - code
+        return {"ABORTED": 1, "TIMEOUT": 2}[result["verdict"]]
     except Exception as error:
         print(json.dumps({"schema": 1, "verdict": "UNKNOWN", "error": f"{type(error).__name__}: {error}"}))
         return 2

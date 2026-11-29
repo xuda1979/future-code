@@ -128,10 +128,11 @@ def validate(audit):
             and 0 < len(audit["name"]) <= 128, "invalid audit identity")
     relative(audit["runConfig"])
     budget = audit["budget"]
-    fields(budget, ["timeoutMs", "maxOutputBytes", "maxLogBytes"])
+    fields(budget, ["timeoutMs", "maxOutputBytes", "maxLogBytes"], ["metricKeys", "breaker"])
     for key in ("timeoutMs", "maxOutputBytes", "maxLogBytes"):
         require(type(budget[key]) is int and budget[key] > 0, f"invalid {key} budget")
     require(budget["timeoutMs"] <= 3_600_000, "timeout exceeds bound")
+    _validate_watchdog_budget(budget)
     _validate_invariants(audit["invariants"])
     _validate_smoke(audit["smoke"])
     if "baseline" in audit:
@@ -141,6 +142,24 @@ def validate(audit):
         require(isinstance(overrides, dict) and all(isinstance(k, str) and isinstance(v, (str, int, float, bool))
                 for k, v in overrides.items()), "invalid baseline overrides")
     return audit
+
+
+def _validate_watchdog_budget(budget):
+    metric_keys = budget.get("metricKeys", ["loss"])
+    require(isinstance(metric_keys, list) and 0 < len(metric_keys) <= 32
+            and all(isinstance(key, str) and 0 < len(key) <= 128 for key in metric_keys)
+            and len(set(metric_keys)) == len(metric_keys), "invalid metric keys")
+    breaker = budget.get("breaker", {})
+    fields(breaker, [], ["nanInfKeys", "spikeKeys", "flatlineKeys", "spikeFactor", "spikeWindow", "flatlineZeroSteps"])
+    for name in ("nanInfKeys", "spikeKeys", "flatlineKeys"):
+        keys = breaker.get(name, [])
+        require(isinstance(keys, list) and len(keys) <= len(metric_keys)
+                and all(key in metric_keys for key in keys), f"invalid {name}: use declared metrics")
+    factor = breaker.get("spikeFactor", 10)
+    require(type(factor) in (int, float) and 1 < factor < float("inf"), "invalid spike factor")
+    for name, default, minimum in (("spikeWindow", 20, 4), ("flatlineZeroSteps", 10, 1)):
+        value = breaker.get(name, default)
+        require(type(value) is int and minimum <= value <= 10_000, f"invalid {name}")
 
 
 INVARIANT_RULES = ("unique_output_dir", "key_values", "keys_present", "no_override_baseline")
