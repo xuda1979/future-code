@@ -9,7 +9,11 @@ import { checkPassed, type CheckReport } from "./verification.ts";
 import type { CertifiedCandidate, HandsBackend } from "./workspace.ts";
 
 type Phase = "working" | "prepared_readiness" | "sealed" | "repair_reserved" | "blocked";
-interface RepairNotice { checks: string[]; requirement?: string }
+interface RepairNotice {
+  checks: string[];
+  requirement?: string;
+  attributableFailures?: { check: string; code: number; diagnostic: string }[];
+}
 interface EpisodeState {
   schema: 1;
   binding: string;
@@ -24,6 +28,8 @@ interface EpisodeState {
   privateReports: string[];
   holdouts?: Record<string, { generation: number; report?: string }>;
   verifyGeneration?: number;
+  verifyIntent?: { generation: number; input: string };
+  verifyReturn?: { input: string; receipt: string };
   holdoutRepair?: { check: string; candidate: string; redReceipt: string };
   repair?: { run: string; fence: number; patchHash: string; notice: RepairNotice };
   verified?: { environment: string; result: Verification };
@@ -104,6 +110,7 @@ export class ClosureEpisode {
       s.retries = 0;
       s.preparedPasses = {};
       delete s.verified;
+      delete s.verifyReturn;
     }, "closure.prepared");
   }
 
@@ -129,6 +136,19 @@ export class ClosureEpisode {
   private async reports(candidate: CertifiedCandidate, names: string[], signal: AbortSignal): Promise<CheckReport[]> {
     if (!names.length) return [];
     const environment = this.environment();
+    const state = this.read();
+    if (state.verifyIntent) this.retryVerification();
+    const input = digest({ candidate, names, environment, phase: state.phase });
+    if (state.verifyReturn?.input === input) {
+      return this.journal.store.readArtifact(state.verifyReturn.receipt) as unknown as CheckReport[];
+    }
+    let generation = 0;
+    this.update(s => {
+      invariant(!s.verifyIntent && s.candidate && digest(s.candidate) === digest(candidate), "stale verifier input");
+      generation = (s.verifyGeneration ?? 0) + 1;
+      s.verifyGeneration = generation;
+      s.verifyIntent = { generation, input };
+    }, "closure.verifier.dispatched");
     try {
       const reports = await this.backend.verifyCertified!(this.journal.store, this.cfg, this.c, candidate, names, signal);
       signal.throwIfAborted();
@@ -136,6 +156,11 @@ export class ClosureEpisode {
       invariant(environment === this.environment() && reports.length === names.length &&
         reports.every((report, index) => report.name === names[index] && report.tree === candidate.tree &&
           (report.sourceUnchanged === true || !!report.error)), "incompatible certified verifier report");
+      this.update(s => {
+        invariant(s.verifyIntent?.generation === generation && s.verifyIntent.input === input, "stale verifier callback");
+        s.verifyReturn = { input, receipt: this.journal.store.artifact(asJson(reports)) };
+        delete s.verifyIntent;
+      }, "closure.verifier.returned");
       return reports;
     } catch (error) {
       signal.throwIfAborted();
@@ -148,6 +173,11 @@ export class ClosureEpisode {
   private retryVerification(): never {
     let exhausted = false;
     this.update(s => {
+      delete s.verifyIntent;
+      delete s.verifyReturn;
+      for (const [key, intent] of Object.entries(s.holdouts ?? {})) {
+        if (!intent.report) delete s.holdouts![key];
+      }
       exhausted = s.retries >= maxVerifierRetries;
       if (exhausted) { s.phase = "blocked"; s.blocked = "CLOSURE_VERIFIER_INCONCLUSIVE"; }
       else s.retries++;
@@ -160,22 +190,14 @@ export class ClosureEpisode {
     const key = this.receiptKey(candidate, name, this.environment());
     const intent = this.read().holdouts?.[key];
     if (intent?.report) return this.journal.store.readArtifact(intent.report) as unknown as CheckReport;
-    if (intent) {
-      this.update(s => { delete s.holdouts![key]; }, "closure.holdout.interrupted");
-      this.retryVerification();
-    }
+    if (intent) this.retryVerification();
     let generation = 0;
     this.update(s => {
       generation = (s.verifyGeneration ?? 0) + 1;
       s.verifyGeneration = generation;
       (s.holdouts ??= {})[key] = { generation };
     }, "closure.holdout.reserved");
-    let report: CheckReport;
-    try { [report] = await this.reports(candidate, [name], signal); }
-    catch (error) {
-      if (error instanceof DeferredAttemptError) this.update(s => { delete s.holdouts![key]; }, "closure.holdout.retry");
-      throw error;
-    }
+    const [report] = await this.reports(candidate, [name], signal);
     const receipt = this.journal.store.artifact(asJson(report));
     this.update(s => {
       const live = s.holdouts?.[key];
@@ -222,6 +244,11 @@ export class ClosureEpisode {
       }
       s.repair = { run: this.c.runId, fence: this.c.fence, patchHash: candidate.patchHash, notice: witness ?? {
         checks: s.failures.filter(name => checkVisibility(this.cfg.spec, name) === "worker_visible"),
+        attributableFailures: visibleFailures.filter(report => this.isDefect(report) &&
+          checkVisibility(this.cfg.spec, report.name) !== "holdout_control").map(report => ({
+            check: report.name, code: report.code!,
+            diagnostic: (report.stderr || report.stdout).trim().slice(0, 512),
+          })),
       } };
     }, "closure.repair.disposition");
     if (blocked) throw new FatalAttemptError(blocked);
@@ -251,7 +278,11 @@ export class ClosureEpisode {
     const candidate = state.candidate!;
     invariant(state.phase === "sealed" && digest(artifact) === digest(this.artifact(candidate)), "uncertified closure candidate");
     const environment = this.environment();
-    if (state.verified?.environment === environment) return state.verified.result;
+    if (state.verified?.environment === environment) {
+      const evidence = state.verified.result.checks.find(check => check.id === "behavior")?.detail;
+      if (evidence) this.journal.store.readArtifact(evidence);
+      return state.verified.result;
+    }
     const cached = (name: string) => state.preparedPasses[this.receiptKey(candidate, name, environment)];
     const required = [...new Set([...this.profile.checks, ...state.failures])];
     const ordinary = required.filter(name => checkVisibility(this.cfg.spec, name) !== "holdout_control");
@@ -279,8 +310,14 @@ export class ClosureEpisode {
       this.update(s => { s.phase = "blocked"; s.blocked = "CLOSURE_REQUIRES_SUPERVISION"; }, "closure.supervisor.required");
       throw new FatalAttemptError("CLOSURE_REQUIRES_SUPERVISION");
     }
+    const evidence = this.journal.store.artifact(asJson({ schema: 1, candidate, environment,
+      verifier: digest({ adapter: this.backend.id, profile: this.profile, commands: this.cfg.checks }),
+      generation: this.read().verifyGeneration ?? 0,
+      reports: reports.map(report => ({ check: report.name, key: this.receiptKey(candidate, report.name, environment),
+        receipt: this.journal.store.artifact(asJson(report)) })),
+    }));
     const result: Verification = { artifactHash: digest(artifact), checks: [
-      { id: "scope", verdict: "PASS" }, { id: "behavior", verdict: "PASS" },
+      { id: "scope", verdict: "PASS" }, { id: "behavior", verdict: "PASS", detail: evidence },
     ], measurement: { tokens: 0, costUsd: 0 } };
     this.update(s => { s.verified = { environment, result }; }, "closure.verified");
     return result;

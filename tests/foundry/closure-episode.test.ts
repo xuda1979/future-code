@@ -20,7 +20,8 @@ const writeAndCheck = (id: string, value: number, extra: string[] = []) => reply
   ...["behavior", ...extra].map(name => ({ id: id + "-" + name, name: "run_check", arguments: { name } })),
 ]);
 const eventKinds = (store: import("../../src/harness/foundry/store.ts").Store) =>
-  store.db.prepare("SELECT kind FROM events WHERE kind LIKE 'closure.%' ORDER BY seq").all().map(row => row.kind);
+  store.db.prepare("SELECT kind FROM events WHERE kind LIKE 'closure.%' ORDER BY seq").all().map(row => row.kind)
+    .filter(kind => !["closure.verifier.dispatched", "closure.verifier.returned"].includes(kind));
 const isolated = (s: SwarmSpec) => {
   setup(s);
   s.agents.coder.checks.push("isolated");
@@ -211,3 +212,85 @@ test("a transient sealed fault spends the verifier allowance and never asks the 
       assert.equal(episode.cycles, 0);
     }, setup);
   });
+
+test("an interrupted verifier dispatch consumes exactly one allowance across reclaim", { skip: !supported }, async () => {
+  const { SwarmDriver } = await import("../../src/harness/foundry/swarm/driver.ts");
+  const { Scheduler } = await import("../../src/harness/foundry/scheduler.ts");
+  const { Store } = await import("../../src/harness/foundry/store.ts");
+  const { DeferredAttemptError } = await import("../../src/harness/foundry/continuation.ts");
+  const { localGitBackend } = await import("../../src/harness/foundry/swarm/workspace.ts");
+  await fixture(async (store, cfg) => {
+    const stop = new AbortController();
+    let invocations = 0;
+    const mock = scripted([() => writeAndCheck("candidate", 42)]);
+    const backend = { ...localGitBackend,
+      verifyCertified: async (...args: Parameters<NonNullable<typeof localGitBackend.verifyCertified>>) => {
+        if (++invocations === 1) stop.abort(new Error("simulated interruption"));
+        return localGitBackend.verifyCertified!(...args);
+      } };
+    const scheduler = new Scheduler(store);
+    const driver = new SwarmDriver(store, cfg, mock.fetcher, backend);
+    const run = scheduler.start([goal()]);
+    const first = scheduler.claim(run, "first")!;
+    const capsule = scheduler.capsule(first);
+    const output = await driver.execute(capsule, signal());
+    await assert.rejects(driver.verify(capsule, output, stop.signal), /simulated interruption/);
+    assert.ok(scheduler.defer(first, new DeferredAttemptError("checkpoint", Date.now(), "test restart")));
+    const reopened = await Store.open(store.root);
+    try {
+      const next = new Scheduler(reopened);
+      const resumed = new SwarmDriver(reopened, cfg, mock.fetcher, backend);
+      const lease = next.claim(run, "after-restart")!;
+      const c = next.capsule(lease);
+      const restored = await resumed.execute(c, signal());
+      assert.deepEqual(restored.artifact, output.artifact);
+      let deferred: DeferredAttemptError | undefined;
+      try { await resumed.verify(c, restored, signal()); }
+      catch (error) { if (!(error instanceof DeferredAttemptError)) throw error; deferred = error; }
+      assert.ok(deferred);
+      assert.equal(invocations, 1);
+      assert.ok(next.defer(lease, deferred));
+      const retry = next.capsule(next.claim(run, "verifier-only")!);
+      const result = await resumed.verify(retry, await resumed.execute(retry, signal()), signal());
+      assert.ok(result.checks.every(check => check.verdict === "PASS"));
+      const { state } = reopened.db.prepare("SELECT state FROM agent_closure_episodes").get()!;
+      assert.equal((reopened.readArtifact(state) as any).retries, 1);
+      assert.equal(invocations, 2);
+      assert.equal(mock.bodies.length, 1);
+    } finally { reopened.close(); }
+  }, setup);
+});
+
+test("a committed readiness receipt survives interruption before seal", { skip: !supported }, async () => {
+  const { SwarmDriver } = await import("../../src/harness/foundry/swarm/driver.ts");
+  const { runTasks } = await import("../../src/harness/foundry/runtime.ts");
+  const { DeferredAttemptError } = await import("../../src/harness/foundry/continuation.ts");
+  const { localGitBackend } = await import("../../src/harness/foundry/swarm/workspace.ts");
+  await fixture(async (store, cfg) => {
+    let interrupted = false;
+    const transaction = store.transaction.bind(store);
+    store.transaction = action => {
+      const result = transaction(action);
+      if (!interrupted && store.db.prepare("SELECT 1 FROM events WHERE kind='closure.readiness.receipt'").get()) {
+        interrupted = true;
+        throw new DeferredAttemptError("checkpoint", Date.now(), "interrupt after durable readiness receipt");
+      }
+      return result;
+    };
+    const candidates: string[] = [];
+    const mock = scripted([() => writeAndCheck("bad", 41), () => writeAndCheck("repaired", 42)]);
+    const driver = new SwarmDriver(store, cfg, mock.fetcher, { ...localGitBackend,
+      verifyCertified: async (...args) => {
+        if (args[4].includes("isolated")) candidates.push(args[3].tree);
+        return localGitBackend.verifyCertified!(...args);
+      } });
+    try {
+      const run = await runTasks(store, [goal()], driver, { signal: signal() });
+      assert.equal(run.status, "PASS");
+    } finally { store.transaction = transaction; }
+    assert.ok(interrupted);
+    assert.equal(mock.bodies.length, 2);
+    assert.equal(candidates.length, 2);
+    assert.notEqual(candidates[0], candidates[1]);
+  }, isolated);
+});

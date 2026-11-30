@@ -17,11 +17,11 @@ The implementation starts from experimental commit `f679ab6ae86b304a89293fb330f5
 | `retrieval.exactPathHints` | Prioritize an exact file present in the local authorized inventory while preserving bounded text search and cursor ordering. |
 | Check `failToPass` | Reproduce and seal the selected red witness on the pinned base. Enforce the witness on candidate and integration and audit the configured reversal. |
 
-The scheduler remains the commit point for independent task acceptance. The objective waits for integrated evidence. Worker checks retain current input and receipt bindings. Sealing blocks provider reply and tool result publication for that worker. Transient failures consume a verifier-only allowance on the same CAS.
+The scheduler remains the commit point for independent task acceptance. The objective waits for integrated evidence. Worker checks retain current input and receipt bindings. Sealing blocks provider reply and tool result publication for that worker. Transient failures consume a verifier-only allowance on the same CAS. A durable dispatch intent and returned report receipt bind each verifier generation before the next decision.
 
 ## Pricing and evaluation
 
-The pricing profile pins a positive uncached input rate. Cache hits, writes and output are relative to that rate. Historical uncacheable input is part of uncached input where the provider reports billing classes. Cost records keep missing billing coverage visible. Verification time and prefill latency use token equivalents per second. Expected early local repair enters continuation at its local cost. The 8- and 16-second boundary fixture uses a 730.62-token expected saving.
+The pricing profile pins a positive uncached input rate. Cache hits, writes and output are relative to that rate. Uncached input includes historical re-prefill where the provider reports those tokens as uncached. Cost records keep missing billing coverage visible. Verification time and prefill latency use token equivalents per second. Expected early local repair enters continuation at its local cost. The 8- and 16-second boundary fixture uses a 730.62-token expected saving.
 
 ```sh
 python3 experiments/crystallization/compare.py --trials 3000 --seed 20261129
