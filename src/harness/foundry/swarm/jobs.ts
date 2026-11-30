@@ -17,6 +17,7 @@ import { performance } from "node:perf_hooks";
 import { createHash } from "node:crypto";
 import { theoryPremises } from "./theory.ts";
 import { experimentBinding, experimentPromotion, installExperimentPipelines, recordExperimentInput } from "./experimentPipeline.ts";
+import { assertDeclaredRecipeJob } from "./milestoneRecipes.ts";
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -276,6 +277,8 @@ export class ResearchJobs {
     if (template.research) invariant(digest(input) === digest(template.research.spec.input), "experiment input differs from frozen research protocol");
     const experiment = experimentBinding(store, this.cfg, c, call);
     const { key, binding } = experiment;
+    if (c.task.recipeVariant && !store.db.prepare("SELECT 1 FROM research_jobs WHERE key=?").get(key))
+      assertDeclaredRecipeJob(store, this.cfg, c.task, name, input);
     if (this.cfg.spec.researchStrategy?.frontier && template.research &&
       !store.db.prepare("SELECT 1 FROM research_jobs WHERE key=?").get(key)) {
       invariant(c.task.research?.includes(name), "frontier experiment requires an admitted task assignment");
@@ -354,7 +357,8 @@ export class ResearchJobs {
         .run(key, c.runId, c.task.id, name, binding, now, now, now, now + template.staleMs, c.fence);
       recordExperimentInput(store, this.cfg, c, call, experiment);
       const promotionReceipt = promotion ? store.artifact(promotion) : null;
-      const preflightReceipt = preflight ? store.artifact({ ...preflight as object, key, inputHash: binding } as Json) : null;
+      const preflightReceipt = preflight ? store.artifact({ ...preflight as object, key, inputHash: binding,
+        ...(c.task.recipeVariant ? { recipeVariant: c.task.recipeVariant } : {}) } as Json) : null;
       if (preflightReceipt) store.db.prepare("INSERT OR IGNORE INTO agent_receipts VALUES(?,?,?)")
         .run(c.runId, c.task.id, preflightReceipt);
       store.event("job.intent", { key, template: name, inputHash: binding, objective,

@@ -128,6 +128,37 @@ test("the Linux writer namespace drains a detached child before the host can sea
 test("the delegated cgroup drains a detached child before the host can seal",
   { skip: process.platform !== "linux" || !delegatedCgroup }, () => assertDetachedWriterDrained("cgroup_v2"));
 
+test("single-check verification sees the sealed Git commit and rejects mutation on its rebuilt worktree",
+  { skip: !supported }, async () => fixture(async (store, cfg) => {
+    const { Scheduler } = await import("../../src/harness/foundry/scheduler.ts");
+    const { localGitBackend } = await import("../../src/harness/foundry/swarm/workspace.ts");
+    const verify = localGitBackend.verifyCertified!;
+    const scheduler = new Scheduler(store);
+    const run = scheduler.start([goal()]);
+    const c = scheduler.capsule(scheduler.claim(run, "fixture")!);
+    const hands = localGitBackend.open(store, cfg, c, cfg.spec.agents.coder, signal(), null);
+    let candidate;
+    try {
+      await hands.tool({ id: "write", name: "write_file", arguments: { path: "src/a.txt", content: "42\n" } });
+      candidate = await hands.certify!();
+    } finally { await hands.dispose(); }
+    const [clean] = await verify(store, cfg, c, candidate, ["behavior"], signal());
+    assert.equal(clean.stdout.trim(), "42");
+    assert.equal(clean.sourceUnchanged, true);
+    assert.equal(clean.code, 0);
+    const [mutated] = await verify(store, cfg, c, candidate, ["mutate"], signal());
+    assert.equal(mutated.code, 0);
+    assert.equal(mutated.sourceUnchanged, false);
+    assert.match(mutated.error ?? "", /mutated tracked source/);
+  }, spec => {
+    setup(spec);
+    const gitHead = "const run=require('node:child_process').execFileSync;" +
+      "process.stdout.write(run('git',['show','HEAD:src/a.txt']));";
+    spec.checks.behavior.argv = [process.execPath, "-e", gitHead];
+    spec.checks.mutate = { replaySafe: true, argv: [process.execPath, "-e",
+      gitHead + "require('node:fs').writeFileSync('src/a.txt','43\\n')"] };
+  }));
+
 test("the initial structural floor denies additions and discovered patch effects", { skip: !supported }, async () => {
   await fixture(async store => {
     const current = { ...goal(), writeScope: ["src"] };

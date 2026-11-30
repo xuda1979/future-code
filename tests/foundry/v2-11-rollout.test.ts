@@ -331,3 +331,50 @@ test("a declared TypeScript recipe stages exact source slots and fences unrelate
       `if(!require('node:fs').readFileSync("${file}","utf8").startsWith('export const result'))process.exit(9)`];
   });
 });
+
+test("a recipe permits only its typed job inputs and fresh schema and smoke checks", async () => {
+  const { loadSwarm } = await import("../../src/harness/foundry/swarm/host.ts");
+  const { registerMilestoneRecipe } = await import("../../src/harness/foundry/swarm/milestoneRecipes.ts");
+  await fixture(async store => {
+    const tasks = [{ ...task(), input: { batch: { seed: 42 } } }];
+    const input = { goal: "Run and check the declared batch", tasks };
+    const run = (seed: number) => ({ name: "run_job", arguments: { name: "batch", input: { seed } } });
+    const checks = ["schema", "smoke"].map(name => ({ name: "run_check", arguments: { name } }));
+    const seed = scripted([() => reply("", [editA, ...checks, run(42)]), () => reply("done")]);
+    const accepted = await superviseSwarm(store, { ...input, id: "seed-job" }, signal(), undefined, seed.fetcher) as any;
+    assert.equal(accepted.status, "PASS");
+    await registerMilestoneRecipe(store, loadSwarm(store), {
+      schema: 1, id: "batch-template", family: "batch-variants", sourceObjective: "seed-job",
+      adapterPaths: ["src/b.txt"], invariantPaths: [], dryCheck: "behavior",
+      slots: [{ name: "parameters", task: "a", kind: "input", field: "batch",
+        schema: { type: "object", properties: { seed: { type: "integer", minimum: 1 } }, required: ["seed"] } }],
+      jobs: [{ task: "a", name: "batch", inputField: "batch" }],
+    }, signal());
+    const errors = (body: any) => body.messages.filter((message: any) => message.role === "tool")
+      .map((message: any) => JSON.parse(message.content).error).filter(Boolean).join(" ");
+    const variant = scripted([
+      () => reply("", [run(99)]),
+      body => { assert.match(errors(body), /RECIPE_JOB_INPUT_DRIFT/); return reply("", [run(43)]); },
+      body => {
+        assert.match(errors(body), /JOB_PREFLIGHT_REQUIRED/);
+        return reply("", [editA, ...checks, run(43)]);
+      },
+      () => reply("done"),
+    ]);
+    const result = await superviseSwarm(store, { ...input, id: "variant-job",
+      recipe: { family: "batch-variants", inputs: { parameters: { seed: 43 } } } },
+      signal(), undefined, variant.fetcher) as any;
+    assert.equal(result.status, "PASS");
+    const rows = store.db.prepare("SELECT result_hash FROM research_jobs WHERE status='SUCCEEDED' ORDER BY created").all();
+    assert.deepEqual(rows.map(row => (store.readArtifact(row.result_hash) as any).result.seed), [42, 43]);
+  }, spec => {
+    const script = "const q=JSON.parse(require('node:fs').readFileSync(0,'utf8'));" +
+      "console.log(JSON.stringify({schema:1,key:q.key,jobId:q.key,status:'SUCCEEDED',result:{seed:q.input.seed}}))";
+    spec.jobs = { batch: { adapter: { argv: [process.execPath, "-e", script] }, idempotentEnsure: true,
+      pollMs: 100, staleMs: 1000, maxJobs: 1, maxConcurrent: 1, preflightChecks: ["schema", "smoke"] } };
+    for (const name of ["schema", "smoke"]) spec.checks[name] = { ...spec.checks.behavior };
+    spec.agents.coder.tools.push("run_job");
+    spec.agents.coder.jobs = ["batch"];
+    spec.agents.coder.diagnostics = ["schema", "smoke"];
+  });
+});

@@ -5,7 +5,7 @@ import { canonical, digest, invariant, validateEvidence } from "../kernel.ts";
 import { FatalAttemptError } from "../errors.ts";
 import type { Capsule, Json, PinnedCommand, Task, Verification } from "../types.ts";
 import type { Store } from "../store.ts";
-import { inScope, isProtectedWorkspacePath, keys, workerChecks, safePath, type AgentProfile, type PinnedSwarm, type VerifierNegativeControl } from "./config.ts";
+import { checkVisibility, inScope, isProtectedWorkspacePath, keys, workerChecks, safePath, type AgentProfile, type PinnedSwarm, type VerifierNegativeControl } from "./config.ts";
 import type { Call } from "./context.ts";
 import type { PatchArtifact } from "./session.ts";
 import { provesGreen, redDiagnostic, sealsRed, witnessInput, type RedWitness } from "./failToPass.ts";
@@ -366,8 +366,33 @@ export class LocalGitHands implements Hands {
     } else invariant(await this.tree() === tree, "certified candidate tree changed");
     if (!names.length) return [];
     const commit = await this.verificationCommit(tree);
+    const check = this.cfg.spec.checks[names[0]];
+    if (patchHash !== undefined && names.length === 1 && checkVisibility(this.cfg.spec, names[0]) === "worker_visible" &&
+        check.replaySafe && !check.failToPass && !check.negativeControls?.length && !check.traceTriage)
+      return [await this.verifyRebuiltWorktree(names[0], commit, tree)];
     return boundedChecks(names, 1, this.signal,
       async name => this.auditCheck(await this.isolatedCheck(name, commit, tree), commit, tree), false);
+  }
+  /** This entry is limited to the verifier's fresh CAS reconstruction. Give
+   * the check the same detached HEAD as a separate verifier worktree. */
+  private async verifyRebuiltWorktree(name: string, commit: string, tree: string): Promise<CheckReport> {
+    const started = performance.now(), path = await this.ready();
+    const report: CheckReport = { name, code: null, stdout: "", stderr: "", isolation: "worktree", tree };
+    try {
+      await git(this.cfg, path, ["checkout", "--quiet", "--detach", commit], this.signal);
+      Object.assign(report, await this.executeInWorktree(this.cfg.checks[name], this.cfg.spec.budget.toolTimeoutMs));
+      report.sourceUnchanged = (await this.tree()) === tree;
+      const containment = this.writerContainment;
+      if (containment?.kind === "macos_exclusive")
+        await serialMacWriter(() => assertMacWorkspaceClosed(containment, path));
+      if (!report.sourceUnchanged) report.error = "verifier mutated tracked source";
+    } catch (error) {
+      if (error instanceof WriterClosureError) this.writerUncertain = true;
+      if (error instanceof FatalAttemptError) throw error;
+      report.error = error instanceof Error ? error.message.slice(0, 2000) : "verification worker error";
+    }
+    report.elapsedMs = Math.max(0, performance.now() - started);
+    return report;
   }
   private async verificationCommit(tree: string): Promise<string> {
     return (await git(this.cfg, await this.ready(), ["-c", "user.name=Future Code Verifier",

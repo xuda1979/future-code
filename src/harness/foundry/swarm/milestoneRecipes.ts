@@ -15,6 +15,7 @@ type InputSlot = { name: string; kind: "input"; task: string; field: string; sch
 type SourceSlot = { name: string; kind: "typescript" | "python"; task: string; path: string;
   startByte: number; endByte: number; nodeType: string; schema: ValueSchema;
   validatorCheck?: string; pythonMinor?: number };
+type JobStage = { task: string; name: string; inputField: string };
 export interface MilestoneTemplate {
   schema: 1;
   id: string;
@@ -24,14 +25,16 @@ export interface MilestoneTemplate {
   invariantPaths: string[];
   dryCheck: string;
   slots: (InputSlot | SourceSlot)[];
+  jobs?: JobStage[];
 }
 type Edit = { path: string; text: string };
+type PreparedStage = { hash: string; edits: Edit[]; jobs?: Record<string, { inputHash: string; checks: string[] }> };
 interface Variant {
   schema: 1;
   recipe: string;
   cfg: string;
   base: string;
-  tasks: Record<string, { hash: string; edits: Edit[] }>;
+  tasks: Record<string, PreparedStage>;
 }
 const toJson = (value: unknown): Json => JSON.parse(canonical(value));
 
@@ -73,7 +76,7 @@ async function assertDeclaredSlots(cfg: PinnedSwarm, path: string, before: Buffe
 export async function registerMilestoneRecipe(store: Store, cfg: PinnedSwarm, template: MilestoneTemplate,
   signal: AbortSignal): Promise<string> {
   install(store);
-  keys(template, ["schema", "id", "family", "sourceObjective", "adapterPaths", "invariantPaths", "dryCheck", "slots"]);
+  keys(template, ["schema", "id", "family", "sourceObjective", "adapterPaths", "invariantPaths", "dryCheck", "slots"], ["jobs"]);
   invariant(template.schema === 1, "unsupported milestone template schema");
   [template.id, template.family, template.sourceObjective, template.dryCheck].forEach(identifier);
   const frozen = store.db.prepare(`SELECT o.run,c.attestation FROM swarm_objectives o JOIN swarm_objective_completions c
@@ -88,6 +91,30 @@ export async function registerMilestoneRecipe(store: Store, cfg: PinnedSwarm, te
   const tasks = store.db.prepare("SELECT id,spec FROM tasks WHERE run=? AND status='PASS' ORDER BY id")
     .all(frozen.run).map(row => { readPatchArtifact(store, frozen.run, row.id); return JSON.parse(row.spec) as Task; });
   const exact = new Map(tasks.map(task => [task.id, task]));
+  const verifiedJobs: { task: string; name: string; receipt: string }[] = [];
+  if (template.jobs !== undefined) {
+    invariant(Array.isArray(template.jobs) && template.jobs.length <= 16, "invalid declared recipe job list");
+    const seen = new Set<string>();
+    for (const job of template.jobs) {
+      keys(job, ["task", "name", "inputField"]);
+      [job.task, job.name, job.inputField].forEach(identifier);
+      const key = JSON.stringify([job.task, job.name]);
+      invariant(!seen.has(key), "duplicate declared job stage");
+      seen.add(key);
+      const task = exact.get(job.task);
+      const checks = cfg.spec.jobs?.[job.name]?.preflightChecks;
+      invariant(task && cfg.spec.agents[task.agent ?? cfg.spec.defaultAgent]?.jobs?.includes(job.name) &&
+        checks && checks.length >= 2 && task.input && typeof task.input === "object" &&
+        !Array.isArray(task.input) && Object.hasOwn(task.input, job.inputField),
+        "declared recipe jobs require an admitted task input field and pinned schema and smoke checks");
+      const completed = store.db.prepare(`SELECT result_hash FROM research_jobs
+        WHERE run=? AND task=? AND template=? AND status='SUCCEEDED' ORDER BY key LIMIT 1`).get(frozen.run, job.task, job.name);
+      invariant(completed?.result_hash, "declared recipe job has no completed source-stage receipt");
+      const receipt = String(completed.result_hash);
+      store.readArtifact(receipt);
+      verifiedJobs.push({ task: job.task, name: job.name, receipt });
+    }
+  }
   invariant(Array.isArray(template.invariantPaths) && Array.isArray(template.adapterPaths) &&
     template.adapterPaths.length > 0 && template.invariantPaths.length + template.adapterPaths.length <= 64,
     "milestone template needs bounded tracked adapter and spine paths");
@@ -140,7 +167,7 @@ export async function registerMilestoneRecipe(store: Store, cfg: PinnedSwarm, te
       "milestone isolated dry replay failed");
     dry = store.artifact(toJson(reports));
   } finally { await hands.dispose(); }
-  const receipt = store.artifact(toJson({ template, tasks, spine, anchors, dry, source: frozen.attestation,
+  const receipt = store.artifact(toJson({ template, tasks, spine, anchors, dry, verifiedJobs, source: frozen.attestation,
     contract: digest(store.contract()), cfg: digest(cfg) }));
   store.transaction(() => {
     const old = store.db.prepare("SELECT receipt FROM swarm_milestone_recipes WHERE id=?").get(template.id);
@@ -197,6 +224,13 @@ export async function resolveRecipeVariant(store: Store, cfg: PinnedSwarm, famil
       }
     }
     if ([...original].some(([id, task]) => digest(task) !== digest(byTask.get(id)))) return null;
+    for (const job of record.template.jobs ?? []) {
+      const input = byTask.get(job.task)!.input as Record<string, Json>;
+      const checks = cfg.spec.jobs?.[job.name]?.preflightChecks;
+      if (!checks || checks.length < 2 || !input || !Object.hasOwn(input, job.inputField)) return null;
+      const stage = prepared.tasks[job.task] ??= { hash: "", edits: [] };
+      (stage.jobs ??= Object.create(null))[job.name] = { inputHash: digest(input[job.inputField]), checks };
+    }
     for (const { task, path, slots } of sources.values()) {
       const blob = record.anchors?.[path];
       if (!blob || await tracked(cfg, cfg.baseCommit, path, signal) !== blob) return null;
@@ -227,11 +261,25 @@ export async function resolveRecipeVariant(store: Store, cfg: PinnedSwarm, famil
   }
 }
 
-export function recipeEdits(store: Store, cfg: PinnedSwarm, task: Task): Edit[] | undefined {
+function preparedStage(store: Store, cfg: PinnedSwarm, task: Task): PreparedStage | undefined {
   const variant = task.recipeVariant;
   if (!variant) return;
   const receipt = store.getMeta<Variant>("extension.swarm.variant." + variant);
   invariant(receipt?.schema === 1 && receipt.cfg === digest(cfg) && receipt.base === cfg.baseCommit &&
     receipt.tasks[task.id]?.hash === digest(task), "unowned or stale declared recipe variant");
-  return receipt.tasks[task.id].edits;
+  return receipt.tasks[task.id];
+}
+
+export function recipeEdits(store: Store, cfg: PinnedSwarm, task: Task): Edit[] | undefined {
+  return preparedStage(store, cfg, task)?.edits;
+}
+
+export function assertDeclaredRecipeJob(store: Store, cfg: PinnedSwarm, task: Task, name: string, input: Json): void {
+  const stage = preparedStage(store, cfg, task);
+  if (!stage) return;
+  const owned = stage.jobs && Object.hasOwn(stage.jobs, name) ? stage.jobs[name] : undefined;
+  const current = cfg.spec.jobs?.[name]?.preflightChecks;
+  invariant(owned && current && current.length >= 2 && digest(owned.checks) === digest(current),
+    "RECIPE_JOB_NOT_DECLARED: no pinned schema and smoke checks");
+  invariant(owned.inputHash === digest(input), "RECIPE_JOB_INPUT_DRIFT: use the admitted variant inputs");
 }
