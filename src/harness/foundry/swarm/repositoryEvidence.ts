@@ -3,7 +3,7 @@ import { posix } from "node:path";
 import { digest, invariant } from "../kernel.ts";
 import type { Json, Task } from "../types.ts";
 import type { Store } from "../store.ts";
-import { ForkSourceGraph, fileInventory, parser, type GitRead } from "./sourceGraph.ts";
+import { ForkSourceGraph, parser, type GitRead } from "./sourceGraph.ts";
 
 export interface RepositoryPolicy {
   roots: string[];
@@ -17,6 +17,15 @@ interface Span {
   name: string;
   line: number;
   endLine: number;
+}
+interface CloneBlock extends Span {
+  tokens: string[];
+}
+interface CloneMatch {
+  version: "base" | "candidate";
+  spans: (Span & { blob: string; tokenDigest: string })[];
+  intersection: number;
+  totalTokens: number;
 }
 interface IndexedFile {
   blob: string;
@@ -34,45 +43,50 @@ export interface RepositoryIndex {
 const jsPath = /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/;
 const sourcePath = /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts|py|sv|svh|v|vh)$/;
 type TS = Awaited<ReturnType<typeof parser>>;
-const hasExport = (node: import("typescript").Node & { modifiers?: import("typescript").NodeArray<import("typescript").ModifierLike> }) =>
-  node.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword) ?? false;
 
-function symbols(ts: TS, path: string, text: string): { spans: Span[]; blocks: { name: string; tokens: string[] }[]; privateUnused: string[] } {
+function symbols(ts: TS, path: string, text: string): { spans: Span[]; blocks: CloneBlock[]; privateUnused: string[] } {
   if (!jsPath.test(path)) return { spans: [], blocks: [], privateUnused: [] };
   const file = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
   const names = new Map<string, number>();
-  const spans: Span[] = [], blocks: { name: string; tokens: string[] }[] = [];
+  const spans: Span[] = [], blocks: CloneBlock[] = [];
   const privateFunctions: string[] = [];
+  function span(node: import("typescript").Node, name: string): Span {
+    return { name, line: file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1,
+      endLine: file.getLineAndCharacterOfPosition(node.end).line + 1 };
+  }
+  function cloneBlock(node: import("typescript").Node, name: string): void {
+    if (blocks.length >= 60) return;
+    const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, node.getText(file));
+    const tokens: string[] = [];
+    for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scanner.scan()) {
+      if (tokens.length >= 4096) return;
+      tokens.push(token === ts.SyntaxKind.Identifier ? "identifier" : token.toString());
+    }
+    if (tokens.length >= 45) blocks.push({ ...span(node, name), tokens });
+  }
   function visit(node: import("typescript").Node): void {
     if (ts.isIdentifier(node)) names.set(node.text, (names.get(node.text) ?? 0) + 1);
     if ((ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node) || ts.isClassDeclaration(node)) &&
         node.name && ts.isIdentifier(node.name)) {
-      const start = file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1;
-      const endLine = file.getLineAndCharacterOfPosition(node.end).line + 1;
-      spans.push({ name: node.name.text, line: start, endLine });
-      if (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) {
-        const scanner = ts.createScanner(ts.ScriptTarget.Latest, true, ts.LanguageVariant.Standard, node.getText(file));
-        const tokens: string[] = [];
-        for (let token = scanner.scan(); token !== ts.SyntaxKind.EndOfFileToken; token = scanner.scan()) {
-          if (tokens.length > 4096) break;
-          tokens.push(token === ts.SyntaxKind.Identifier ? "identifier" : token.toString());
-        }
-        if (tokens.length >= 45 && tokens.length <= 4096) blocks.push({ name: node.name.text, tokens });
-      }
-      if (ts.isFunctionDeclaration(node) && node.parent === file && node.body && !hasExport(node))
+      spans.push(span(node, node.name.text));
+      if (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) cloneBlock(node, node.name.text);
+      if (ts.isFunctionDeclaration(node) && node.parent === file && node.body &&
+          !node.modifiers?.some(modifier => modifier.kind === ts.SyntaxKind.ExportKeyword))
         privateFunctions.push(node.name.text);
     }
+    if (ts.isArrowFunction(node) || ts.isFunctionExpression(node) ||
+        (ts.isBlock(node) && !ts.isFunctionLike(node.parent))) cloneBlock(node, ts.SyntaxKind[node.kind]);
     ts.forEachChild(node, visit);
   }
   ts.forEachChild(file, visit);
   const diagnosed = (file as typeof file & { parseDiagnostics?: unknown[] }).parseDiagnostics;
-  const closed = ts.isExternalModule(file) && !diagnosed?.length && !/\b(eval|Function)\s*\(/.test(text);
+  const closed = ts.isExternalModule(file) && !diagnosed?.length && !names.has("eval") && !names.has("Function");
   return { spans: spans.slice(0, 80), blocks: blocks.slice(0, 60),
     privateUnused: closed ? privateFunctions.filter(name => names.get(name) === 1) : [] };
 }
 
-function overlap(a: string[], b: string[]): boolean {
-  if (2 * Math.min(a.length, b.length) < .8 * (a.length + b.length)) return false;
+function overlap(a: string[], b: string[]): number {
+  if (10 * Math.min(a.length, b.length) < 4 * (a.length + b.length)) return 0;
   const counts = new Map<string, number>();
   for (const token of a) counts.set(token, (counts.get(token) ?? 0) + 1);
   let intersection = 0;
@@ -80,7 +94,16 @@ function overlap(a: string[], b: string[]): boolean {
     const count = counts.get(token);
     if (count) { intersection++; counts.set(token, count - 1); }
   }
-  return 10 * intersection >= 4 * (a.length + b.length);
+  return 10 * intersection >= 4 * (a.length + b.length) ? intersection : 0;
+}
+
+function matchClone(version: CloneMatch["version"], a: CloneBlock[], b: CloneBlock[], blobs: [string, string]): CloneMatch | undefined {
+  for (const left of a) for (const right of b) {
+    const intersection = overlap(left.tokens, right.tokens);
+    if (!intersection) continue;
+    return { version, intersection, totalTokens: left.tokens.length + right.tokens.length,
+      spans: [left, right].map(({ tokens, ...span }, i) => ({ ...span, blob: blobs[i], tokenDigest: digest(tokens) })) };
+  }
 }
 
 export async function repositoryEvidence(git: GitRead, tree: string, policy: RepositoryPolicy) {
@@ -133,7 +156,7 @@ export async function integratedHygiene(git: GitRead, base: string, candidate: s
   const [old, assembled] = await Promise.all([repositoryEvidence(git, base, policy), repositoryEvidence(git, candidate, policy)]);
   const changed = new Set([...old.inventory.keys(), ...assembled.inventory.keys()].filter(path =>
     old.inventory.get(path)?.oid !== assembled.inventory.get(path)?.oid));
-  const findings: { kind: string; paths: string[]; blocking: boolean; detail?: string }[] = [];
+  const findings: { kind: string; paths: string[]; blocking: boolean; detail?: string; matches?: CloneMatch[] }[] = [];
   for (const path of changed) {
     if (!assembled.inventory.has(path) || !sourcePath.test(path)) continue;
     if (!old.inventory.has(path) && !assembled.reachable.has(path) && !policy.permittedNewPaths?.includes(path)) {
@@ -145,17 +168,24 @@ export async function integratedHygiene(git: GitRead, base: string, candidate: s
       findings.push({ kind: "dead_private_symbol", paths: [path], detail: name, blocking: true });
     }
   }
-  const pairs = new Set<string>();
-  for (const version of [old, assembled]) {
+  const pairs = new Map<string, CloneMatch[]>();
+  for (const [label, version] of [["base", old], ["candidate", assembled]] as const) {
+    const inspected = new Set<string>();
     for (const path of changed) {
+      if (!version.shapes[path]?.blocks.length) continue;
       for (const [peer, shape] of Object.entries(version.shapes)) {
         if (peer === path || !shape.blocks.length) continue;
-        if (version.shapes[path]?.blocks.some(block => shape.blocks.some(candidate => overlap(block.tokens, candidate.tokens))))
-          pairs.add(JSON.stringify([path, peer].sort()));
+        const [a, b] = [path, peer].sort();
+        const key = JSON.stringify([a, b]);
+        if (inspected.has(key)) continue;
+        inspected.add(key);
+        const match = matchClone(label, version.shapes[a].blocks, version.shapes[b].blocks,
+          [version.index.files[a].blob, version.index.files[b].blob]);
+        if (match) pairs.set(key, [...(pairs.get(key) ?? []), match]);
       }
     }
   }
-  for (const pair of [...pairs].sort()) {
+  for (const pair of [...pairs.keys()].sort()) {
     const paths = JSON.parse(pair) as [string, string];
     const pinned = policy.cloneExceptions?.some(rule => [...rule.paths].sort().join("\0") === paths.join("\0") &&
       passedChecks.includes(rule.check));
@@ -166,7 +196,7 @@ export async function integratedHygiene(git: GitRead, base: string, candidate: s
       paths.some(path => assembled.inventory.has(path) && assembled.reachable.has(path));
     const kind = pinned ? "intentional_divergence" : consolidated ? "consolidated" : coUpdated ? "co_updated" :
       authorized ? "clone_disposition_required" : "out_of_scope_clone_peer";
-    findings.push({ kind, paths, blocking: kind === "clone_disposition_required" });
+    findings.push({ kind, paths, blocking: kind === "clone_disposition_required", matches: pairs.get(pair) });
   }
   return { schema: 1, base, candidate, policy: digest(policy), baseIndex: old.index.binding,
     candidateIndex: assembled.index.binding, complete: assembled.index.complete, findings };

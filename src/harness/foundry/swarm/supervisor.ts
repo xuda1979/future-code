@@ -297,7 +297,7 @@ export async function superviseSwarm(store: Store, input: ObjectiveInput, signal
   onProgress?: HealthObserver, fetcher?: typeof fetch, recoveryPlanner?: RecoveryPlanner): Promise<Json> {
   identifier(input.id); const cfg = loadSwarm(store); installObjectives(store);
   if (input.recipe) {
-    const tasks = await resolveRecipeVariant(store, cfg, input.recipe.family, input.recipe.inputs, signal);
+    const tasks = await resolveRecipeVariant(store, cfg, input.recipe.family, input.recipe.inputs, input.tasks, signal);
     if (tasks) input = { ...input, tasks };
     else {
       invariant(input.tasks, "recipe is unavailable and no ordinary scoped plan was supplied");

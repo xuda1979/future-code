@@ -97,11 +97,13 @@ test("a held check opens a fresh repair lease only with a public red witness", {
   });
 });
 
-test("the Linux writer namespace drains a detached child before the host can seal", { skip: !supported }, async () => {
+const delegatedCgroup = process.env.FUTURE_CODE_TEST_WRITER_CGROUP;
+async function assertDetachedWriterDrained(kind: "pid_namespace" | "cgroup_v2") {
   const { pinCommand } = await import("../../src/harness/foundry/commands.ts");
   const { runProcess } = await import("../../src/harness/foundry/swarm/process.ts");
   const { readFileSync } = await import("node:fs");
   await fixture(async (_store, cfg, project) => {
+    assert.equal(cfg.writerContainment?.kind, kind);
     const child = "const fs=require('node:fs'); fs.writeFileSync('child-started','1');" +
       "setTimeout(() => fs.writeFileSync('src/a.txt','late writer'),500)";
     const parent = "const fs=require('node:fs');" +
@@ -116,10 +118,14 @@ test("the Linux writer namespace drains a detached child before the host can sea
     assert.equal(readFileSync(project + "/src/a.txt", "utf8"), "0\n");
   }, spec => {
     setup(spec);
-    // A normal directory cannot masquerade as a delegated cgroup.
-    spec.verification = { parallelism: 1, writerCgroupDir: spec.project };
+    // A normal directory does not pass the cgroup probe. Use the namespace in that profile.
+    spec.verification = { parallelism: 1, writerCgroupDir: kind === "cgroup_v2" ? delegatedCgroup : spec.project };
   });
-});
+}
+test("the Linux writer namespace drains a detached child before the host can seal", { skip: !supported },
+  () => assertDetachedWriterDrained("pid_namespace"));
+test("the delegated cgroup drains a detached child before the host can seal",
+  { skip: process.platform !== "linux" || !delegatedCgroup }, () => assertDetachedWriterDrained("cgroup_v2"));
 
 test("the initial structural floor denies additions and discovered patch effects", { skip: !supported }, async () => {
   await fixture(async store => {

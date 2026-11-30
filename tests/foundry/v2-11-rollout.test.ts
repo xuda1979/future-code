@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { integrateSwarm, runSwarm } from "../../src/harness/foundry/swarm/host.ts";
 import { objectiveStatus, superviseSwarm } from "../../src/harness/foundry/swarm/supervisor.ts";
 import { executable } from "../../src/harness/foundry/swarm/config.ts";
+import { integratedHygiene } from "../../src/harness/foundry/swarm/repositoryEvidence.ts";
 import { assertTypeScriptSlots } from "../../src/harness/foundry/swarm/typescriptSlots.ts";
 import { fixture, reply, scripted, signal, task } from "./swarm-fixtures.ts";
 
@@ -179,6 +181,56 @@ test("integrated reachability rejects an unrooted cycle while keeping leaf verif
   });
 });
 
+test("historical clone fixtures retain exact bytes and produce scoped, blob-bound dispositions", async () => {
+  const root = new URL("../fixtures/first-commit-clones/", import.meta.url);
+  const inventory = JSON.parse(readFileSync(new URL("inventory.json", root), "utf8")) as {
+    schema: number; sourceCommit: string; files: { name: string; source: string; bytes: number; sha256: string }[];
+  };
+  const expected = ["arm.mjs", "arm-v2.mjs", "run-review.mjs", "run-review-v2.mjs"];
+  assert.equal(inventory.schema, 1);
+  assert.equal(inventory.sourceCommit, "3bf935f3bf757076d48613a8ea5c87cb0d325989");
+  assert.deepEqual(inventory.files.map(row => row.name), expected);
+  assert.equal(inventory.files.reduce((total, row) => total + row.bytes, 0), 23752);
+  for (const row of inventory.files) {
+    assert.equal(row.source, "experiments/first-commit-20261111/" + row.name);
+    const bytes = readFileSync(new URL(row.name, root));
+    assert.equal(bytes.length, row.bytes);
+    assert.equal(createHash("sha256").update(bytes).digest("hex"), row.sha256);
+  }
+  await fixture(async store => {
+    const { loadSwarm } = await import("../../src/harness/foundry/swarm/host.ts");
+    const repo = loadSwarm(store).spec.project;
+    for (const name of expected) tracked(repo, "src/" + name, readFileSync(new URL(name, root), "utf8"));
+    const small = "export function load() { return 42; }\n";
+    tracked(repo, "src/small.mjs", small);
+    tracked(repo, "src/small-peer.mjs", small);
+    const git = async (args: string[], maxBuffer = 64 * 1024) =>
+      execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", maxBuffer });
+    const base = (await git(["rev-parse", "HEAD"])).trim();
+    const touched = ["src/arm.mjs", "src/run-review.mjs", "src/small.mjs"];
+    for (const path of touched) tracked(repo, path, readFileSync(join(repo, path), "utf8") + "\n// Scope fixture\n");
+    const candidate = (await git(["rev-parse", "HEAD"])).trim();
+    const report = await integratedHygiene(git, base, candidate,
+      { roots: touched, maxIndexedSources: 20, hygiene: "enforce" },
+      touched.map((path, i) => ({ task: { ...task(), id: "clone-" + i, writeScope: [path] }, changed: [path] })), []);
+    for (const pair of [["src/arm-v2.mjs", "src/arm.mjs"], ["src/run-review-v2.mjs", "src/run-review.mjs"]]) {
+      const finding = report.findings.find(item => JSON.stringify(item.paths) === JSON.stringify(pair));
+      assert.equal(finding?.kind, "out_of_scope_clone_peer");
+      assert.equal(finding.blocking, false);
+      assert.deepEqual(finding.matches?.map(match => match.version), ["base", "candidate"]);
+      for (const match of finding.matches!) {
+        assert.ok(10 * match.intersection >= 4 * match.totalTokens);
+        for (const [i, span] of match.spans.entries()) {
+          assert.match(span.tokenDigest, /^[a-f0-9]{64}$/);
+          const commit = match.version === "base" ? base : candidate;
+          assert.equal(span.blob, (await git(["rev-parse", commit + ":" + pair[i]])).trim());
+        }
+      }
+    }
+    assert.ok(!report.findings.some(item => item.paths.includes("src/small-peer.mjs")));
+  });
+});
+
 test("accepted objective recipes bind typed original fields with a normal fallback for rejected inputs", async () => {
   const { loadSwarm } = await import("../../src/harness/foundry/swarm/host.ts");
   const { registerMilestoneRecipe } = await import("../../src/harness/foundry/swarm/milestoneRecipes.ts");
@@ -211,6 +263,17 @@ test("accepted objective recipes bind typed original fields with a normal fallba
     const third = await superviseSwarm(store, { id: "fallback-case", goal: "ordinary scoped work", tasks: original,
       recipe: { family: "followon", inputs: { value: 0 } } }, signal(), undefined, fallback.fetcher) as any;
     assert.equal(third.status, "PASS");
+    const narrow = [{ ...task(), goal: "Use the current narrow contract", writeScope: ["src/a.txt"] }];
+    const ordinary = scripted([body => {
+      const current = JSON.parse(body.messages[1].content).task;
+      assert.equal(current.goal, narrow[0].goal);
+      assert.deepEqual(current.writeScope, narrow[0].writeScope);
+      assert.equal(current.recipeVariant, undefined);
+      return reply("", [editA]);
+    }, () => reply("done")]);
+    const outsideContract = await superviseSwarm(store, { id: "narrow-fallback", goal: "verify the narrower objective", tasks: narrow,
+      recipe: { family: "followon", inputs: { value: 44 } } }, signal(), undefined, ordinary.fetcher) as any;
+    assert.equal(outsideContract.status, "PASS");
   });
 });
 
@@ -243,6 +306,25 @@ test("a declared TypeScript recipe stages exact source slots and fences unrelate
     const result = await superviseSwarm(store, { id: "slot-variant", goal: "exercise approved source variant", tasks,
       recipe: { family: "slot-family", inputs: { formula: "4 + 5" } } }, signal(), undefined, mock.fetcher) as any;
     assert.equal(result.status, "PASS");
+    const changed = scripted([() => reply("", [{ name: "write_file", arguments: {
+      path: file, content: original + "export const outsideSlot = 7;\n",
+    } }]), () => reply("done")]);
+    const distinct = await superviseSwarm(store, { id: "changed-slot-origin", goal: "verify a different source anchor", tasks },
+      signal(), undefined, changed.fetcher) as any;
+    assert.equal(distinct.status, "PASS");
+    await registerMilestoneRecipe(store, loadSwarm(store), {
+      schema: 1, id: "changed-slot", family: "changed-slot-family", sourceObjective: "changed-slot-origin",
+      adapterPaths: ["src/b.txt"], dryCheck: "behavior", invariantPaths: [],
+      slots: [{ name: "formula", task: "a", kind: "typescript", path: file, startByte,
+        endByte: startByte + 5, nodeType: "BinaryExpression", schema: { type: "string", maxLength: 20 } }],
+    }, signal());
+    const stale = scripted([body => {
+      assert.equal(JSON.parse(body.messages[1].content).task.recipeVariant, undefined);
+      return reply("done");
+    }]);
+    const rejected = await superviseSwarm(store, { id: "stale-slot", goal: "fallback from a stale source anchor", tasks,
+      recipe: { family: "changed-slot-family", inputs: { formula: "4 + 5" } } }, signal(), undefined, stale.fetcher) as any;
+    assert.equal(rejected.status, "PASS");
   }, spec => {
     tracked(spec.project, file, original);
     spec.checks.behavior.argv = [process.execPath, "-e",

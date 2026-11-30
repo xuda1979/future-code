@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from fractions import Fraction
+from hashlib import sha256
 import json
 from math import ceil, inf, isfinite, log
 from pathlib import Path
 from random import Random
+import re
 from statistics import median
 from typing import Sequence
 
@@ -41,22 +43,73 @@ class Arm:
 
 
 @dataclass(frozen=True)
-class Pair:
+class Assignment:
     project: str
     stratum: str
     deadline_ms: int
     original_milestones: tuple[str, ...]
     original_modules: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        if (not isinstance(self.project, str) or not self.project or not isinstance(self.stratum, str) or
+                not self.stratum or type(self.deadline_ms) is not int or self.deadline_ms < 300_000):
+            raise ValueError("Expected a named matched pair with a deadline of at least five minutes")
+        for field in ("original_milestones", "original_modules"):
+            values = getattr(self, field)
+            if (not isinstance(values, (list, tuple)) or not values or
+                    any(not isinstance(value, str) or not value for value in values) or len(set(values)) != len(values)):
+                raise ValueError("Expected a unique pinned inventory for " + field)
+            object.__setattr__(self, field, tuple(values))
+
+
+@dataclass(frozen=True)
+class Pair(Assignment):
     baseline: Arm
     candidate: Arm
 
     def __post_init__(self) -> None:
-        if not self.project or not self.stratum or type(self.deadline_ms) is not int or self.deadline_ms < 300_000:
-            raise ValueError("Expected a named matched pair with a deadline of at least five minutes")
-        if not self.original_modules:
-            raise ValueError("Expected the pinned original module inventory")
+        super().__post_init__()
         self.baseline.validate(self)
         self.candidate.validate(self)
+
+
+@dataclass(frozen=True)
+class Cohort:
+    baseline: dict[str, str]
+    candidate: dict[str, str]
+    assignments: tuple[Assignment, ...]
+    sha256: str
+
+    @classmethod
+    def load(cls, raw: bytes, pinned_sha256: str) -> Cohort:
+        if sha256(raw).hexdigest() != pinned_sha256:
+            raise ValueError("Cohort must match the digest preregistered before confirmation")
+        spec = json.loads(raw)
+        if (not isinstance(spec, dict) or set(spec) != {"schema", "baseline", "candidate", "pairs"} or
+                type(spec["schema"]) is not int or spec["schema"] != 1 or not isinstance(spec["pairs"], list)):
+            raise ValueError("Expected a versioned confirmatory cohort")
+        for arm in ("baseline", "candidate"):
+            pin = spec[arm]
+            if (not isinstance(pin, dict) or set(pin) != {"revision", "profile_sha256"} or
+                    not all(isinstance(value, str) for value in pin.values()) or
+                    not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", pin["revision"]) or
+                    not re.fullmatch(r"[0-9a-f]{64}", pin["profile_sha256"])):
+                raise ValueError("Pin the exact revision and profile of each arm")
+        if spec["baseline"] == spec["candidate"]:
+            raise ValueError("Baseline and candidate require distinct pinned arms")
+        assignments = tuple(Assignment(**row) for row in spec["pairs"])
+        if (len(assignments) < 180 or len({row.stratum for row in assignments}) != 3 or
+                len({row.project for row in assignments}) != len(assignments) or
+                any(row.deadline_ms > 7_200_000 for row in assignments)):
+            raise ValueError("Confirmatory cohort requires three fixed strata, at least 180 independent pairs, and deadlines up to two hours")
+        return cls(spec["baseline"], spec["candidate"], assignments, pinned_sha256)
+
+    def match(self, pairs: Sequence[Pair]) -> None:
+        expected = {row.project: row for row in self.assignments}
+        keys = [field.name for field in fields(Assignment)]
+        observed = {row.project: Assignment(**{key: getattr(row, key) for key in keys}) for row in pairs}
+        if len(expected) != len(pairs) or observed != expected:
+            raise ValueError("Confirmatory results must match every preregistered project, deadline and inventory")
 
 
 def effects(pairs: Sequence[Pair]) -> dict:
@@ -122,34 +175,52 @@ def clustered_lower(pairs: Sequence[Pair], draws: int, seed: int) -> dict:
     return {"throughput_lower_95": sorted(ratios)[at], "rework_lower_95": sorted(improvements)[at]}
 
 
-def report(pairs: Sequence[Pair], *, confirm: bool = False, draws: int = 4000, seed: int = 20261129) -> dict:
+def report(pairs: Sequence[Pair], *, cohort: Cohort | None = None, draws: int = 4000, seed: int = 20261129) -> dict:
     if not pairs or draws < 1000:
         raise ValueError("Expected paired observations and at least 1000 cluster-bootstrap draws")
     strata: dict[str, list[Pair]] = defaultdict(list)
     for pair in pairs:
         strata[pair.stratum].append(pair)
     status = None
-    if confirm:
-        if len({pair.project for pair in pairs}) != len(pairs):
-            raise ValueError("Exact completion inference requires independent project pairs")
+    if cohort:
+        cohort.match(pairs)
         if any(None in (pair.baseline.root_accepted, pair.candidate.root_accepted) for pair in pairs):
             raise ValueError("Resolve independent root verdicts before confirmation")
+        labels = sorted(strata)
         status = completion_gate([Stratum(len(group),
             sum(p.baseline.root_accepted and not p.candidate.root_accepted for p in group),
             sum(p.candidate.root_accepted and not p.baseline.root_accepted for p in group))
-            for group in strata.values()])
+            for group in (strata[label] for label in labels)])
+        for label, row in zip(labels, status["strata"], strict=True):
+            row["stratum"] = label
+        status["preregistration"] = {"sha256": cohort.sha256, "baseline": cohort.baseline, "candidate": cohort.candidate}
     return {"effects": effects(pairs), "cluster_bootstrap": clustered_lower(pairs, draws, seed),
             "latency_by_stratum": {name: latency(group) for name, group in strata.items()}, "completion": status}
+
+
+def observations(raw: bytes, cohort: Cohort | None = None) -> list[Pair]:
+    data = json.loads(raw)
+    if cohort is not None:
+        if (not isinstance(data, dict) or data.get("cohort_sha256") != cohort.sha256 or
+                data.get("baseline") != cohort.baseline or data.get("candidate") != cohort.candidate):
+            raise ValueError("Observed arms must match the preregistered revisions, profiles and cohort digest")
+        data = data.get("pairs")
+    if not isinstance(data, list):
+        raise ValueError("Expected a list of matched outcomes")
+    return [Pair(**{**row, "baseline": Arm(**row["baseline"]), "candidate": Arm(**row["candidate"])}) for row in data]
 
 
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("pairs", type=Path)
     cli.add_argument("--confirm", action="store_true")
+    cli.add_argument("--cohort", type=Path)
+    cli.add_argument("--cohort-sha256", help="digest recorded before collecting the confirmatory outcomes")
     args = cli.parse_args()
-    pairs = []
-    for row in json.loads(args.pairs.read_text()):
-        for arm in ("baseline", "candidate"):
-            row[arm] = Arm(**row[arm])
-        pairs.append(Pair(**row))
-    print(json.dumps(report(pairs, confirm=args.confirm), indent=2, allow_nan=False))
+    if args.confirm and (args.cohort is None or args.cohort_sha256 is None):
+        cli.error("--confirm requires --cohort and --cohort-sha256")
+    if not args.confirm and (args.cohort is not None or args.cohort_sha256 is not None):
+        cli.error("Use cohort arguments with --confirm")
+    cohort = Cohort.load(args.cohort.read_bytes(), args.cohort_sha256) if args.confirm else None
+    pairs = observations(args.pairs.read_bytes(), cohort)
+    print(json.dumps(report(pairs, cohort=cohort), indent=2, allow_nan=False))

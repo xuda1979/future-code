@@ -93,11 +93,17 @@ export function parseCheckTrace(text: string, worktree: string): CheckTrace {
     }
     if ((name === "execve" || name === "execveat") && code === "0") executed = true;
     const path = scoped(value || dir || ".", dir && posix.isAbsolute(dir) ? dir : worktree);
+    if (code && Number(code) >= 0) {
+      if (path) files.add(path);
+      const resolved = /^\d+<(\/[^>]+)>/.exec(outcome)?.[1];
+      const target = resolved && scoped(resolved);
+      if (target) files.add(target);
+      continue;
+    }
     if (!path) continue;
     if (code === "-1" && /\b(ENOENT|ENOTDIR)\b/.test(outcome)) {
       misses.add(path);
-    } else if (code && Number(code) >= 0) files.add(path);
-    else if (code !== "-1" || !/\b(EACCES|EPERM)\b/.test(outcome)) reasons.add("unresolved path probe outcome");
+    } else if (code !== "-1" || !/\b(EACCES|EPERM)\b/.test(outcome)) reasons.add("unresolved path probe outcome");
   }
   if (!executed || !exited || suspended.size || [...children].some(pid => !pids.has(pid))) reasons.add("incomplete traced process tree");
   return { schema: 1, coverage: reasons.size ? "INCOMPLETE" : "COMPLETE", reason: [...reasons].sort(),

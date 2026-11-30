@@ -94,6 +94,7 @@ export async function registerMilestoneRecipe(store: Store, cfg: PinnedSwarm, te
   const material = [...new Set([...template.invariantPaths, ...template.adapterPaths])].sort();
   material.forEach(safePath);
   const spine: [string, string][] = [];
+  const anchors: Record<string, string> = {};
   for (const path of material) {
     const sha = await tracked(cfg, source.integration.commit, path, signal);
     invariant(sha, "milestone adapter or invariant spine is missing");
@@ -116,7 +117,10 @@ export async function registerMilestoneRecipe(store: Store, cfg: PinnedSwarm, te
       invariant(["typescript", "python"].includes(slot.kind) && slot.schema.type === "string" && !material.includes(slot.path) &&
         !isProtectedWorkspacePath(cfg.spec, slot.path) && inScope(slot.path, task.writeScope),
       "source slot is outside the verified stage's mutable authority");
-      const text = await git(cfg, cfg.spec.project, ["show", source.integration.commit + ":" + slot.path], signal, undefined, 262144);
+      const blob = await tracked(cfg, source.integration.commit, slot.path, signal);
+      invariant(blob, "milestone source slot must bind an accepted regular file");
+      anchors[slot.path] = blob;
+      const text = await git(cfg, cfg.spec.project, ["cat-file", "blob", blob], signal, undefined, 262144);
       const bytes = Buffer.from(text);
       await assertDeclaredSlots(cfg, slot.path, bytes, bytes, [{ ...slot,
         replacement: bytes.subarray(slot.startByte, slot.endByte).toString("utf8") }], signal);
@@ -136,7 +140,7 @@ export async function registerMilestoneRecipe(store: Store, cfg: PinnedSwarm, te
       "milestone isolated dry replay failed");
     dry = store.artifact(toJson(reports));
   } finally { await hands.dispose(); }
-  const receipt = store.artifact(toJson({ template, tasks, spine, dry, source: frozen.attestation,
+  const receipt = store.artifact(toJson({ template, tasks, spine, anchors, dry, source: frozen.attestation,
     contract: digest(store.contract()), cfg: digest(cfg) }));
   store.transaction(() => {
     const old = store.db.prepare("SELECT receipt FROM swarm_milestone_recipes WHERE id=?").get(template.id);
@@ -150,13 +154,15 @@ export async function registerMilestoneRecipe(store: Store, cfg: PinnedSwarm, te
 }
 
 export async function resolveRecipeVariant(store: Store, cfg: PinnedSwarm, family: string, values: Record<string, Json>,
-  signal: AbortSignal): Promise<Task[] | null> {
+  requested: Task[] | undefined, signal: AbortSignal): Promise<Task[] | null> {
   install(store);
   identifier(family);
+  if (!Array.isArray(requested) || !requested.length) return null;
   const eligible = store.db.prepare("SELECT receipt FROM swarm_milestone_recipes WHERE family=? ORDER BY created DESC,id LIMIT 2").all(family);
   if (eligible.length !== 1) return null;
   const record = store.readArtifact(eligible[0].receipt) as unknown as {
     cfg: string; contract: string; template: MilestoneTemplate; tasks: Task[]; spine: [string, string][]; dry: string; source: string;
+    anchors?: Record<string, string>;
   };
   if (record.cfg !== digest(cfg) || record.contract !== digest(store.contract())) return null;
   store.readArtifact(record.dry); store.readArtifact(record.source);
@@ -166,23 +172,35 @@ export async function resolveRecipeVariant(store: Store, cfg: PinnedSwarm, famil
       record.template.slots.some(slot => !Object.hasOwn(values, slot.name))) return null;
   const variant = digest({ recipe: eligible[0].receipt, inputs: values, cfg: record.cfg, base: cfg.baseCommit });
   const prepared: Variant = { schema: 1, recipe: eligible[0].receipt, cfg: record.cfg, base: cfg.baseCommit, tasks: {} };
-  const byTask = new Map(record.tasks.map(task => [task.id, JSON.parse(canonical(task)) as Task]));
+  const byTask = new Map(requested.map(task => [task.id, JSON.parse(canonical(task)) as Task]));
+  const original = new Map(record.tasks.map(task => [task.id, JSON.parse(canonical(task)) as Task]));
+  if (byTask.size !== requested.length || byTask.size !== original.size ||
+      [...original.keys()].some(id => !byTask.has(id))) return null;
   const sources = new Map<string, { task: Task; path: string; slots: (SourceSlot & { replacement: string })[] }>();
   try {
     for (const slot of record.template.slots) {
       const value = values[slot.name];
       validateValue(value, slot.schema);
       const task = byTask.get(slot.task)!;
-      if (slot.kind === "input") (task.input as Record<string, Json>)[slot.field] = value;
-      else {
+      if (slot.kind === "input") {
+        const reference = original.get(slot.task)!.input as Record<string, Json>;
+        const current = task.input as Record<string, Json>;
+        if (!current || !Object.hasOwn(current, slot.field) ||
+            ![digest(reference[slot.field]), digest(value)].includes(digest(current[slot.field]))) return null;
+        current[slot.field] = value;
+        reference[slot.field] = value;
+      } else {
         const key = JSON.stringify([slot.task, slot.path]);
         const row = sources.get(key) ?? { task, path: slot.path, slots: [] };
         row.slots.push({ ...slot, replacement: value as string });
         sources.set(key, row);
       }
     }
+    if ([...original].some(([id, task]) => digest(task) !== digest(byTask.get(id)))) return null;
     for (const { task, path, slots } of sources.values()) {
-      const text = await git(cfg, cfg.spec.project, ["show", cfg.baseCommit + ":" + path], signal, undefined, 262144);
+      const blob = record.anchors?.[path];
+      if (!blob || await tracked(cfg, cfg.baseCommit, path, signal) !== blob) return null;
+      const text = await git(cfg, cfg.spec.project, ["cat-file", "blob", blob], signal, undefined, 262144);
       const before = Buffer.from(text);
       const pieces: Buffer[] = [];
       let cursor = 0;

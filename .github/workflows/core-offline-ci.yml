@@ -46,6 +46,31 @@ jobs:
         run: node scripts/test-swarm.mjs
       - name: Command regression suite
         run: node scripts/test-commands.mjs
+  linux-containment:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.16.0"
+      - name: Verify descendants drain on a delegated cgroup v2 runner
+        run: |
+          sudo systemd-run --wait --pipe --collect --quiet --property=Delegate=yes \
+            --uid="$(id -u)" --gid="$(id -g)" --working-directory="$GITHUB_WORKSPACE" \
+            /bin/sh -ec '
+              group=$(sed -n "s/^0:://p" /proc/self/cgroup)
+              test -n "$group" && test "$group" != /
+              export FUTURE_CODE_TEST_WRITER_CGROUP="/sys/fs/cgroup$group"
+              exec "$1" --experimental-strip-types --test --test-name-pattern="delegated cgroup drains" tests/foundry/closure-episode.test.ts
+            ' future-code-cgroup "$(command -v node)"
+      - name: Verify native child and missing-path trace evidence
+        run: |
+          if ! command -v strace >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends strace
+          fi
+          FUTURE_CODE_TEST_STRACE="$(command -v strace)" node --experimental-strip-types --test tests/foundry/trace-evidence.test.ts
   api-retry:
     runs-on: ubuntu-latest
     timeout-minutes: 5
