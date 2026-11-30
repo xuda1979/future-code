@@ -11,7 +11,7 @@ import { FatalAttemptError } from "../errors.ts";
 import { spawnTasks } from "../dynamicDag.ts";
 import type { Store } from "../store.ts";
 import type { AttemptControl, Capsule, Driver, Json, Verification, WorkerResult, Lease, Measurement } from "../types.ts";
-import { keys, validateSwarmTasks, type PinnedSwarm } from "./config.ts";
+import { checkVisibility, keys, validateSwarmTasks, type PinnedSwarm } from "./config.ts";
 import { inlineReceipt, type Call, type ProgressCheckpoint } from "./context.ts";
 import { surfaceObservation } from "../../surface/projection.ts";
 import { definitionsFor, HttpBrain } from "./model.ts";
@@ -36,13 +36,16 @@ import { KNOWLEDGE_NOTICE, ProjectKnowledge, type ExperienceInput, type Knowledg
 import { assertResearchFrontierExpansion } from "./researchStrategy.ts";
 import { assertTheoryAcceptance, theoryTaskContext } from "./theory.ts";
 import { Operations, actionEvidenceGate } from "../operations/actions.ts";
-import { completionMaterialKey, eligibleVerifiedCompletion, fullCompletionVerificationPassed } from "./verifiedCompletion.ts";
+import { completionMaterialKey, currentNamedReceipts, eligibleVerifiedCompletion, fullCompletionVerificationPassed } from "./verifiedCompletion.ts";
+import { ClosureEpisode } from "./closureEpisode.ts";
 import { InvariantsRatchet, deriveInvariantChecks, SHADOW_MODE } from "../../invariants-ratchet.ts";
 import { VelocityGovernor } from "../../velocity-governor.ts";
 import { parseLHFlags } from "../../long-horizon-types.ts";
 import { parseLongProjectFeatures, driftMode, shadowMode as lpShadowMode } from "../../long-project/types.ts";
 import { DriftGuard, restoreDriftState } from "../../long-project/driftGuard.ts";
 import { observationForTool, widenSpawnScopes } from "../../long-project/driverBridge.ts";
+import { CrystalController, rootDecidability } from "../../long-project/crystallization/controller.ts";
+import { crystalBinding } from "../../long-project/crystallization/state.ts";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -81,7 +84,7 @@ export class SwarmDriver implements Driver {
     this.cohorts = cfg.spec.coordination ? new CohortBoard(store, cfg, this.journal) : null;
     this.programme = cfg.spec.researchProgramme ? new ResearchProgramme(store, cfg.spec.researchProgramme) : null;
     const hasTheory = Object.values(cfg.spec.jobs ?? {}).some(j => j.research?.spec.schema === 2 && j.research.spec.theory);
-    if (this.cohorts || this.programme || this.knowledge || hasTheory) this.accepted = (c, artifact, artifactHash, evidenceHash) => {
+    if (this.cohorts || this.programme || this.knowledge || hasTheory || cfg.spec.crystallization) this.accepted = (c, artifact, artifactHash, evidenceHash) => {
       if (hasTheory) assertTheoryAcceptance(store, cfg, c);
       this.cohorts?.accepted(c, artifact, artifactHash, evidenceHash);
       if (this.programme) {
@@ -89,6 +92,10 @@ export class SwarmDriver implements Driver {
         this.programme.accepted(c, artifactHash, evidenceHash, Object.fromEntries(Object.entries(cfg.spec.jobs ?? {}).map(([name, job]) => [name, job.research?.provides ?? name])));
       }
       this.knowledge?.accepted(c, artifact, artifactHash, evidenceHash);
+      if (cfg.spec.crystallization && c.task.crystallization) {
+        store.event("crystallization.freeze", { binding: crystalBinding(c), mode: cfg.spec.crystallization.mode,
+          artifactHash, evidenceHash, decidability: rootDecidability(cfg) }, c.runId, c.task.id);
+      }
     };
   }
   measurement(lease: Lease): Measurement {
@@ -101,12 +108,21 @@ export class SwarmDriver implements Driver {
     finally { this.cohorts.release(c); }
   }
   private async executeThread(c: Capsule, signal: AbortSignal, control?: AttemptControl): Promise<WorkerResult> {
-    const profile = this.cfg.spec.agents[c.task.agent ?? this.cfg.spec.defaultAgent]; invariant(profile, "unknown agent profile");
+    const pinnedProfile = this.cfg.spec.agents[c.task.agent ?? this.cfg.spec.defaultAgent]; invariant(pinnedProfile, "unknown agent profile");
+    const closure = pinnedProfile.completionPolicy === "hard-goal-handoff"
+      ? new ClosureEpisode(this.journal, c, this.cfg, pinnedProfile, this.backend) : null;
+    if (closure) validateSwarmTasks(this.cfg.spec, [c.task]);
+    const profile = closure ? { ...pinnedProfile, checks: pinnedProfile.checks.filter(name =>
+      checkVisibility(this.cfg.spec, name) === "worker_visible") } : pinnedProfile;
     const canSpawn = profile.tools.includes("spawn_tasks") && !!this.cfg.spec.supervision?.dynamicDAG;
     const admittedContext = schedulerNode(this.store, c.runId, c.task.id)?.budget ?? this.store.recipe(c.recipeHash).contextBytes;
     const theoretical = theoryTaskContext(this.store, this.cfg, c, Math.floor(admittedContext / 2));
     const t = this.journal.open(c, { history: [{ role: "user", content: canonical({
       task: c.task, dependencies: c.dependencies,
+      ...(c.task.crystallization && this.cfg.spec.crystallization?.mode === "enforce" ? {
+        sourceAttention: { focus: c.task.crystallization.focus, check: c.task.crystallization.check,
+          instruction: "Search and list show this focus. Child tasks must carry a parent acceptance item in a smaller scope." },
+      } : {}),
       ...(this.operations ? { capabilities: Object.fromEntries((profile.capabilities ?? []).map(name => {
         const { adapter, ...contract } = this.cfg.operations!.policy.capabilities[name];
         return [name, contract];
@@ -150,6 +166,27 @@ export class SwarmDriver implements Driver {
         "Do not edit harness infrastructure outside the declared task scope." }) }],
       turns: 0, toolCalls: 0, patchHash: null, pending: null, output: null, feedbackHash: null,
       contextLimit: admittedContext });
+    if (closure) {
+      const repair = closure.startRepair();
+      if (repair && t.state.closureRepairId !== repair.id) {
+        t.state.closureRepairId = repair.id;
+        t.state.patchHash = repair.patchHash;
+        t.state.output = null;
+        if (t.state.decisions) t.state.decisions.measurements = {};
+        t.state.history.push({ role: "user", content: canonical({ repairRequired: repair.notice,
+          instruction: "Repair the certified source and run the required public checks before handoff." }) });
+        this.journal.checkpoint(t, "closure.repair.input", { repair: repair.id });
+      }
+      const recovered = await closure.resume(signal);
+      if (recovered) {
+        if (digest(t.state.output) !== digest(recovered)) {
+          t.state.output = recovered;
+          this.journal.checkpoint(t, "worker.output", recovered);
+        }
+        return { artifact: toJson(recovered), measurement: this.measurement({ runId: c.runId, taskId: c.task.id, fence: c.fence } as Lease) };
+      }
+    }
+    const crystal = c.task.crystallization && this.cfg.spec.crystallization ? new CrystalController(t, this.journal, this.cfg) : null;
     const resumed = c.fence > (t.state.lastFence ?? 0);
     if (resumed) {
       const prior = this.store.db.prepare("SELECT status FROM attempts WHERE run=? AND task=? AND fence<? ORDER BY fence DESC LIMIT 1").get(c.runId, c.task.id, c.fence);
@@ -182,6 +219,8 @@ export class SwarmDriver implements Driver {
       }
       t.state.history.push({ role: "user", content: canonical({ repairRequired: true, feedback: inlineReceipt(receipt, feedback), details }) });
       t.state.feedbackHash = feedbackHash; t.state.output = null;
+      crystal?.invalidate(feedbackHash, Array.isArray((feedback as any)?.checks) &&
+        (feedback as any).checks.some((check: any) => check?.verdict === "FAIL"));
       this.journal.checkpoint(t, "verification.feedback", { receipt, ...(memory.length ? { memory } : {}) });
     }
     const originalSignal = signal;
@@ -223,6 +262,7 @@ export class SwarmDriver implements Driver {
     const runJob = (call: Call) => timedTool(() => jobs!.execute(c, profile, call, signal,
       ms => control?.timing?.("remote-rpc", ms)));
     const admitCall = (call: Call) => {
+      if (closure) this.journal.assertWorkerOpen(c);
       const kind = call.name === "spawn_tasks" ? "SPAWN" : call.name === "propose_claim" ? "CLAIM" :
         call.name === "propose_conflict" ? "CONFLICT" : "TOOL_CALL";
       const proposal = submitProposal(this.store, kind, call, c, `agent:${c.task.agent ?? this.cfg.spec.defaultAgent}:turn:${t.state.turns}`);
@@ -230,11 +270,13 @@ export class SwarmDriver implements Driver {
         validateToolProposal(c, this.cfg, profile, value);
         admitDecisionCall(t.state, value);
         admitDebuggingCall(t.state, this.cfg, value);
+        crystal?.admit(value);
       });
       scheduleDeadline();
       return proposal.id;
     };
     const admitReply = (message: typeof t.state.history[number]) => {
+      if (closure) this.journal.assertWorkerOpen(c);
       const proposal = submitProposal(this.store, "RESPONSE", message, c, `agent:${c.task.agent ?? this.cfg.spec.defaultAgent}:turn:${t.state.turns}`);
       return requireAdmission(this.store, proposal, value => {
         invariant(value.role === "assistant" && typeof value.content === "string", "invalid response proposal");
@@ -262,6 +304,30 @@ export class SwarmDriver implements Driver {
       }
     };
     const jobs = this.cfg.spec.jobs ? new ResearchJobs(this.journal, this.cfg, this.jobRpc) : null;
+    const passingReceipt = (hash: string): boolean => {
+      if (!this.journal.ownsReceipt(c, hash)) return false;
+      const result = this.store.readArtifact(hash) as { code?: number; error?: unknown } | null;
+      return result?.code === 0 && result.error === undefined;
+    };
+    const tryHardGoal = async (): Promise<boolean> => {
+      if (!closure) return false;
+      const receipts = currentNamedReceipts(t.state, closure.requiredVisible(), passingReceipt);
+      if (!receipts) return false;
+      invariant(hands.certify, "writer certification is unavailable");
+      const candidate = await timedTool(() => hands.certify!());
+      signal.throwIfAborted(); this.journal.assertLease(c);
+      if (candidate.patchHash !== (t.state.patchHash ?? this.store.artifact(""))) {
+        t.state.patchHash = candidate.patchHash;
+        this.journal.checkpoint(t, "completion.source-changed", { patchHash: candidate.patchHash });
+        return false;
+      }
+      closure.prepare(candidate);
+      const artifact = await closure.resume(signal);
+      invariant(artifact, "prepared candidate could not be sealed");
+      t.state.output = artifact;
+      this.journal.checkpoint(t, "worker.output", artifact);
+      return true;
+    };
     const tryVerifiedCompletion = async (): Promise<boolean> => {
       // These authorities have independent mutable evidence beyond the small
       // patch/job/child identity. Retain their normal model-completion path.
@@ -328,6 +394,7 @@ export class SwarmDriver implements Driver {
       const feedback: Verification = { ...verification, checks: [...verification.checks,
         { id: "completion", verdict: "UNKNOWN", detail: "Full completion verification was not established on current material inputs." }] };
       t.state.feedbackHash = this.journal.feedback(c, feedback);
+      crystal?.invalidate(receipt, verification.checks.some(check => check.verdict === "FAIL"));
       t.state.history.push({ role: "user", content: canonical({ completionVerification: {
         status: t.state.completionProbe.status, receipt, current: unchanged,
         checks: verification.checks.slice(0, 16).map(check => ({ id: check.id.slice(0, 128), verdict: check.verdict })),
@@ -411,9 +478,10 @@ export class SwarmDriver implements Driver {
           if (batch) {
             await executeToolBatch({ batch, thread: t, journal: this.journal, cfg: this.cfg, signal, control,
               admit: admitCall, snapshot: () => hands.snapshot(),
-              execute: call => batch.kind === "run_job" ? runJob(call) : timedTool(() => hands.tool(call)),
+              execute: call => batch.kind === "run_job" ? runJob(call) : timedTool(() => hands.tool(call, crystal?.sourceScopes(call))),
               executeBatch: batch.kind !== "run_job" && hands.batch
-                ? calls => timedTool(() => hands.batch!(batch.kind as "read" | "workspace-write", calls)) : undefined,
+                ? calls => timedTool(() => hands.batch!(batch.kind as "read" | "workspace-write", calls,
+                  batch.kind === "read" && crystal?.mode === "enforce" ? calls.map(call => crystal.sourceScopes(call)) : undefined)) : undefined,
             });
             continue;
           }
@@ -422,6 +490,7 @@ export class SwarmDriver implements Driver {
           {
             const call = calls[0]!;
             const beforePatch = t.state.patchHash;
+            const checkStarted = crystal && call.name === "run_check" ? performance.now() : 0;
             const resuming = t.state.pending?.id === call.id || t.state.pendingBatch?.includes(call.id) === true;
             if (!resuming) {
               if (t.state.toolCalls >= budget.maxToolCalls) throw new FatalAttemptError("THREAD_TOOL_BUDGET_EXHAUSTED");
@@ -462,6 +531,8 @@ export class SwarmDriver implements Driver {
                   }
                   validateSwarmTasks(this.cfg.spec, children);
                 }
+                if (crystal && !this.store.db.prepare("SELECT 1 FROM spawn_requests WHERE run=? AND parent=? AND request_key=?")
+                  .get(c.runId, c.task.id, call.id)) crystal.split(children);
                 const reason = `Spawned ${children.length} child task(s); parent resumes after independent verification`;
                 const spawned = spawnTasks(this.store, c, call.id, digest(call.arguments), children, policy,
                   Date.now(), { reason, wakeAt: Date.now(), measurement: {
@@ -558,14 +629,15 @@ export class SwarmDriver implements Driver {
                 } else if (a.receipt !== undefined) {
                   invariant(a.memoryBefore === undefined && a.patchHash === undefined && a.failureSignature === undefined, "ambiguous recall");
                   invariant(typeof a.receipt === "string" && a.historyAfter === undefined && a.limit === undefined, "ambiguous recall");
-                  result = this.journal.recall(c, a.receipt, a.offset as number | undefined, a.length as number | undefined);
+                  result = this.journal.recall(c, a.receipt, a.offset as number | undefined, a.length as number | undefined,
+                    crystal?.mode === "enforce" ? crystal.activeLease : undefined);
                 } else {
                   invariant(a.memoryBefore === undefined && a.patchHash === undefined && a.failureSignature === undefined,
                     "memory selectors require memoryKind");
                   invariant(a.offset === undefined && a.length === undefined && (a.limit === undefined || (Number.isInteger(a.limit) && (a.limit as number) <= 10)), "invalid history recall");
-                  result = this.journal.historyPage(c, a.historyAfter as number | undefined, a.limit as number | undefined);
+                  result = this.journal.historyPage(c, a.historyAfter as number | undefined, a.limit as number | undefined, crystal?.mode === "enforce");
                 }
-              } else result = await timedTool(() => hands.tool(call));
+              } else result = await timedTool(() => hands.tool(call, crystal?.sourceScopes(call)));
             } catch (e) {
               signal.throwIfAborted();
               // The backend has not seen the call. Preserve the pending model
@@ -630,6 +702,8 @@ export class SwarmDriver implements Driver {
             }
             if (admitted && ["run_check", "run_probe"].includes(call.name)) { t.state.lastCheckAt = Date.now(); control?.checked?.(); }
             const receipt = this.journal.receipt(c, result);
+            const crystallizationCheck = checkStarted && admitted ? crystal!.observeCheck(call.arguments.name as string, beforePatch,
+              result, receipt, performance.now() - checkStarted) : null;
             if (admitted && call.name === "run_job" && ["SUCCEEDED", "FAILED", "CANCELLED"].includes((result as any)?.status))
               t.state.lastJobReceipt = receipt;
             if (admitted && call.name === "spawn_tasks" && Array.isArray((result as any)?.verified))
@@ -663,7 +737,8 @@ export class SwarmDriver implements Driver {
                 }
               }
             }
-            t.state.history.push({ role: "tool", callId: call.id, receipt, content: inlineReceipt(receipt, result) });
+            t.state.history.push({ role: "tool", callId: call.id, receipt, content: inlineReceipt(receipt, result),
+               });
             if (driftNotice !== null) {
               t.state.history.push({ role: "user", content: driftNotice });
               this.journal.checkpoint(t, "drift.interrupt", driftNotice);
@@ -674,6 +749,7 @@ export class SwarmDriver implements Driver {
               if (!t.state.pendingBatch.length) delete t.state.pendingBatch;
             }
             this.journal.checkpoint(t, "tool.result", { callId: call.id, receipt, patchHash: t.state.patchHash,
+              ...(crystallizationCheck ? { crystallizationCheck } : {}),
               ...(memory.length ? { memory } : {}),
               ...(diagnostic ? { fixture: diagnostic.fixture } : {}) });
             control?.activity?.(`completed:${call.name}`);
@@ -693,9 +769,16 @@ export class SwarmDriver implements Driver {
         if (replay) {
           commitReply(replay, true); continue;
         }
+        if (await tryHardGoal()) continue;
         // A persisted model reply without tools represents a final answer.
         const last = t.state.history.at(-1)!;
         if (last.role === "assistant" && !last.calls?.length) {
+          if (closure) {
+            t.state.history.push({ role: "user", content: canonical({ requiredChecks: closure.requiredVisible(),
+              instruction: "Run the named checks on the current candidate to submit it for independent verification." }) });
+            this.journal.checkpoint(t, "closure.public.checks-required", { checks: closure.requiredVisible() });
+            continue;
+          }
           const patchHash = t.state.patchHash ?? this.store.artifact("");
           t.state.output = { schema: 1, patchHash, summary: last.content.slice(0, 4096) };
           this.journal.checkpoint(t, "worker.output", t.state.output); continue;
@@ -705,14 +788,17 @@ export class SwarmDriver implements Driver {
           t.state.history.push({ role: "user", content: t.state.recoveryNote }); delete t.state.recoveryNote;
           this.journal.checkpoint(t, "episode.recovery", { fence: c.fence });
         }
-        const reason = checkpointReason(t.state, this.cfg, profile);
-        const checkName = checkpointCheck(t.state, profile);
+        crystal?.beforeRequest();
+        this.journal.flushHostUpdates(t);
+        const reason = checkpointReason(t.state, this.cfg, profile) ?? (crystal?.planCheck() ? "crystallization" : null);
+        const policyCheck = reason === "crystallization";
+        const checkName = policyCheck ? crystal!.binding.check : checkpointCheck(t.state, profile);
         const alreadyEvaluated = t.state.decisions?.measurements[checkName]?.inputKey === diagnosticInputKey(t.state);
         const checkpointKey = checkpointInputKey(t.state.patchHash, t.state.feedbackHash ? 1 : 0,
           evaluationEvidenceKey(t.state));
         if (reason && !t.state.debugging?.probeRequired &&
-            (!alreadyEvaluated || this.cfg.spec.supervision?.checkpointCadence === "periodic") &&
-            shouldRunExploratoryCheckpoint(t.state.lastExploratoryCheckpointKey, checkpointKey, this.cfg.spec.supervision?.checkpointCadence) &&
+            (policyCheck || ((!alreadyEvaluated || this.cfg.spec.supervision?.checkpointCadence === "periodic") &&
+            shouldRunExploratoryCheckpoint(t.state.lastExploratoryCheckpointKey, checkpointKey, this.cfg.spec.supervision?.checkpointCadence))) &&
             !(t.state.history.at(-1)?.role === "assistant" && !t.state.history.at(-1)?.calls?.length)) {
           const diagnosticPaths = this.cfg.spec.checks[checkName]?.diagnosticPaths;
           let changedPaths: string[] | undefined;
@@ -720,7 +806,7 @@ export class SwarmDriver implements Driver {
             try { changedPaths = await hands.changedPaths(); }
             catch { control?.activity?.("checkpoint:path-scan-unavailable"); }
           }
-          if (reason !== "measurement-due" && canSliceExploratoryCheckpoint(changedPaths, diagnosticPaths,
+          if (!policyCheck && reason !== "measurement-due" && canSliceExploratoryCheckpoint(changedPaths, diagnosticPaths,
             this.cfg.spec.supervision?.checkpointCadence, !!t.state.feedbackHash, !!(t.state.lastJobReceipt || t.state.lastSpawnReceipt))) {
             // Advisory skip: do not spend a tool call or attach a PASS receipt.
             // Persist the evaluated input key so restart cannot loop on it.
@@ -739,10 +825,17 @@ export class SwarmDriver implements Driver {
           const effect = toolEffectContract(this.cfg, "run_check", call.arguments);
           this.journal.checkpoint(t, "tool.effect", { callId: call.id, ...effect });
           const beforePatch = t.state.patchHash;
+          const started = crystal ? performance.now() : 0;
           let check: Json;
-          try { check = await timedTool(() => hands.tool(call)); } catch (e) { signal.throwIfAborted(); check = { error: e instanceof Error ? e.message.slice(0, 512) : "checkpoint check failed" }; }
+          try { check = await timedTool(() => hands.tool(call)); }
+          catch (error) {
+            signal.throwIfAborted();
+            if (error instanceof FatalAttemptError) throw error;
+            check = { error: error instanceof Error ? error.message.slice(0, 512) : "checkpoint check failed" };
+          }
           t.state.patchHash = await hands.snapshot();
           const receipt = this.journal.receipt(c, check); t.state.lastCheckAt = Date.now();
+          const crystallizationCheck = crystal?.observeCheck(checkName, beforePatch, check, receipt, performance.now() - started);
           const diagnostic = recordDiagnostic(t, this.journal, this.cfg, call, check, receipt, beforePatch, true);
           t.state.lastExploratoryCheckpointKey = checkpointInputKey(t.state.patchHash, t.state.feedbackHash ? 1 : 0,
             evaluationEvidenceKey(t.state));
@@ -750,6 +843,7 @@ export class SwarmDriver implements Driver {
           t.state.history.push({ role: "user", content: canonical({ checkpointCheck: inlineReceipt(receipt, check),
             check: checkName, reason, instruction: "Use this measured result to choose the next decision: diagnose and repair a failure, or scale only with applicable evidence. This is not final acceptance." }) });
           this.journal.checkpoint(t, "checkpoint.checked", { check: checkName, reason, receipt, patchHash: t.state.patchHash,
+            ...(crystallizationCheck ? { crystallizationCheck } : {}),
             ...(diagnostic ? { memory: [failureMemory(diagnostic, t.state.turns)] } : {}),
             ...(diagnostic ? { fixture: diagnostic.fixture } : {}) });
           }
@@ -814,6 +908,12 @@ export class SwarmDriver implements Driver {
   }
   async verify(c: Capsule, result: WorkerResult, signal: AbortSignal, control?: AttemptControl): Promise<Verification> {
     this.journal.assertLease(c);
+    const profile = this.cfg.spec.agents[c.task.agent ?? this.cfg.spec.defaultAgent];
+    if (profile?.completionPolicy === "hard-goal-handoff") {
+      const verification = await new ClosureEpisode(this.journal, c, this.cfg, profile, this.backend).verify(result.artifact, signal);
+      control?.progress(`verify:${digest(verification)}`);
+      return verification;
+    }
     const verification = await this.backend.verify(this.store, this.cfg, c, result.artifact, signal);
     if (this.operations) {
       const gate = actionEvidenceGate(this.store, c.runId, c.task.id);

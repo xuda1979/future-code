@@ -5,9 +5,10 @@ import { canonical, digest, invariant, validateEvidence } from "../kernel.ts";
 import { FatalAttemptError } from "../errors.ts";
 import type { Capsule, Json, Task, Verification } from "../types.ts";
 import type { Store } from "../store.ts";
-import { inScope, keys, permittedChecks, safePath, type AgentProfile, type PinnedSwarm, type VerifierNegativeControl } from "./config.ts";
+import { inScope, isProtectedWorkspacePath, keys, workerChecks, safePath, type AgentProfile, type PinnedSwarm, type VerifierNegativeControl } from "./config.ts";
 import type { Call } from "./context.ts";
 import type { PatchArtifact } from "./session.ts";
+import { provesGreen, redDiagnostic, sealsRed, witnessInput, type RedWitness } from "./failToPass.ts";
 import { runProcess, type ProcessResult } from "./process.ts";
 import { boundedChecks, checkPassed, type CheckReport } from "./verification.ts";
 import { performance } from "node:perf_hooks";
@@ -21,9 +22,11 @@ export interface Hands {
   readonly batchPolicy?: { reads: number; writes: boolean; maxCalls?: number };
   /** Optional backend transaction: all admitted calls replay together on
    * failover. A write result must include its exact scoped patch. */
-  batch?(kind: "read" | "workspace-write", calls: Call[]): Promise<WorkspaceBatchResult>;
-  tool(call: Call): Promise<Json>;
+  batch?(kind: "read" | "workspace-write", calls: Call[], sourceScopes?: (string[] | undefined)[]): Promise<WorkspaceBatchResult>;
+  tool(call: Call, sourceScopes?: string[]): Promise<Json>;
   snapshot(): Promise<string>;
+  /** The trusted backend can certify a candidate after all writer calls settle. */
+  certify?(): Promise<{ patchHash: string; tree: string }>;
   /** Optional replay-safe workspace preparation; called concurrently with a provider request. */
   warmup?(): Promise<void>;
   /** Optional authoritative changed-path inventory relative to accepted dependencies. */
@@ -33,7 +36,7 @@ export interface Hands {
 export interface WorkspaceBatchResult { results: Json[]; patchHash?: string }
 export async function git(cfg: PinnedSwarm, cwd: string, args: string[], signal: AbortSignal, input?: string, maxBytes?: number): Promise<string> {
   const result = await runProcess(cfg.git, cwd, ["--no-pager", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
-    "-c", "core.autocrlf=false", ...args], signal, cfg.spec.budget.toolTimeoutMs, maxBytes ?? Math.max(cfg.spec.budget.maxPatchBytes * 2, cfg.spec.budget.maxToolOutputBytes), input);
+    "-c", "core.autocrlf=false", ...args], signal, cfg.spec.budget.toolTimeoutMs, maxBytes ?? Math.max(cfg.spec.budget.maxPatchBytes * 2, cfg.spec.budget.maxToolOutputBytes), input, cfg.writerContainment);
   invariant(result.code === 0, `git ${args[0]} failed: ${result.stderr.slice(-1000)}`);
   return result.stdout;
 }
@@ -124,6 +127,13 @@ export class LocalGitHands implements Hands {
     return this.opening ??= this.prepare();
   }
   async warmup(): Promise<void> { await this.ready(); }
+  private get writerContainment() {
+    if (this.cfg.spec.sharedContractPins || this.cfg.redWitnesses ||
+        this.profile.completionPolicy === "hard-goal-handoff") {
+      invariant(this.cfg.writerContainment, "writer containment capability unavailable");
+      return this.cfg.writerContainment;
+    }
+  }
   private async prepare(): Promise<string> {
     const temp = mkdtempSync(join(tmpdir(), "future-swarm-worktree-")); this.temp = temp;
     const path = join(temp, "tree");
@@ -145,7 +155,7 @@ export class LocalGitHands implements Hands {
     safePath(path);
     const scopes = write ? this.c.task.writeScope : [...this.c.task.writeScope, ...(this.c.task.readScope ?? [])];
     invariant(inScope(path, scopes), "path outside task scope");
-    if (write) invariant(!inScope(path, this.cfg.spec.protectedPaths), "protected path");
+    if (write) invariant(!isProtectedWorkspacePath(this.cfg.spec, path), "protected path");
     const root = await this.ready(); const parts = path.split("/"); let current = root;
     for (const part of parts) {
       current = join(current, part);
@@ -167,30 +177,34 @@ export class LocalGitHands implements Hands {
     return (await git(this.cfg, root, ["--literal-pathspecs", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
       ...new Set(paths)], this.signal, undefined, 16 * 1024 * 1024)).split("\0").filter(Boolean);
   }
-  async tool(call: Call): Promise<Json> {
+  async tool(call: Call, sourceScopes?: string[]): Promise<Json> {
     this.signal.throwIfAborted(); invariant(this.profile.tools.includes(call.name as any), "tool not permitted for this agent");
     const a = call.arguments;
+    const authority = [...this.c.task.writeScope, ...(this.c.task.readScope ?? [])];
+    const scopes = sourceScopes ?? authority;
+    if (sourceScopes) for (const path of sourceScopes) {
+      safePath(path); invariant(inScope(path, authority), "source scope outside task authority");
+    }
     switch (call.name) {
       case "search_files": {
-        const scopes = [...this.c.task.writeScope, ...(this.c.task.readScope ?? [])];
         const args = validateSourceSearch(a, scopes);
         const names = await this.inventory(scopes, args.path);
         return searchSource(args, names, scopes, this.cfg.spec.budget.maxToolOutputBytes, async (name, maxBytes) => {
           const path = await this.pathFor(name, false), stat = lstatSync(path);
           invariant(stat.isFile() && stat.size <= maxBytes, "search file too large or not regular");
           return readSearchFile(path, maxBytes);
-        }, this.signal, this.cfg.spec.budget.toolTimeoutMs);
+        }, this.signal, this.cfg.spec.budget.toolTimeoutMs, this.cfg.spec.retrieval?.exactPathHints);
       }
       case "list_files": {
         keys(a, [], ["offset", "limit"]); const offset = a.offset ?? 0; const limit = a.limit ?? 100;
         invariant(Number.isSafeInteger(offset) && (offset as number) >= 0 && Number.isSafeInteger(limit) && (limit as number) > 0 && (limit as number) <= 200, "invalid listing range");
-        const scopes = [...this.c.task.writeScope, ...(this.c.task.readScope ?? [])];
         const names = await this.inventory(scopes);
         const files = [...new Set(names)].filter(p => inScope(p, scopes)).sort();
         return { files: files.slice(offset as number, (offset as number) + (limit as number)), total: files.length };
       }
       case "read_file": {
         keys(a, ["path"], ["start", "lines"]); const start = a.start ?? 1; const count = a.lines ?? 100;
+        invariant(inScope(a.path as string, scopes), "path outside active source scope");
         invariant(Number.isSafeInteger(start) && (start as number) > 0 && Number.isSafeInteger(count) && (count as number) > 0 && (count as number) <= 300, "invalid line range");
         const text = this.read(await this.pathFor(a.path as string, false)); const lines = text.split("\n");
         return { path: a.path, start, totalLines: lines.length, content: lines.slice((start as number) - 1, (start as number) - 1 + (count as number)).join("\n") };
@@ -215,7 +229,7 @@ export class LocalGitHands implements Hands {
         keys(a, ["path"]); const path = await this.pathFor(a.path as string, true); invariant(lstatSync(path).isFile(), "not a regular file"); unlinkSync(path); return { path: a.path, deleted: true };
       }
       case "run_check": {
-        keys(a, ["name"]); invariant(typeof a.name === "string" && permittedChecks(this.profile).includes(a.name), "check not permitted");
+        keys(a, ["name"]); invariant(typeof a.name === "string" && workerChecks(this.cfg.spec, this.profile).includes(a.name), "check not permitted");
         return JSON.parse(canonical(await this.check(a.name)));
       }
       case "run_probe": {
@@ -224,14 +238,15 @@ export class LocalGitHands implements Hands {
         const timeout = this.cfg.spec.checks[a.name]?.probeTimeoutMs;
         invariant(timeout !== undefined && timeout <= 2000, "probe deadline missing");
         return JSON.parse(canonical(await runProcess(this.cfg.checks[a.name], await this.ready(), [], this.signal,
-          Math.min(timeout, this.cfg.spec.budget.toolTimeoutMs), this.cfg.spec.budget.maxToolOutputBytes)));
+          Math.min(timeout, this.cfg.spec.budget.toolTimeoutMs), this.cfg.spec.budget.maxToolOutputBytes, undefined, this.writerContainment)));
       }
       default: throw new Error("unknown filesystem tool");
     }
   }
   async check(name: string): Promise<ProcessResult> {
     const command = this.cfg.checks[name]; invariant(command, "unknown check");
-    return runProcess(command, await this.ready(), [], this.signal, this.cfg.spec.budget.toolTimeoutMs, this.cfg.spec.budget.maxToolOutputBytes);
+    return runProcess(command, await this.ready(), [], this.signal, this.cfg.spec.budget.toolTimeoutMs,
+      this.cfg.spec.budget.maxToolOutputBytes, undefined, this.writerContainment);
   }
   /** Verification only: exploratory run_check remains an ordered tool barrier. */
   async verificationChecks(names: string[], failFast = false): Promise<CheckReport[]> {
@@ -259,20 +274,53 @@ export class LocalGitHands implements Hands {
     }
     return reports;
   }
+  async certify(): Promise<{ patchHash: string; tree: string }> {
+    invariant(this.writerContainment, "candidate writer closure was not established");
+    const patchHash = await this.snapshot();
+    return { patchHash, tree: await this.tree() };
+  }
+  async certifiedChecks(tree: string, names: string[]): Promise<CheckReport[]> {
+    invariant(await this.tree() === tree, "certified candidate tree changed");
+    if (!names.length) return [];
+    const commit = await this.verificationCommit(tree);
+    return boundedChecks(names, 1, this.signal,
+      async name => this.auditCheck(await this.isolatedCheck(name, commit, tree), commit, tree), false);
+  }
   private async verificationCommit(tree: string): Promise<string> {
     return (await git(this.cfg, await this.ready(), ["-c", "user.name=Future Code Verifier",
       "-c", "user.email=verifier@localhost", "commit-tree", tree, "-p", this.cfg.baseCommit,
       "-m", "Isolated verification snapshot"], this.signal)).trim();
   }
+  async reproduceRed(name: string): Promise<RedWitness> {
+    const spec = this.cfg.spec.checks[name].failToPass!;
+    const base = this.cfg.baseCommit;
+    const tree = (await git(this.cfg, this.cfg.spec.project, ["rev-parse", base + "^{tree}"], this.signal)).trim();
+    const input = witnessInput(spec, this.cfg.checks[name]);
+    const result = await this.isolatedCheck(name, base, tree);
+    const diagnostic = redDiagnostic(spec, result);
+    invariant(diagnostic !== undefined && input === witnessInput(spec, this.cfg.checks[name]),
+      `unresolved fail-to-pass reproduction: ${name}`);
+    return { schema: 1, base, input, diagnostic, exitCode: result.code!,
+      report: this.store.artifact(JSON.parse(canonical(result))) };
+  }
   private async auditCheck(report: CheckReport, commit: string, tree: string): Promise<CheckReport> {
-    const controls = this.cfg.spec.checks[report.name]?.negativeControls;
+    const check = this.cfg.spec.checks[report.name];
+    const spec = check?.failToPass;
+    const controlLock = this.cfg.redWitnesses?.[report.name];
+    if (spec) {
+      report.witnessVerdict = controlLock?.base === this.cfg.baseCommit &&
+        controlLock?.input === witnessInput(spec, this.cfg.checks[report.name]) &&
+        provesGreen(spec, report) ? "PASS" : "FAIL";
+    }
+    const controls = check?.negativeControls;
     if (!controls || !checkPassed(report)) return report;
     report.verifierAudit = { verdict: "FAIL", required: controls.length, controls: [] };
     for (const control of controls) {
       this.signal.throwIfAborted();
       const result = await this.isolatedCheck(report.name, commit, tree, control);
       report.verifierAudit.controls.push({ id: control.id, expectedExitCode: control.expectedExitCode, report: result });
-      if (result.error || result.code !== control.expectedExitCode || result.sourceUnchanged !== true) return report;
+      if (result.error || result.code !== control.expectedExitCode || result.sourceUnchanged !== true ||
+          (spec && (!controlLock || !sealsRed(spec, result, controlLock)))) return report;
     }
     report.verifierAudit.verdict = "PASS";
     return report;
@@ -286,7 +334,7 @@ export class LocalGitHands implements Hands {
       let expectedTree = tree;
       if (control) {
         for (const edit of control.edits) {
-          safePath(edit.path); invariant(!inScope(edit.path, this.cfg.spec.protectedPaths), "protected control path");
+          safePath(edit.path); invariant(!isProtectedWorkspacePath(this.cfg.spec, edit.path), "protected control path");
           let target = path;
           for (const part of edit.path.split("/")) {
             target = join(target, part); invariant(!lstatSync(target).isSymbolicLink(), "symlink control path forbidden");
@@ -301,11 +349,12 @@ export class LocalGitHands implements Hands {
         report.tree = expectedTree;
       }
       Object.assign(report, await runProcess(command, path, [], this.signal,
-        this.cfg.spec.budget.toolTimeoutMs, this.cfg.spec.budget.maxToolOutputBytes));
+        this.cfg.spec.budget.toolTimeoutMs, this.cfg.spec.budget.maxToolOutputBytes, undefined, this.writerContainment));
       await git(this.cfg, path, ["add", "-A", "--", "."], this.signal);
       report.sourceUnchanged = (await git(this.cfg, path, ["write-tree"], this.signal)).trim() === expectedTree;
       if (!report.sourceUnchanged) report.error = "verifier mutated tracked source";
     } catch (e) {
+      if (e instanceof FatalAttemptError) throw e;
       report.error = e instanceof Error ? e.message.slice(0, 2000) : "verification worker error";
     } finally {
       // A check has settled (and its process group has been killed on abort)
@@ -337,7 +386,7 @@ export class LocalGitHands implements Hands {
     const path = await this.ready(); await this.tree();
     const names = (await git(this.cfg, path, ["diff", "--cached", "--no-renames", "--name-only", "-z", this.baseTree!], this.signal)).split("\0").filter(Boolean);
     for (const name of names) {
-      safePath(name); invariant(inScope(name, this.c.task.writeScope) && !inScope(name, this.cfg.spec.protectedPaths), `patch scope violation: ${name}`);
+      safePath(name); invariant(inScope(name, this.c.task.writeScope) && !isProtectedWorkspacePath(this.cfg.spec, name), `patch scope violation: ${name}`);
       // A trusted check could have created a symlink; never accept it silently.
       try { invariant(!lstatSync(join(path, name)).isSymbolicLink(), "symlink patch forbidden"); }
       catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; }
@@ -381,9 +430,20 @@ export interface HandsBackend {
   id: string;
   open(store: Store, cfg: PinnedSwarm, c: Capsule, profile: AgentProfile, signal: AbortSignal, restore: string | null): Hands;
   verify(store: Store, cfg: PinnedSwarm, c: Capsule, artifact: Json, signal: AbortSignal): Promise<Verification>;
+  verifyCertified?(store: Store, cfg: PinnedSwarm, c: Capsule, candidate: CertifiedCandidate,
+    names: string[], signal: AbortSignal): Promise<CheckReport[]>;
 }
+export interface CertifiedCandidate { patchHash: string; tree: string }
 export const localGitBackend: HandsBackend = {
   id: "local-git-posix-v1",
   open: (store, cfg, c, profile, signal, restore) => new LocalGitHands(store, cfg, c, profile, signal, restore),
   verify: verifyPatch,
+  async verifyCertified(store, cfg, c, candidate, names, signal) {
+    const profile = cfg.spec.agents[c.task.agent ?? cfg.spec.defaultAgent];
+    const hands = new LocalGitHands(store, cfg, c, profile, signal, candidate.patchHash);
+    try {
+      invariant(await hands.snapshot() === candidate.patchHash, "candidate is not a canonical scoped delta");
+      return await hands.certifiedChecks(candidate.tree, names);
+    } finally { await hands.dispose(); }
+  },
 };

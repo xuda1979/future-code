@@ -1,4 +1,5 @@
 import type { KnowledgeRef } from "./researchProgramme.ts";
+import type { CrystallizationBinding } from "../long-project/crystallization/policy.ts";
 /** A bounded, single-host harness lifecycle. The contract is not optimizer state. */
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type Verdict = "PASS" | "FAIL" | "UNKNOWN" | "INVALID";
@@ -94,6 +95,8 @@ export interface Task {
    *  every legacy task; when present the kernel enforces exclusions before each
    *  tool call and stops the lease the instant the hard goal passes. */
   closure?: TaskClosure;
+  /** Optional operator-pinned source scope and incremental check. */
+  crystallization?: CrystallizationBinding;
 }
 /** Additive, host-enforced closure envelope for one task binding. */
 export interface TaskClosure {

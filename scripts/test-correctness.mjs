@@ -72,5 +72,6 @@ gate(process.execPath, ["--experimental-strip-types", "--test", "--test-concurre
 const python = process.env.PYTHON ?? "python3";
 gate(python, ["-m", "unittest", "discover", "-s", "tests/correctness", "-p", "test_*.py", "-v"], 60000);
 gate(python, ["-m", "unittest", "discover", "-s", "tests/research-jobs", "-p", "test_*.py", "-v"], 120000);
+gate(python, ["-m", "unittest", "discover", "-s", "experiments/v2_11", "-p", "test_*.py", "-v"], 120000);
 console.error("\nCorrectness gates passed. This is not a full Bun/CLI or live-provider certification.");
 

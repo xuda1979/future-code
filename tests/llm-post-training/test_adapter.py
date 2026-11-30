@@ -159,6 +159,41 @@ step 6 loss=2.1 grad_norm=0.9
 
 
 class WatchdogTests(unittest.TestCase):
+    def run_watchdog(self, child_code, budget=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            audit = base_audit()
+            audit["budget"].update(budget or {})
+            (root / "audit.json").write_text(json.dumps(audit))
+            return subprocess.run([sys.executable, str(ADAPTER / "runner.py"),
+                                   "--audit", str(root / "audit.json"), "--project", str(root),
+                                   "--log", "train.log", "--argv-json", json.dumps([sys.executable, "-c", child_code])],
+                                  capture_output=True, text=True, timeout=10)
+
+    def test_cli_propagates_training_failure(self):
+        result = self.run_watchdog("raise SystemExit(17)")
+        receipt = json.loads(result.stdout)
+        self.assertEqual(receipt["exitCode"], 17)
+        self.assertEqual(result.returncode, 17)
+
+    def test_cli_detects_nonfinite_final_metric_on_clean_child_exit(self):
+        result = self.run_watchdog("print('step 1 grad_norm=nan')", {
+            "metricKeys": ["grad_norm"], "breaker": {"nanInfKeys": ["grad_norm"]},
+        })
+        receipt = read_json(result.stdout)
+        self.assertEqual(result.returncode, 1, receipt)
+        self.assertEqual(receipt["verdict"], "ABORTED")
+        self.assertEqual(receipt["trips"][0]["kind"], "nan_inf")
+        self.assertEqual(receipt["trips"][0]["value"], "nan")
+
+    def test_cli_reassembles_metric_split_across_reads(self):
+        result = self.run_watchdog("import time\nprint('step 1 loss=', end='', flush=True)\n"
+                                   "time.sleep(1.5)\nprint('nan', flush=True)",
+                                   {"breaker": {"nanInfKeys": ["loss"]}})
+        receipt = json.loads(result.stdout)
+        self.assertEqual(result.returncode, 1, receipt)
+        self.assertEqual(receipt["verdict"], "ABORTED")
+
     def test_breaker_trips_on_nan(self):
         breaker = CircuitBreaker({"nanInfKeys": ["loss"]})
         self.assertEqual(breaker.observe({"loss": 2.0}), [])

@@ -13,6 +13,21 @@ export type CompletionState = Pick<ThreadState, "patchHash" | "lastJobReceipt" |
   "feedbackHash" | "pending" | "pendingBatch" | "decisions" | "debugging" | "completionProbe">;
 const emptyPatch = digest("");
 
+export function currentNamedReceipts(state: CompletionState, names: readonly string[],
+  passingReceipt: (hash: string) => boolean): string[] | null {
+  if (!names.length || state.pending || state.pendingBatch?.length || state.decisions?.review ||
+      state.debugging?.audit || state.debugging?.probeRequired) return null;
+  const current = threadInputKey(state as ThreadState);
+  const receipts: string[] = [];
+  for (const name of names) {
+    const observation = state.decisions?.measurements[name];
+    if (!observation || observation.name !== name || observation.code !== 0 || observation.inputKey !== current ||
+        !passingReceipt(observation.receipt)) return null;
+    receipts.push(observation.receipt);
+  }
+  return receipts;
+}
+
 /** Material identity deliberately excludes verifier feedback, timers and
  * model notes. Additional authoritative evidence is supplied by the host. */
 export function completionMaterialKey(state: Pick<CompletionState, "patchHash" | "lastJobReceipt" | "lastSpawnReceipt">,
@@ -35,15 +50,8 @@ export function eligibleVerifiedCompletion(profile: Pick<AgentProfile, "completi
   if (state.completionProbe?.materialKey === materialKey) return null;
   // threadInputKey reads exactly this structural subset. Keep diagnostic/check
   // currentness shared with existing host observations, including feedback.
-  const current = threadInputKey(state as ThreadState);
-  const receipts: string[] = [];
-  for (const name of profile.checks) {
-    const observation = state.decisions?.measurements[name];
-    if (!observation || observation.name !== name || observation.code !== 0 || observation.inputKey !== current ||
-        !passingReceipt(observation.receipt)) return null;
-    receipts.push(observation.receipt);
-  }
-  return { materialKey, receipts };
+  const receipts = currentNamedReceipts(state, profile.checks, passingReceipt);
+  return receipts ? { materialKey, receipts } : null;
 }
 
 /** A full task verifier must bind the exact descriptor, supply every required

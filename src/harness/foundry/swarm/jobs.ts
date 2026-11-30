@@ -32,10 +32,8 @@ export interface JobReply {
   status: "QUEUED" | "RUNNING" | "SUCCEEDED" | "FAILED" | "CANCELLED" | "UNKNOWN";
   /** Stable semantic milestone, e.g. training step, NOT current time/heartbeat. */
   progressToken?: string;
-  /** Adapter-assigned attempt and monotonic sequence. When present,
-   *  (jobId, attempt, sequence) makes reconnect replay idempotent. Absent, the
-   *  controller derives them from owner generation and its own observation
-   *  counter, which still deduplicates replayed identical replies. */
+  /** Optional adapter cursor, supplied as a pair. The sequence increases
+   * within an attempt. Older adapters can omit the cursor. */
   attempt?: number;
   sequence?: number;
   result?: Json;
@@ -437,12 +435,19 @@ export class ResearchJobs {
     }
     signal.throwIfAborted(); this.journal.assertLease(c);
     const v = raw as JobReply;
+    let cursor: { attempt: number; sequence: number } | undefined;
     // Invalid schema or identity is not success, and is never silently retried.
     try {
-      keys(v, ["schema", "key", "jobId", "status"], ["progressToken", "result"]);
+      keys(v, ["schema", "key", "jobId", "status"], ["progressToken", "attempt", "sequence", "result"]);
       invariant(v.schema === 1 && v.key === key && typeof v.jobId === "string" && v.jobId.length > 0 && v.jobId.length <= 512, "invalid job identity");
       invariant(["QUEUED", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED", "UNKNOWN"].includes(v.status), "invalid job status");
       invariant(v.progressToken === undefined || (typeof v.progressToken === "string" && v.progressToken.length > 0 && v.progressToken.length <= 256), "invalid remote progress");
+      if (Object.hasOwn(v, "attempt") || Object.hasOwn(v, "sequence")) {
+        const { attempt, sequence } = v;
+        invariant(typeof attempt === "number" && Number.isSafeInteger(attempt) && attempt >= 0 &&
+          typeof sequence === "number" && Number.isSafeInteger(sequence) && sequence >= 0, "invalid job observation cursor");
+        cursor = { attempt, sequence };
+      }
       invariant(v.status !== "SUCCEEDED" || Object.hasOwn(v, "result"), "successful job needs a result");
       invariant(Buffer.byteLength(canonical(v)) <= this.cfg.spec.budget.maxToolOutputBytes, "job response too large");
     } catch { throw new FatalAttemptError("INVALID_JOB_REPLY: check adapter schema and immutable identity"); }
@@ -468,16 +473,23 @@ export class ResearchJobs {
         return current;
       }
       if (pending && this.observedRPCs.has(pending)) return current;
-      // Reconnect replay: once (jobId, attempt, sequence) is acknowledged, the
-      // same page re-read after a lost transport is already committed.
-      const attemptSeq = typeof v.attempt === "number" && typeof v.sequence === "number" &&
-        Number.isSafeInteger(v.attempt) && v.attempt >= 0 && Number.isSafeInteger(v.sequence) && v.sequence >= 0;
-      if (attemptSeq) {
+      const nextIdlePolls = Math.min(1_000_000, Number(current.idle_polls ?? 0) + 1);
+      if (cursor) {
         const seen = store.db.prepare(
           "SELECT reply_hash FROM research_job_observations WHERE key=? AND job_id=? AND attempt=? AND sequence=?"
-        ).get(key, v.jobId, v.attempt, v.sequence);
+        ).get(key, v.jobId, cursor.attempt, cursor.sequence);
         invariant(!seen || seen.reply_hash === receipt, "remote job sequence replay drift");
-        if (seen) return current;
+        const newer = !seen && store.db.prepare(`SELECT 1 FROM research_job_observations
+          WHERE key=? AND job_id=? AND (attempt,sequence)>(?,?) LIMIT 1`)
+          .get(key, v.jobId, cursor.attempt, cursor.sequence);
+        if (seen || newer) {
+          // A replay or late page changes only polling advice. Preserve the
+          // last observation and avoid a hot polling loop on an expired poll.
+          if (current.poll_at > now) return current;
+          const pollAt = now + nextRemotePollMs(template, nextIdlePolls);
+          store.db.prepare("UPDATE research_jobs SET poll_at=?,idle_polls=? WHERE key=?").run(pollAt, nextIdlePolls, key);
+          return { ...current, poll_at: pollAt, idle_polls: nextIdlePolls };
+        }
       }
       const rank = v.status === "QUEUED" ? 1 : v.status === "RUNNING" ? 2 : terminal ? 3 : 0;
       let changed = rank > Number(current.progress_rank ?? 0);
@@ -492,7 +504,7 @@ export class ResearchJobs {
         ).run(key, progressToken, now);
         changed = changed || (progressToken !== current.progress_token && inserted.changes > 0);
       }
-      const idlePolls = changed || terminal ? 0 : Math.min(1_000_000, Number(current.idle_polls ?? 0) + 1);
+      const idlePolls = changed || terminal ? 0 : nextIdlePolls;
       const pollMs = nextRemotePollMs(template, idlePolls);
       // Keep the last good advisory observation across host restarts and link
       // outages, separately from terminal evidence. A late unchanged reply may
@@ -501,9 +513,9 @@ export class ResearchJobs {
       const observationSeq = Math.min(Number.MAX_SAFE_INTEGER, Number(current.observation_seq ?? 0) + 1);
       // Record the acknowledged observation so a reconnect replay of the same
       // page is a no-op. The row is written before the job row update commits.
-      if (attemptSeq) store.db.prepare(`INSERT OR IGNORE INTO research_job_observations
+      if (cursor) store.db.prepare(`INSERT OR IGNORE INTO research_job_observations
         (key,job_id,attempt,sequence,reply_hash,observed) VALUES(?,?,?,?,?,?)`)
-        .run(key, v.jobId, v.attempt, v.sequence, receipt, now);
+        .run(key, v.jobId, cursor.attempt, cursor.sequence, receipt, now);
       store.db.prepare(`UPDATE research_jobs SET job_id=?,status=?,progress_at=?,progress_token=?,poll_at=?,failures=0,
         result_hash=?,updated=?,reconciliation_hash=?,progress_rank=?,stale_at=?,idle_polls=?,observation_hash=?,observation_at=?,observation_summary=?,
         owner_generation=?,observation_seq=? WHERE key=?`)
@@ -512,12 +524,12 @@ export class ResearchJobs {
           Math.max(Number(current.progress_rank ?? 0), rank), changed ? now + template.staleMs : current.stale_at, idlePolls,
           observe ? receipt : current.observation_hash, observe ? now : current.observation_at,
           observe ? jobObservation(v) : current.observation_summary,
-          Math.max(Number(current.owner_generation ?? 0), c.fence), attemptSeq ? observationSeq : Number(current.observation_seq ?? 0), key);
+          Math.max(Number(current.owner_generation ?? 0), c.fence), cursor ? observationSeq : Number(current.observation_seq ?? 0), key);
       // Store only meaningful changes; polling/replayed milestones do not
       // manufacture progress.
       if (changed || current.status !== v.status || current.job_id !== v.jobId) store.event("job.observed",
         { key, jobId: v.jobId, status: v.status, progress: changed, receipt,
-          ...(attemptSeq ? { attempt: v.attempt, sequence: v.sequence } : {}) }, c.runId, c.task.id);
+          ...cursor }, c.runId, c.task.id);
       if (terminal) wakeRemoteJobWaiters(store, { key, run: current.run, task: current.task, template: name }, now);
       return store.db.prepare("SELECT * FROM research_jobs WHERE key=?").get(key)!;
     });

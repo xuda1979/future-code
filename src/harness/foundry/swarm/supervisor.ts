@@ -22,6 +22,7 @@ import { SessionJournal } from "./session.ts";
 import { diagnosticContext, type DiagnosticContext } from "./diagnostics.ts";
 import { assertRunScientificAcceptance, assertScientificObligations, objectiveScientificObligations,
   type ScientificObligation } from "./scientificAcceptance.ts";
+import { inheritCrystalRecovery } from "../../long-project/crystallization/bindings.ts";
 
 export interface ObjectiveInput { id: string; goal?: string; tasks?: Task[]; supersede?: boolean }
 export interface RecoveryContext {
@@ -477,21 +478,24 @@ export async function superviseSwarm(store: Store, input: ObjectiveInput, signal
       const decision = ownedRun(row.run, () => {
         checkAdmission?.();
         const envelope = submitProposal(store, "RECOVERY", proposal!, String(row.run), `recovery:${input.id}:${revision}`);
+        let admittedTasks = envelope.payload.tasks;
         const admission = decideProposal(store, envelope, proposal => {
           keys(proposal, ["reason", "tasks"], ["addressedFindings"]);
           const current = assertOwner(); invariant(current.run === row.run, "objective changed during recovery planning");
           invariant(typeof proposal.reason === "string" && proposal.reason.trim().length > 0 && Buffer.byteLength(proposal.reason) <= 4096, "invalid recovery reason");
-          validateTasks(store.contract(), proposal.tasks); validateSwarmTasks(cfg.spec, proposal.tasks);
-          assertScientificObligations(scientificObligations, proposal.tasks, cfg.spec);
+          validateTasks(store.contract(), proposal.tasks);
+          admittedTasks = inheritCrystalRecovery(cfg.spec, tasks, proposal.tasks);
+          validateSwarmTasks(cfg.spec, admittedTasks);
+          assertScientificObligations(scientificObligations, admittedTasks, cfg.spec);
           const writeAuthority = tasks.flatMap(task => task.writeScope);
           const readAuthority = [...writeAuthority, ...tasks.flatMap(task => task.readScope ?? [])];
-          for (const task of proposal.tasks) {
+          for (const task of admittedTasks) {
             for (const path of task.writeScope)
               invariant(inScope(path, writeAuthority), "recovery plan widens write authority");
             for (const path of task.readScope ?? [])
               invariant(inScope(path, readAuthority), "recovery plan widens read authority");
           }
-          const proposalStrategy = recoveryStrategySignature(proposal.tasks, cfg.spec.defaultAgent);
+          const proposalStrategy = recoveryStrategySignature(admittedTasks, cfg.spec.defaultAgent);
           const priorStrategies = store.db.prepare(
             "SELECT plan FROM swarm_objective_revisions WHERE objective=? ORDER BY revision"
           ).all(input.id).map(row => recoveryStrategySignature(
@@ -505,7 +509,7 @@ export async function superviseSwarm(store: Store, input: ObjectiveInput, signal
           invariant(addressedFindings.every(code => knownFindings.has(code)),
             "recovery plan claims an unknown reflection finding");
         });
-        return { admission, proposal: envelope.payload };
+        return { admission, proposal: { ...envelope.payload, tasks: admittedTasks } };
       });
       invariant(decision.admission.verdict === "ADMIT", `proposal ${decision.admission.verdict}: ${decision.admission.reason}`);
       proposal = decision.proposal;

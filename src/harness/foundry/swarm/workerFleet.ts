@@ -115,6 +115,7 @@ class RemoteHands implements Hands {
   private lease: WorkerLease | null = null;
   private prepared = false;
   private supportsBatch = false;
+  private supportsSourceScopes = false;
   private tail: Promise<void> = Promise.resolve();
   private closed = false;
   private restorePatch: string | null;
@@ -171,6 +172,7 @@ class RemoteHands implements Hands {
     // otherwise prepare -> tool-failure loops can keep a broken host healthy forever.
     invariant(reply.ok, reply.error ?? "remote worker prepare failed"); this.prepared = true;
     this.supportsBatch = (reply.result as any)?.capabilities?.workspaceBatch === 1;
+    this.supportsSourceScopes = (reply.result as any)?.capabilities?.sourceScopes === 1;
   }
   private failover(lease: WorkerLease, error: unknown): void {
     const prior = lease.worker;
@@ -178,7 +180,8 @@ class RemoteHands implements Hands {
       this.failedWorkers.add(prior);
       workerFailed(this.store, prior, error);
     }
-    releaseLease(this.store, this.c, lease.workspace); this.lease = null; this.prepared = false; this.supportsBatch = false;
+    releaseLease(this.store, this.c, lease.workspace); this.lease = null; this.prepared = false;
+    this.supportsBatch = this.supportsSourceScopes = false;
     this.store.event("worker.failed_over", { from: prior ?? null, reason: error instanceof Error ? error.message.slice(0, 512) : "worker RPC failed" },
       this.c.runId, this.c.task.id);
   }
@@ -195,9 +198,11 @@ class RemoteHands implements Hands {
       }
     }
   }
-  tool(call: Call): Promise<Json> {
+  tool(call: Call, sourceScopes?: string[]): Promise<Json> {
     return this.exclusive(() => this.retry(async lease => {
-      const reply = await this.rpc(lease, { schema: 1, op: "tool", workspace: lease.workspace, call });
+      invariant(!sourceScopes || this.supportsSourceScopes, "worker lacks sourceScopes capability");
+      const reply = await this.rpc(lease, { schema: 1, op: "tool", workspace: lease.workspace, call: { ...call },
+        ...(sourceScopes ? { sourceScopes } : {}) });
       workerSucceeded(this.store, lease.worker);
       return reply.ok ? reply.result ?? null : { error: reply.error ?? "remote tool failed" };
     }));
@@ -207,11 +212,12 @@ class RemoteHands implements Hands {
     invariant(Buffer.byteLength(reply.patch) <= this.cfg.spec.budget.maxPatchBytes, "remote patch exceeds budget");
     return this.store.artifact(reply.patch);
   }
-  batch(kind: "read" | "workspace-write", calls: Call[]): Promise<WorkspaceBatchResult> {
+  batch(kind: "read" | "workspace-write", calls: Call[], sourceScopes?: (string[] | undefined)[]): Promise<WorkspaceBatchResult> {
     invariant(["read", "workspace-write"].includes(kind) && calls.length > 0 && calls.length <= 32 && calls.every(c =>
       (kind === "read" ? ["read_file", "list_files", "search_files"] : ["write_file", "edit_file", "delete_file"]).includes(c.name)),
     "invalid remote workspace batch");
     return this.exclusive(() => this.retry(async lease => {
+      invariant(!sourceScopes || this.supportsSourceScopes, "worker lacks sourceScopes capability");
       const results: Json[] = []; let patchHash: string | undefined;
       if (this.supportsBatch) {
         // Bound aggregate JSON replies as well as each individual tool. Split
@@ -223,7 +229,8 @@ class RemoteHands implements Hands {
         const width = Math.max(1, Math.min(32, Math.floor((bytes - reserve) / perCall)));
         for (let offset = 0; offset < calls.length; offset += width) {
           const chunk = calls.slice(offset, offset + width);
-          const reply = await this.rpc(lease, { schema: 1, op: "batch", workspace: lease.workspace, kind, calls: chunk });
+          const reply = await this.rpc(lease, { schema: 1, op: "batch", workspace: lease.workspace, kind, calls: chunk.map(call => ({ ...call })),
+            ...(sourceScopes ? { sourceScopes: sourceScopes.slice(offset, offset + width).map(scopes => scopes ?? null) } : {}) });
           invariant(reply.ok, reply.error ?? "remote batch failed");
           const rows = (reply.result as any)?.results;
           invariant(Array.isArray(rows) && rows.length === chunk.length &&
@@ -234,8 +241,10 @@ class RemoteHands implements Hands {
       } else {
         // Old workers retain serial wire I/O. Failover still replays every
         // admitted call from the last committed patch, rather than one edit.
-        for (const call of calls) {
-          const reply = await this.rpc(lease, { schema: 1, op: "tool", workspace: lease.workspace, call });
+        for (const [index, call] of calls.entries()) {
+          const scopes = sourceScopes?.[index];
+          const reply = await this.rpc(lease, { schema: 1, op: "tool", workspace: lease.workspace, call: { ...call },
+            ...(scopes ? { sourceScopes: scopes } : {}) });
           results.push(reply.ok ? reply.result ?? null : { error: reply.error ?? "remote tool failed" });
         }
         if (kind === "workspace-write") patchHash = this.savePatch(await this.rpc(lease, { schema: 1, op: "snapshot", workspace: lease.workspace }));

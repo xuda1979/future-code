@@ -300,3 +300,18 @@ else:
 `;
   execFileSync(executable("python3"), ["-c", code]);
 });
+
+test("opt-in exact paths rank first within scope and keep cursor order", async () => {
+  const files = ["src/a.ts", "src/z.ts", "outside.ts"];
+  const visited: string[] = [];
+  const read = async (path: string) => { visited.push(path); return Buffer.from("src/z.ts\n"); };
+  const first = await searchSource({ query: "src/z.ts", limit: 1 }, files, ["src"], 16384,
+    read, signal(), 5000, true) as any;
+  assert.deepEqual(first.pathHints, [{ path: "src/z.ts", reason: "exact_scoped_path" }]);
+  assert.equal(first.matches[0].path, "src/z.ts");
+  const resumed = await searchSource({ query: "src/z.ts", cursor: first.nextCursor }, files, ["src"], 16384,
+    read, signal(), 5000, true) as any;
+  assert.deepEqual(resumed.matches.map((match: any) => match.path), ["src/a.ts"]);
+  assert.deepEqual(visited.slice(0, 2), ["src/z.ts", "src/a.ts"]);
+  assert.ok(visited.every(path => path.startsWith("src/")));
+});

@@ -11,7 +11,7 @@ import { executionProfile } from "../executionProfile.ts";
 import { Scheduler } from "../scheduler.ts";
 import { Store } from "../store.ts";
 import type { Capsule, Contract, Json, Task } from "../types.ts";
-import { executable, validateSwarmSpec, validateSwarmTasks, type PinnedSwarm, type SwarmSpec } from "./config.ts";
+import { checkVisibility, executable, validateSwarmSpec, validateSwarmTasks, type PinnedSwarm, type SwarmSpec } from "./config.ts";
 import { SwarmDriver, verifierIdentity, workerIdentity } from "./driver.ts";
 import { remoteWorkerFleetBackend } from "./workerFleet.ts";
 import { SessionJournal } from "./session.ts";
@@ -27,6 +27,7 @@ import { assertRunScientificAcceptance } from "./scientificAcceptance.ts";
 import { assertProjectPack, registerProjectPack } from "../projectPack.ts";
 import { pinOperations } from "../operations/contracts.ts";
 import { Operations, actionEvidenceGate } from "../operations/actions.ts";
+import { runProcess, writerNamespaceArgs, type WriterContainment } from "./process.ts";
 const json = (value: unknown): Json => JSON.parse(canonical(value));
 const KEY = "extension.swarm";
 export async function initializeSwarm(store: Store, input: SwarmSpec, signal: AbortSignal): Promise<PinnedSwarm> {
@@ -34,6 +35,25 @@ export async function initializeSwarm(store: Store, input: SwarmSpec, signal: Ab
   const spec: SwarmSpec = JSON.parse(canonical(input)); spec.project = realpathSync(resolve(spec.project));
   const cfg: PinnedSwarm = { version: 1, handsId: spec.workers ? remoteWorkerFleetBackend.id : "local-git-posix-v1",
     spec, baseCommit: "", git: pinCommand({ argv: [executable("git")] }, spec.project), checks: {} };
+  const witnessChecks = Object.keys(spec.checks).filter(name => spec.checks[name].failToPass);
+  if (spec.sharedContractPins || witnessChecks.length || Object.values(spec.agents).some(agent => agent.completionPolicy === "hard-goal-handoff")) {
+    invariant(!spec.workers && process.platform === "linux", "profile requires a local contained Linux worktree");
+    if (spec.verification?.writerCgroupDir) {
+      try {
+        const cgroup: WriterContainment = { kind: "cgroup_v2", root: realpathSync(spec.verification.writerCgroupDir),
+          launcher: pinCommand({ argv: ["/bin/sh"] }, spec.project) };
+        const capability = await runProcess(pinCommand({ argv: ["/bin/true"] }, spec.project), spec.project,
+          [], signal, 5000, 4096, undefined, cgroup);
+        if (capability.code === 0) cfg.writerContainment = cgroup;
+      } catch { signal.throwIfAborted(); }
+    }
+    if (!cfg.writerContainment) {
+      const launcher = pinCommand({ argv: [executable("unshare"), ...writerNamespaceArgs] }, spec.project);
+      const capability = await runProcess(launcher, spec.project, ["/bin/sh", "-c", 'test "$$" -eq 1'], signal, 5000, 4096);
+      invariant(capability.code === 0, "writer containment capability unavailable");
+      cfg.writerContainment = { kind: "pid_namespace", launcher };
+    }
+  }
   if (Object.values(spec.agents).some(agent => agent.tools.includes("search_files"))) cfg.sourceSearchVersion = 2;
   const root = (await git(cfg, spec.project, ["rev-parse", "--show-toplevel"], signal)).trim();
   invariant(realpathSync(root) === spec.project, "project must be the Git repository root");
@@ -92,6 +112,14 @@ export async function initializeSwarm(store: Store, input: SwarmSpec, signal: Ab
   // Pinning discovers additional protected implementations. In particular,
   // negative controls must never be allowed to mutate their own verifier.
   validateSwarmSpec(spec);
+  if (witnessChecks.length) {
+    cfg.redWitnesses = {};
+    const reproduction: Capsule = { schema: 1, runId: "reproduction", fence: 0, contractHash: "", recipeHash: "",
+      task: { id: "reproduction", goal: "Seal pinned fail-to-pass evidence", acceptance: [], dependencies: [],
+        writeScope: [], input: null }, dependencies: [] };
+    const hands = new LocalGitHands(store, cfg, reproduction, spec.agents[spec.defaultAgent], signal);
+    for (const name of witnessChecks) cfg.redWitnesses[name] = await hands.reproduceRed(name);
+  }
   const contract: Contract = { schema: 1, ...(spec.supervision?.snapshotReads ? { readIsolation: "snapshot" as const } : {}), name: spec.name, workerId: workerIdentity(cfg), verifierId: verifierIdentity(cfg),
     environmentId: digest({ project: spec.project, base: cfg.baseCommit, checks: cfg.checks }), requiredChecks: ["scope", "behavior", ...(Object.values(spec.jobs ?? {}).some(j => j.research) ? ["research"] : []), ...(spec.researchProgramme ? ["knowledge"] : [])],
     slos: [], limits: spec.limits };
@@ -114,6 +142,11 @@ export function loadSwarm(store: Store): PinnedSwarm {
   invariant(cfg.handsId === "local-git-posix-v1" || cfg.handsId === remoteWorkerFleetBackend.id, "unsupported execution backend");
   invariant((cfg.handsId === remoteWorkerFleetBackend.id) === !!cfg.spec.workers, "execution backend drift");
   validateSwarmSpec(cfg.spec); checkPins(cfg.git); Object.values(cfg.checks).forEach(checkPins);
+  for (const [name, check] of Object.entries(cfg.spec.checks)) if (check.failToPass) {
+    const red = cfg.redWitnesses?.[name];
+    invariant(red?.schema === 1 && red.base === cfg.baseCommit, "missing pinned fail-to-pass reproduction");
+    store.readArtifact(red.report);
+  }
   invariant(!!cfg.operations === !!cfg.spec.operations, "operations configuration drift");
   if (cfg.operations) {
     invariant(digest(cfg.operations.policy) === digest(cfg.spec.operations), "operations policy drift");
@@ -214,7 +247,11 @@ export async function integrateSwarm(store: Store, run: string, signal: AbortSig
     const path = await hands.ready(); const tree = await hands.tree();
     const reports = await hands.verificationChecks(cfg.spec.integrationChecks, true);
     const failed = reports.find(report => !checkPassed(report));
-    invariant(!failed, `integration check failed: ${failed?.name}; receipt=${failed ? store.artifact(json(reports)) : ""}`);
+    if (failed) {
+      const receipt = store.artifact(json(reports.filter(report => checkVisibility(cfg.spec, report.name) === "worker_visible")));
+      invariant(checkVisibility(cfg.spec, failed.name) !== "holdout_control", "private integration requirement is unresolved");
+      throw new Error(`integration check failed: ${failed.name}; receipt=${receipt}`);
+    }
     invariant(await hands.tree() === tree, "integration verifier mutated tracked source");
     const checksHash = store.artifact(json(reports));
     const commit = (await git(cfg, path, ["-c", "user.name=Future Code Swarm", "-c", "user.email=swarm@localhost",

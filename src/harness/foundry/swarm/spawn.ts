@@ -1,6 +1,6 @@
 import { canonical, invariant } from "../kernel.ts";
 import type { Task } from "../types.ts";
-import { keys, validateSwarmTasks, type SwarmSpec } from "./config.ts";
+import { inScope, keys, permittedChecks, validateSwarmTasks, type SwarmSpec } from "./config.ts";
 
 /** Same grammar for worker delegation and independent workflow policy reviews. */
 export const spawnChildrenSchema = { type: "array", minItems: 1, maxItems: 32,
@@ -53,6 +53,16 @@ export function decodeSpawnChildren(spec: SwarmSpec, parent: Task, value: unknow
     if (raw.estimatedDurationMs !== undefined) child.estimatedDurationMs = raw.estimatedDurationMs;
     if (raw.contextBudget !== undefined) child.contextBudget = raw.contextBudget;
     if (parent.dependencyViews !== undefined) child.dependencyViews = JSON.parse(canonical(parent.dependencyViews));
+    if (parent.crystallization && spec.crystallization?.mode === "enforce") {
+      const focus = [...new Set([...child.writeScope, ...(child.readScope ?? [])])];
+      invariant(focus.every(path => inScope(path, parent.crystallization!.focus)), "child exceeds parent crystallization focus");
+      invariant(child.acceptance.some(item => parent.acceptance.includes(item)), "child lacks a parent acceptance binding");
+      if (parent.closure?.scopeExclusions) child.closure = { scopeExclusions: parent.closure.scopeExclusions };
+      const profile = spec.agents[child.agent ?? spec.defaultAgent];
+      if (focus.length > 0 && profile?.tools.includes("run_check") && permittedChecks(profile).includes(parent.crystallization.check)) {
+        child.crystallization = { focus, check: parent.crystallization.check, estimatedCheckMs: parent.crystallization.estimatedCheckMs };
+      }
+    }
     return child;
   });
   validateSwarmTasks(spec, children);

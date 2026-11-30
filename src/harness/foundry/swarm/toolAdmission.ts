@@ -1,6 +1,6 @@
 import { canonical, invariant } from "../kernel.ts";
 import type { Capsule } from "../types.ts";
-import { inScope, permittedChecks, safePath, type AgentProfile, type PinnedSwarm } from "./config.ts";
+import { inScope, isProtectedWorkspacePath, workerChecks, safePath, type AgentProfile, type PinnedSwarm } from "./config.ts";
 import { checkExclusions } from "../../long-project/convergent/contractClosure.ts";
 import type { Call } from "./context.ts";
 import { definitionsFor } from "./model.ts";
@@ -47,7 +47,7 @@ export function validateToolProposal(c: Capsule, cfg: PinnedSwarm, profile: Agen
     const path = call.arguments.path as string; safePath(path);
     const write = call.name !== "read_file";
     invariant(inScope(path, write ? c.task.writeScope : [...c.task.writeScope, ...(c.task.readScope ?? [])]), "tool path outside task authority");
-    if (write) invariant(!inScope(path, cfg.spec.protectedPaths), "protected tool path");
+    if (write) invariant(!isProtectedWorkspacePath(cfg.spec, path), "protected tool path");
   }
   // Contract-closure exclusions (FC-Convergent Layer 1). Additive and inert for
   // every legacy task: only a task that declares `closure.scopeExclusions` is
@@ -57,7 +57,7 @@ export function validateToolProposal(c: Capsule, cfg: PinnedSwarm, profile: Agen
       exclusions: c.task.closure.scopeExclusions });
     invariant(!verdict.blocked, verdict.reason);
   }
-  if (call.name === "run_check") invariant(permittedChecks(profile).includes(call.arguments.name as string), "check not permitted");
+  if (call.name === "run_check") invariant(workerChecks(cfg.spec, profile).includes(call.arguments.name as string), "check not permitted");
   if (call.name === "run_probe") invariant(profile.probes?.includes(call.arguments.name as string), "probe not permitted");
   if (call.name === "run_job") invariant(profile.jobs?.includes(call.arguments.name as string), "job not permitted");
   if (call.name === "invoke_capability") invariant(profile.capabilities?.includes(call.arguments.name as string), "external capability not permitted");

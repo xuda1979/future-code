@@ -11,6 +11,10 @@ import { WORKFLOW_OPERATIONS, type WorkflowBounds } from "../workflow.ts";
 import { validateExperimentPipelines, type ExperimentPolicy } from "./experimentPipeline.ts";
 import { resolveEvidencePack, type EvidencePackSelection } from "../projectPack.ts";
 import { validateOperations, type OperationsPolicy, type PinnedOperations } from "../operations/contracts.ts";
+import { validateWitness, type FailToPassSpec, type RedWitness } from "./failToPass.ts";
+import { structuralPin } from "./sharedPins.ts";
+import type { WriterContainment } from "./process.ts";
+import { crystalPolicy, type CrystallizationPolicy } from "../../long-project/crystallization/policy.ts";
 
 export const TOOLS = ["list_files", "read_file", "search_files", "write_file", "edit_file", "delete_file", "run_check", "run_probe", "recall", "run_job", "read_job_artifact", "spawn_tasks", "save_progress", "propose_claim", "read_claims", "propose_conflict", "publish_finding", "read_findings", "record_experience", "read_knowledge", "invoke_capability", "read_operations"] as const;
 export type ToolName = typeof TOOLS[number];
@@ -34,7 +38,7 @@ export interface AgentProfile {
   checks: string[];
   /** Explicitly omit a final model acknowledgment only after fresh full host
    * verification. Scheduler acceptance and integration still run separately. */
-  completionPolicy?: "verified-checks";
+  completionPolicy?: "verified-checks" | "hard-goal-handoff";
   /** Cheap permitted check used for autonomous evaluation; defaults to checks[0]. */
   checkpointCheck?: string;
   /** Permitted exploratory checks; never added to independent acceptance. */
@@ -61,6 +65,13 @@ export interface VerifierNegativeControl {
 }
 export interface CheckSpec extends CommandSpec {
   replaySafe: boolean;
+  visibility?: "worker_visible" | "isolated_required" | "holdout_control";
+  /** A host assertion that the exact isolated check and its controls may be reused. */
+  reusePreparedPass?: boolean;
+  /** Exit statuses that identify deterministic product defects on certified inputs. */
+  candidateDefectExitCodes?: number[];
+  /** Independently reproducible public evidence approved in the pinned plan. */
+  publicRepairWitness?: { check: string; requirement: string; expectedExitCode: number };
   /** Operator-pinned micro-probe process deadline; never model-controlled. */
   probeTimeoutMs?: number;
   /** Operator assertion: no prerequisite check, shared external state or resource
@@ -69,6 +80,7 @@ export interface CheckSpec extends CommandSpec {
   /** Operator-pinned broken candidates. Independent verification must pass the
    * real candidate and reject every control in separate private worktrees. */
   negativeControls?: VerifierNegativeControl[];
+  failToPass?: FailToPassSpec;
   /** Operator-asserted file/directory prefixes for *automatic exploratory*
    * checkpoints only. Never filters explicit checks or independent verification. */
   diagnosticPaths?: string[];
@@ -153,6 +165,10 @@ export interface SupervisionPolicy {
   };
 }
 export interface SwarmSpec {
+  crystallization?: CrystallizationPolicy;
+  /** Immutable floor pilot. Paths are approved by the host at run admission. */
+  sharedContractPins?: { paths: string[] };
+  retrieval?: { exactPathHints: boolean };
   /** Optional operator-owned external capabilities; no domain rules in the host. */
   operations?: OperationsPolicy;
   /** Opt-in debugging policy. Healthy single-file tasks need no extra requests. */
@@ -167,7 +183,7 @@ export interface SwarmSpec {
   };
   /** Optional per-verifier cap, including worktree preparation and cleanup.
    * Only adjacent, explicitly parallelSafe checks may use it. Defaults to 1. */
-  verification?: { parallelism: number };
+  verification?: { parallelism: number; writerCgroupDir?: string };
   /** Explicit authority to share bounded notes, never private thread transcripts. */
   coordination?: {
     cohorts: Record<string, { maxConcurrent: number }>;
@@ -206,6 +222,9 @@ export interface PinnedSwarm {
   spec: SwarmSpec;
   baseCommit: string;
   git: PinnedCommand;
+  /** Capability-probed Linux runner for opt-in CAS closure. */
+  writerContainment?: WriterContainment;
+  redWitnesses?: Record<string, RedWitness>;
   checks: Record<string, PinnedCommand>;
   jobAdapters?: Record<string, PinnedCommand>;
   researchCheckers?: Record<string, PinnedCommand>;
@@ -228,8 +247,49 @@ function names(names: string[], known: string[], label: string): void {
   invariant(Array.isArray(names) && names.length > 0 && new Set(names).size === names.length && names.every(n => known.includes(n)), `invalid ${label}`);
 }
 export const permittedChecks = (a: AgentProfile): string[] => [...new Set([...a.checks, ...(a.diagnostics ?? [])])];
+export const checkVisibility = (spec: SwarmSpec, name: string) => spec.checks[name]?.visibility ?? "worker_visible";
+export const workerChecks = (spec: SwarmSpec, profile: AgentProfile): string[] =>
+  permittedChecks(profile).filter(name => checkVisibility(spec, name) === "worker_visible");
 export function validateSwarmSpec(s: SwarmSpec): void {
-  keys(s, ["schema", "name", "project", "baseRef", "defaultAgent", "agents", "checks", "integrationChecks", "protectedPaths", "limits", "recipe", "budget"], ["jobs", "workers", "supervision", "domainPack", "coordination", "verification", "debugging", "researchProgramme", "researchStrategy", "projectKnowledge", "operations"]);
+  keys(s, ["schema", "name", "project", "baseRef", "defaultAgent", "agents", "checks", "integrationChecks", "protectedPaths", "limits", "recipe", "budget"], ["jobs", "workers", "supervision", "domainPack", "coordination", "verification", "debugging", "researchProgramme", "researchStrategy", "projectKnowledge", "operations", "crystallization", "sharedContractPins", "retrieval"]);
+  if (s.retrieval !== undefined) {
+    keys(s.retrieval, ["exactPathHints"]);
+    invariant(typeof s.retrieval.exactPathHints === "boolean" && (!s.retrieval.exactPathHints || !s.workers),
+      "exact-path hints require local source inventory");
+  }
+  if (s.sharedContractPins !== undefined) {
+    keys(s.sharedContractPins, ["paths"]);
+    const paths = s.sharedContractPins.paths;
+    invariant(Array.isArray(paths) && paths.length <= 128 && new Set(paths).size === paths.length,
+      "invalid declared shared contract paths");
+    paths.forEach(safePath);
+    invariant(!s.workers, "the immutable shared contract floor requires local hands");
+  }
+  if (s.crystallization !== undefined) {
+    keys(s.crystallization, ["mode"], ["gamma", "tokensPerSecond", "repairTokens", "localRepairTokens", "prefillTokensPerSecond",
+      "pricing", "inspection", "suppressSameInput", "scopeTurns", "maxAutoChecks"]);
+    const policy = crystalPolicy(s.crystallization);
+    invariant(policy.mode === "shadow" || policy.mode === "enforce", "invalid crystallization mode");
+    invariant(Number.isFinite(policy.gamma) && policy.gamma > 0 && policy.gamma < 1, "invalid crystallization discount");
+    invariant(Number.isFinite(policy.tokensPerSecond) && policy.tokensPerSecond > 0 &&
+      policy.tokensPerSecond <= 10000, "invalid crystallization time price");
+    keys(policy.inspection, ["enabled"]);
+    invariant(policy.inspection.enabled === false, "the initial crystallization profile disables dependency inspection");
+    invariant(typeof policy.suppressSameInput === "boolean", "invalid same-input suppression policy");
+    keys(policy.pricing, ["version", "currency", "uncachedInput", "hit", "write", "output"]);
+    invariant(typeof policy.pricing.version === "string" && !!policy.pricing.version.trim() &&
+      typeof policy.pricing.currency === "string" && !!policy.pricing.currency.trim() &&
+      Number.isFinite(policy.pricing.uncachedInput) && policy.pricing.uncachedInput > 0 &&
+      [policy.pricing.hit, policy.pricing.write, policy.pricing.output].every(rate => Number.isFinite(rate) && rate >= 0 &&
+        Number.isFinite(rate / policy.pricing.uncachedInput)), "invalid crystallization price schedule");
+    invariant(Number.isFinite(policy.prefillTokensPerSecond) && policy.prefillTokensPerSecond >= 0,
+      "invalid crystallization prefill time price");
+    positive(policy.localRepairTokens, 10_000_000, "crystallization early local repair cost");
+    positive(policy.repairTokens, 10_000_000, "crystallization rework cost");
+    positive(policy.scopeTurns, 8, "crystallization scope lifetime");
+    invariant(Number.isSafeInteger(policy.maxAutoChecks) && policy.maxAutoChecks >= 0 && policy.maxAutoChecks <= 32,
+      "invalid crystallization check limit");
+  }
   if (s.operations) validateOperations(s.operations);
   invariant(s.schema === 1 && typeof s.name === "string" && !!s.name.trim(), "invalid swarm identity");
   invariant(typeof s.project === "string" && s.project.length > 0, "missing project");
@@ -260,7 +320,9 @@ export function validateSwarmSpec(s: SwarmSpec): void {
     invariant(new Set(provided).size === provided.length, "duplicate programme finding names");
   }
   if (s.verification !== undefined) {
-    keys(s.verification, ["parallelism"]);
+    keys(s.verification, ["parallelism"], ["writerCgroupDir"]);
+    if (s.verification.writerCgroupDir !== undefined) invariant(typeof s.verification.writerCgroupDir === "string" &&
+      s.verification.writerCgroupDir.startsWith("/"), "delegated writer cgroup requires an absolute path");
     positive(s.verification.parallelism, 8, "verification parallelism");
   }
   invariant(s.agents && typeof s.agents === "object" && !Array.isArray(s.agents), "invalid agents");
@@ -269,7 +331,35 @@ export function validateSwarmSpec(s: SwarmSpec): void {
   invariant(s.checks && typeof s.checks === "object" && !Array.isArray(s.checks), "invalid checks");
   const checks = Object.keys(s.checks); positive(checks.length, 128, "check count");
   for (const [id, check] of Object.entries(s.checks)) {
-    identifier(id); keys(check, ["argv", "replaySafe"], ["files", "envAllow", "parallelSafe", "negativeControls", "diagnosticPaths", "maxUnchangedFailures", "probeTimeoutMs"]);
+    identifier(id); keys(check, ["argv", "replaySafe"], ["files", "envAllow", "parallelSafe", "negativeControls", "diagnosticPaths", "maxUnchangedFailures", "probeTimeoutMs",
+            "visibility", "reusePreparedPass", "candidateDefectExitCodes", "publicRepairWitness", "failToPass"]);
+    if (check.failToPass !== undefined) {
+      keys(check.failToPass, ["kind", "target"], ["diagnostic", "runtimeAssertion"]);
+      if (check.failToPass.diagnostic !== undefined) {
+        keys(check.failToPass.diagnostic, ["phase", "path", "symbol"]);
+        safePath(check.failToPass.diagnostic.path);
+      }
+      validateWitness(check.failToPass);
+      invariant(!s.workers && check.replaySafe && check.negativeControls?.length === 1 &&
+        s.integrationChecks.includes(id), "fail-to-pass requires one pinned reversal and an integration check");
+    }
+    invariant(check.visibility === undefined || ["worker_visible", "isolated_required", "holdout_control"].includes(check.visibility),
+      "invalid check visibility");
+    if (check.reusePreparedPass !== undefined) invariant(typeof check.reusePreparedPass === "boolean" &&
+      check.visibility === "isolated_required" && check.replaySafe && check.parallelSafe === true, "invalid prepared check reuse");
+    if (check.candidateDefectExitCodes !== undefined) invariant(check.replaySafe &&
+      Array.isArray(check.candidateDefectExitCodes) && check.candidateDefectExitCodes.length > 0 &&
+      check.candidateDefectExitCodes.length <= 16 && new Set(check.candidateDefectExitCodes).size === check.candidateDefectExitCodes.length &&
+      check.candidateDefectExitCodes.every(code => Number.isSafeInteger(code) && code > 0 && code < 126), "invalid candidate defect exit codes");
+    if (check.publicRepairWitness !== undefined) {
+      const witness = check.publicRepairWitness;
+      keys(witness, ["check", "requirement", "expectedExitCode"]);
+      invariant(check.visibility === "holdout_control" && Object.hasOwn(s.checks, witness.check) &&
+        checkVisibility(s, witness.check) === "worker_visible" && s.checks[witness.check].replaySafe &&
+        typeof witness.requirement === "string" && witness.requirement.trim().length > 0 && witness.requirement.length <= 1024 &&
+        Number.isSafeInteger(witness.expectedExitCode) && witness.expectedExitCode > 0 && witness.expectedExitCode < 126,
+      "invalid public holdout repair witness");
+    }
     invariant(typeof check.replaySafe === "boolean", "explicit replaySafe required");
     invariant(check.parallelSafe === undefined || typeof check.parallelSafe === "boolean", "invalid parallelSafe");
     invariant(!check.parallelSafe || check.replaySafe, "parallelSafe checks must be replay-safe");
@@ -287,7 +377,7 @@ export function validateSwarmSpec(s: SwarmSpec): void {
           new Set(control.edits.map(e => e.path)).size === control.edits.length, "invalid verifier control edits");
         for (const edit of control.edits) {
           keys(edit, ["path", "content"]); safePath(edit.path);
-          invariant(edit.path.length <= 256 && !inScope(edit.path, s.protectedPaths), "verifier control targets a protected path");
+          invariant(edit.path.length <= 256 && !isProtectedWorkspacePath(s, edit.path), "verifier control targets a protected path");
           invariant(typeof edit.content === "string" && !edit.content.includes("\0"), "invalid verifier control text");
           bytes += Buffer.byteLength(edit.content);
         }
@@ -366,8 +456,18 @@ export function validateSwarmSpec(s: SwarmSpec): void {
       invariant(a.jobs && a.jobs.length > 0, "job tools require named job capabilities");
     if (s.supervision) invariant(a.tools.includes("run_check"), "supervision requires a permitted checkpoint check");
     names(a.tools, [...TOOLS], "tools"); names(a.checks, checks, "agent checks");
-    if (a.completionPolicy !== undefined) invariant(a.completionPolicy === "verified-checks" && a.tools.includes("run_check"),
-      "completion policy requires verified-checks and named run_check capabilities");
+    if (a.completionPolicy !== undefined) invariant(["verified-checks", "hard-goal-handoff"].includes(a.completionPolicy) && a.tools.includes("run_check"),
+      "completion policy requires named run_check capabilities");
+    invariant(a.checks.every(name => checkVisibility(s, name) === "worker_visible" || a.completionPolicy === "hard-goal-handoff"),
+      "private task checks require hard-goal handoff");
+    invariant([...(a.probes ?? []), ...(a.diagnostics ?? []), ...(a.checkpointCheck ? [a.checkpointCheck] : []),
+      ...(a.decisionPolicy?.measurementChecks ?? [])].every(name => checkVisibility(s, name) === "worker_visible"),
+    "private checks cannot be worker capabilities");
+    for (const name of a.checks) {
+      const witness = s.checks[name]?.publicRepairWitness;
+      invariant(!witness || workerChecks(s, a).includes(witness.check) && !a.checks.includes(witness.check),
+        "public repair witness must be permitted separately from initially required checks");
+    }
     if (a.checkpointCheck !== undefined) invariant(a.tools.includes("run_check") && permittedChecks(a).includes(a.checkpointCheck),
       "checkpoint check must be a permitted run_check capability");
     if (a.diagnostics !== undefined) {
@@ -500,7 +600,7 @@ export function validateSwarmSpec(s: SwarmSpec): void {
         invariant(job.preflightChecks.length <= 16 && job.preflightChecks.every(name => s.checks[name].replaySafe),
           "job preflight checks must be bounded and replay-safe");
         for (const a of Object.values(s.agents).filter(a => a.jobs?.includes(id)))
-          invariant(a.tools.includes("run_check") && job.preflightChecks.every(name => permittedChecks(a).includes(name)),
+          invariant(a.tools.includes("run_check") && job.preflightChecks.every(name => workerChecks(s, a).includes(name)),
             "job preflight checks must be permitted to the submitting agent");
       }
       keys(job.adapter, ["argv"], ["envAllow", "files"]);
@@ -544,10 +644,21 @@ export function validateSwarmSpec(s: SwarmSpec): void {
   for (const k of Object.keys(bounds) as (keyof SwarmBudget)[]) positive(s.budget[k], bounds[k], k);
   invariant(s.budget.requestTimeoutMs <= s.recipe.timeoutMs && s.budget.toolTimeoutMs <= s.recipe.timeoutMs, "stage timeout exceeds attempt deadline");
 }
+export function isProtectedWorkspacePath(spec: SwarmSpec, path: string): boolean {
+  return inScope(path, spec.protectedPaths) || (!!spec.sharedContractPins &&
+    (structuralPin(path) || inScope(path, spec.sharedContractPins.paths)));
+}
 export function validateSwarmTasks(s: SwarmSpec, tasks: Task[]): void {
   for (const task of tasks) {
     const agent = task.agent ?? s.defaultAgent;
     invariant(Object.hasOwn(s.agents, agent), `unknown agent: ${agent}`);
+    if (s.agents[agent].completionPolicy === "hard-goal-handoff") {
+      const goal = task.closure?.hardGoalPredicateId;
+      invariant(goal && s.agents[agent].checks.includes(goal) && checkVisibility(s, goal) === "worker_visible" &&
+        s.checks[goal].replaySafe, "hard-goal handoff requires a pinned replay-safe worker-visible check");
+      invariant(!s.operations && !s.researchProgramme && !task.research?.length,
+        "hard-goal handoff requires a source-bound task verifier");
+    }
     if (task.knowledge !== undefined) {
       validateKnowledgeRefs(task.knowledge); invariant(s.researchProgramme, "knowledge import requires a research programme");
       invariant(task.knowledge.length <= s.researchProgramme.maxFindingsPerTask, "knowledge import count exceeds policy");
@@ -558,7 +669,39 @@ export function validateSwarmTasks(s: SwarmSpec, tasks: Task[]): void {
         s.agents[agent].jobs?.includes(name) && s.agents[agent].tools.includes("run_job"), "research requirement is not an authorized scientific job");
     }
     for (const path of [...task.writeScope, ...(task.readScope ?? [])]) safePath(path);
-    for (const path of task.writeScope) invariant(!s.protectedPaths.some(p => inScope(path, [p]) || inScope(p, [path])), "write scope overlaps protected paths");
+    for (const path of task.writeScope) {
+      invariant(!s.protectedPaths.some(p => inScope(path, [p]) || inScope(p, [path])), "write scope overlaps protected paths");
+      invariant(!isProtectedWorkspacePath(s, path), "write scope targets a shared contract pin");
+    }
+    if (task.crystallization !== undefined) {
+      const binding = task.crystallization;
+      invariant(s.crystallization, "task crystallization needs a pinned swarm policy");
+      keys(binding, ["focus", "check", "estimatedCheckMs"], ["edges"]);
+      const authority = [...task.writeScope, ...(task.readScope ?? [])];
+      invariant(Array.isArray(binding.focus) && binding.focus.length >= 1 && binding.focus.length <= 32 &&
+        new Set(binding.focus).size === binding.focus.length, "invalid crystallization focus");
+      for (const path of binding.focus) {
+        safePath(path);
+        invariant(inScope(path, authority), "crystallization focus outside task read scope");
+      }
+      invariant(task.writeScope.every(path => inScope(path, binding.focus)), "crystallization focus omits a write scope");
+      invariant(workerChecks(s, s.agents[agent]).includes(binding.check) && s.agents[agent].tools.includes("run_check") &&
+        s.checks[binding.check]?.replaySafe === true, "crystallization check must be permitted and replay-safe");
+      positive(binding.estimatedCheckMs, s.budget.toolTimeoutMs, "crystallization check estimate");
+      if (binding.edges !== undefined) {
+        const edges = binding.edges;
+        invariant(Array.isArray(edges) && edges.length <= 8, "invalid crystallization scope edges");
+        const paths = new Set<string>();
+        for (const edge of edges) {
+          keys(edge, ["dependency", "path", "exitCode"]);
+          safePath(edge.path);
+          invariant(task.dependencies.includes(edge.dependency) && inScope(edge.path, authority) &&
+            !inScope(edge.path, binding.focus) && !paths.has(edge.path), "invalid crystallization dependency scope");
+          positive(edge.exitCode, 255, "crystallization failure exit code");
+          paths.add(edge.path);
+        }
+      }
+    }
   }
 }
 export function executable(name: string): string {

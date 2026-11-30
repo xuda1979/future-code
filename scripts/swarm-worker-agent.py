@@ -175,7 +175,7 @@ def prepare(root: Path, repo: Path, request: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError("workspace binding drift")
             if tree.exists():
                 return {"ok": True, "result": {"workspace": workspace, "reused": True,
-                                               "capabilities": {"workspaceBatch": 1}}}
+                                               "capabilities": {"workspaceBatch": 1, "sourceScopes": 1}}}
         if tree.exists():
             shutil.rmtree(tree)
         git(repo, ["cat-file", "-e", f"{request['baseCommit']}^{{commit}}"])
@@ -213,7 +213,7 @@ def prepare(root: Path, repo: Path, request: dict[str, Any]) -> dict[str, Any]:
             shutil.rmtree(directory, ignore_errors=True)
             raise
     return {"ok": True, "result": {"workspace": workspace, "reused": False,
-                                   "capabilities": {"workspaceBatch": 1}}}
+                                   "capabilities": {"workspaceBatch": 1, "sourceScopes": 1}}}
 
 
 def context(root: Path, workspace: str) -> tuple[Path, dict[str, Any]]:
@@ -251,13 +251,13 @@ def source_context(lines: list[str], index: int, radius: int, excerpt: str, max_
             "truncated": start > desired_start or end < desired_end}
 
 
-def search_source(tree: Path, prepared: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
+def search_source(tree: Path, prepared: dict[str, Any], args: dict[str, Any],
+                  scopes: list[str]) -> dict[str, Any]:
     """Read-only literal discovery; cursors assume an unchanged private tree."""
     if set(args) - {"query", "additionalQueries", "path", "limit", "cursor", "contextLines"}:
         raise ValueError("unexpected search argument")
     query, prefix, limit, cursor = args.get("query"), args.get("path"), args.get("limit", 20), args.get("cursor")
     context_lines = args.get("contextLines", 0)
-    scopes = [*prepared["task"].get("writeScope", []), *prepared["task"].get("readScope", [])]
 
     def search_path(path: str) -> Path:
         rel = safe_rel(path)
@@ -374,13 +374,22 @@ def tool(root: Path, template: dict[str, Any], request: dict[str, Any]) -> dict[
     task = prepared["task"]
     write_scope = task.get("writeScope", [])
     read_scope = [*write_scope, *task.get("readScope", [])]
+    if "sourceScopes" in request:
+        scopes = request["sourceScopes"]
+        if name not in ("read_file", "list_files", "search_files") or not isinstance(scopes, list) or len(scopes) > 32:
+            raise ValueError("invalid active source scopes")
+        for scope in scopes:
+            safe_rel(scope)
+            if not in_scope(scope, read_scope):
+                raise ValueError("source scope outside task authority")
+        read_scope = scopes
     protected = prepared.get("protectedPaths", [])
     limits = prepared["limits"]
     max_out = limits["maxToolOutputBytes"]
     timeout = limits["toolTimeoutMs"]
 
     if name == "search_files":
-        return {"ok": True, "result": search_source(tree, prepared, args)}
+        return {"ok": True, "result": search_source(tree, prepared, args, read_scope)}
 
     if name == "list_files":
         offset = args.get("offset", 0)
@@ -495,9 +504,17 @@ def batch(root: Path, template: dict[str, Any], request: dict[str, Any]) -> dict
     if len({call["id"] for call in calls}) != len(calls):
         raise ValueError("duplicate workspace batch call identity")
 
-    def execute(call: dict[str, Any]) -> dict[str, Any]:
+    source_scopes = request.get("sourceScopes")
+    if source_scopes is not None and (kind != "read" or not isinstance(source_scopes, list) or len(source_scopes) != len(calls)):
+        raise ValueError("invalid workspace batch source scopes")
+
+    def execute(item: tuple[int, dict[str, Any]]) -> dict[str, Any]:
+        index, call = item
         try:
-            reply = tool(root, template, {"workspace": request["workspace"], "call": call})
+            scoped = {"workspace": request["workspace"], "call": call}
+            if source_scopes is not None and source_scopes[index] is not None:
+                scoped["sourceScopes"] = source_scopes[index]
+            reply = tool(root, template, scoped)
             result = reply.get("result") if reply["ok"] else {"error": reply.get("error", "remote tool failed")}
         except Exception as exc:
             result = {"error": str(exc)[:2048]}
@@ -506,9 +523,9 @@ def batch(root: Path, template: dict[str, Any], request: dict[str, Any]) -> dict
     if kind == "read":
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=min(4, len(calls))) as pool:
-            results = list(pool.map(execute, calls))
+            results = list(pool.map(execute, enumerate(calls)))
         return {"ok": True, "result": {"results": results}}
-    results = [execute(call) for call in calls]
+    results = [execute(item) for item in enumerate(calls)]
     # No write result escapes without its exact scoped snapshot. A lost reply
     # leaves a disposable tree; the host rebuilds and replays the entire group.
     reply = snapshot(root, request)

@@ -57,6 +57,27 @@ raise SystemExit(p.returncode)
 }
 const rpcs = (f: Fleet): any[] => readFileSync(f.log, "utf8").trim().split("\n").map(line => JSON.parse(line));
 
+test("remote source scope is narrowed at the worker before batch inventory and direct reads", async () => {
+  let f: Fleet;
+  await fixture(async (s, cfg) => {
+    const scoped = { ...task(), crystallization: { focus: ["src/a.txt"], check: "behavior", estimatedCheckMs: 100 } };
+    const q = new Scheduler(s), run = q.start([scoped]), c = q.capsule(q.claim(run, "worker")!);
+    const calls = [{ id: "listing", name: "list_files", arguments: {} }, read("narrow"), read("blocked", "src/b.txt")];
+    const mock = scripted([() => reply("", calls), body => {
+      const receipts = body.messages.filter((m: any) => m.role === "tool").map((m: any) => JSON.parse(m.content));
+      assert.deepEqual(receipts[0].files, ["src/a.txt"]);
+      assert.equal(receipts[1].path, "src/a.txt");
+      assert.match(receipts[2].error, /crystallization scope/);
+      return reply("done");
+    }]);
+    const driver = new SwarmDriver(s, cfg, mock.fetcher, remoteWorkerFleetBackend);
+    await driver.execute(c, signal());
+    const request = rpcs(f!).find(r => r.op === "batch" && r.kind === "read");
+    assert.deepEqual(request.calls.map((call: Call) => call.id), ["listing", "narrow"]);
+    assert.deepEqual(request.sourceScopes, [["src/a.txt"], ["src/a.txt"]]);
+  }, spec => { spec.crystallization = { mode: "enforce" }; f = fleet(spec); });
+});
+
 test("remote batches preserve admission, owned results, ordered edit errors and check barriers", async () => {
   let f: Fleet;
   await fixture(async (s, cfg, project) => {

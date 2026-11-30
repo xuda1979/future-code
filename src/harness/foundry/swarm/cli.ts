@@ -26,6 +26,8 @@ import { workflowObservation } from "../workflow.ts";
 import { ProjectKnowledge, type KnowledgePack, type KnowledgePhase } from "./knowledge.ts";
 import { humanKnowledgePack, readTeachingFile, type HumanInputKind } from "./humanKnowledge.ts";
 import { handleOperations } from "../operations/cli.ts";
+import { readCrystalNode } from "../../long-project/crystallization/state.ts";
+import { rootDecidability } from "../../long-project/crystallization/controller.ts";
 export const help = `Foundry Swarm: durable coding agents on the existing Foundry kernel
   operations help (durable project-neutral external service commands)
   init --spec FILE --allow-exec
@@ -56,6 +58,7 @@ export const help = `Foundry Swarm: durable coding agents on the existing Foundr
   workflow --run ID [--task-after TASK_ID] [--limit N]
   receipt --hash HASH [--offset N] [--length N]
   events --run ID --task ID [--after N]
+  crystallization --run ID --task ID
   memory --run ID --task ID [--memory-kind all|progress|failure] [--before CURSOR] [--patch HASH] [--failure-signature HASH] [--limit N]
   memory-rebuild --run ID --task ID [--after EVENT_SEQ] [--limit N]
   job-reconcile --run ID --job-key KEY --resolution FILE --allow-exec
@@ -88,7 +91,7 @@ export async function handleSwarm(argv: string[], signal: AbortSignal = new Abor
     else { const v = argv[++i]; invariant(v && !v.startsWith("--"), `missing ${k}`); opts.set(k, v); }
   }
   const need = (k: string) => { const value = opts.get(k); invariant(value, `required ${k}`); return value; };
-  invariant(["init", "run", "resume", "supervise", "objective", "episode", "reflection", "recommend", "status", "workflow", "receipt", "events", "memory", "memory-rebuild", "job-reconcile", "job-events", "job-cancel", "integrate", "claims", "claim-revalidation-task", "claim-retract", "claim-adjudicate", "knowledge", "knowledge-retract", "knowledge-certificate", "knowledge-index-rebuild", "research-strategy", "research-strategy-rebuild", "research-compare", "experience", "experience-import", "experience-export", "experience-retire", "teach"].includes(cmd), "unknown swarm command");
+  invariant(["init", "run", "resume", "supervise", "objective", "episode", "reflection", "recommend", "status", "workflow", "receipt", "events", "crystallization", "memory", "memory-rebuild", "job-reconcile", "job-events", "job-cancel", "integrate", "claims", "claim-revalidation-task", "claim-retract", "claim-adjudicate", "knowledge", "knowledge-retract", "knowledge-certificate", "knowledge-index-rebuild", "research-strategy", "research-strategy-rebuild", "research-compare", "experience", "experience-import", "experience-export", "experience-retire", "teach"].includes(cmd), "unknown swarm command");
   if (["init", "run", "resume", "supervise", "job-reconcile", "job-cancel", "integrate", "claim-retract", "claim-adjudicate", "knowledge-retract", "knowledge-index-rebuild", "research-strategy-rebuild", "research-compare", "experience-import", "experience-retire", "teach"].includes(cmd)) need("--allow-exec");
   const store = await Store.open(opts.get("--root") ?? resolve(".future-code", "swarm"));
   try {
@@ -106,6 +109,11 @@ export async function handleSwarm(argv: string[], signal: AbortSignal = new Abor
       }
       case "objective": return objectiveStatus(store, need("--objective"));
       case "episode": return readObjectiveEpisode(store, need("--objective"));
+      case "crystallization": {
+        const run = need("--run"), task = need("--task");
+        return JSON.parse(canonical({ node: readCrystalNode(store, run, task),
+          rootDecidability: rootDecidability(loadSwarm(store)), usage: new SessionJournal(store).usage(run, task) }));
+      }
       case "reflection": return readLatestObjectiveReflection(store, need("--objective"));
       case "claims": return JSON.parse(canonical({ claims: claimsForGoals(store, need("--run"), [need("--task")], opts.get("--after")) }));
       case "claim-revalidation-task": return JSON.parse(canonical(claimRevalidationTask(store, need("--run"), need("--claim"))));
