@@ -36,7 +36,7 @@ function shape(value: any, schema: any): void {
   }
 }
 
-export function validateToolProposal(c: Capsule, cfg: PinnedSwarm, profile: AgentProfile, call: Call): void {
+export function validateToolProposal(c: Capsule, cfg: PinnedSwarm, profile: AgentProfile, call: Call, additionallyPinned?: (path: string) => boolean, ownedPin?: string): void {
   invariant(profile.tools.includes(call.name as any), "tool not allowed");
   const definition = definitionsFor(cfg).find(def => def.name === call.name);
   invariant(definition, "unknown tool proposal");
@@ -47,7 +47,8 @@ export function validateToolProposal(c: Capsule, cfg: PinnedSwarm, profile: Agen
     const path = call.arguments.path as string; safePath(path);
     const write = call.name !== "read_file";
     invariant(inScope(path, write ? c.task.writeScope : [...c.task.writeScope, ...(c.task.readScope ?? [])]), "tool path outside task authority");
-    if (write) invariant(!isProtectedWorkspacePath(cfg.spec, path), "protected tool path");
+    if (write) invariant((path === ownedPin && !inScope(path, cfg.spec.protectedPaths)) ||
+      (!isProtectedWorkspacePath(cfg.spec, path) && !additionallyPinned?.(path)), "protected tool path");
   }
   // Contract-closure exclusions (FC-Convergent Layer 1). Additive and inert for
   // every legacy task: only a task that declares `closure.scopeExclusions` is

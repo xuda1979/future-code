@@ -10,8 +10,12 @@ import type { Call } from "./context.ts";
 import type { PatchArtifact } from "./session.ts";
 import { provesGreen, redDiagnostic, sealsRed, witnessInput, type RedWitness } from "./failToPass.ts";
 import { runProcess, type ProcessResult } from "./process.ts";
+import { classifyTrace, incompleteTrace, parseCheckTrace, traceArgs, traceBudget } from "./traceEvidence.ts";
 import { boundedChecks, checkPassed, type CheckReport } from "./verification.ts";
 import { performance } from "node:perf_hooks";
+import { recipeEdits } from "./milestoneRecipes.ts";
+import { indexedFile, localValueSlice, repositoryIndexKey, type RepositoryIndex } from "./repositoryEvidence.ts";
+import { discoveredPin, pinOwner } from "./sharedPins.ts";
 import { readSearchFile, searchSource, validateSourceSearch } from "./sourceSearch.ts";
 
 /** Scope checks are a correctness boundary, not containment for hostile code.
@@ -29,6 +33,7 @@ export interface Hands {
   certify?(): Promise<{ patchHash: string; tree: string }>;
   /** Optional replay-safe workspace preparation; called concurrently with a provider request. */
   warmup?(): Promise<void>;
+  forkTree?(): Promise<string>;
   /** Optional authoritative changed-path inventory relative to accepted dependencies. */
   changedPaths?(): Promise<string[]>;
   dispose(): Promise<void>;
@@ -113,12 +118,14 @@ export class LocalGitHands implements Hands {
   private temp: string | null = null;
   private path: string | null = null;
   private baseTree: string | null = null;
+  private readonly ownedPin?: string;
   readonly store: Store; readonly cfg: PinnedSwarm; readonly c: Capsule; readonly profile: AgentProfile;
   readonly signal: AbortSignal; readonly restore: string | null; readonly roots: string[];
   constructor(store: Store, cfg: PinnedSwarm, c: Capsule, profile: AgentProfile,
     signal: AbortSignal, restore: string | null = null,
     roots: string[] = [...c.task.dependencies, ...directSpawned(store, c.runId, c.task.id)]) {
     this.store = store; this.cfg = cfg; this.c = c; this.profile = profile; this.signal = signal; this.restore = restore; this.roots = roots;
+    if (cfg.spec.sharedContractPins) this.ownedPin = pinOwner(store, c.runId, c.task.id);
   }
   async ready(): Promise<string> {
     this.signal.throwIfAborted();
@@ -147,15 +154,28 @@ export class LocalGitHands implements Hands {
     this.baseTree = (await git(this.cfg, path, ["write-tree"], this.signal)).trim();
     if (this.restore) {
       const patch = patchText(this.store, this.restore, this.cfg.spec.budget.maxPatchBytes);
-      if (patch) await git(this.cfg, path, ["apply", "--index", "--whitespace=nowarn", "-"], this.signal, patch);
+      const rebind = this.cfg.spec.sharedContractPins && this.store.db.prepare(
+        "SELECT 1 FROM shared_pin_rebind WHERE run=? AND task=? AND delta=?").get(this.c.runId, this.c.task.id, this.restore);
+      if (patch) await git(this.cfg, path, ["apply", "--index", ...(rebind ? ["--3way"] : []),
+        "--whitespace=nowarn", "-"], this.signal, patch);
     }
     return path;
+  }
+  async forkTree(): Promise<string> {
+    await this.ready();
+    return this.baseTree!;
+  }
+  private protected(path: string): boolean {
+    if (this.ownedPin === path && this.c.task.writeScope.length === 1 && this.c.task.writeScope[0] === path &&
+        !inScope(path, this.cfg.spec.protectedPaths)) return false;
+    return isProtectedWorkspacePath(this.cfg.spec, path) ||
+      (!!this.cfg.spec.sharedContractPins && discoveredPin(this.store, this.c, path));
   }
   private async pathFor(path: string, write: boolean): Promise<string> {
     safePath(path);
     const scopes = write ? this.c.task.writeScope : [...this.c.task.writeScope, ...(this.c.task.readScope ?? [])];
     invariant(inScope(path, scopes), "path outside task scope");
-    if (write) invariant(!isProtectedWorkspacePath(this.cfg.spec, path), "protected path");
+    if (write) invariant(!this.protected(path), "protected path");
     const root = await this.ready(); const parts = path.split("/"); let current = root;
     for (const part of parts) {
       current = join(current, part);
@@ -189,11 +209,39 @@ export class LocalGitHands implements Hands {
       case "search_files": {
         const args = validateSourceSearch(a, scopes);
         const names = await this.inventory(scopes, args.path);
-        return searchSource(args, names, scopes, this.cfg.spec.budget.maxToolOutputBytes, async (name, maxBytes) => {
+        const index = this.cfg.spec.retrieval?.index;
+        const lookup = index ? this.store.getMeta<RepositoryIndex>(repositoryIndexKey(this.cfg.baseCommit, index)) : null;
+        const hints = new Map<string, ReturnType<typeof indexedFile>>();
+        let sliceBytes: Buffer | undefined;
+        const result = await searchSource(args, names, scopes, this.cfg.spec.budget.maxToolOutputBytes, async (name, maxBytes) => {
           const path = await this.pathFor(name, false), stat = lstatSync(path);
           invariant(stat.isFile() && stat.size <= maxBytes, "search file too large or not regular");
-          return readSearchFile(path, maxBytes);
+          const content = readSearchFile(path, maxBytes);
+          const hint = indexedFile(lookup ?? null, name, content);
+          if (hint) hints.set(name, hint);
+          if (index?.localSlices && args.path === name && content.length <= 65536) sliceBytes = content;
+          return content;
         }, this.signal, this.cfg.spec.budget.toolTimeoutMs, this.cfg.spec.retrieval?.exactPathHints);
+        if ((hints.size || sliceBytes) && result && typeof result === "object" && !Array.isArray(result) && Array.isArray(result.matches)) {
+          const seen = new Set<string>();
+          const symbols: Json[] = [];
+          for (const match of result.matches) {
+            if (!match || typeof match !== "object" || Array.isArray(match) || typeof match.path !== "string" || seen.has(match.path)) continue;
+            const hint = hints.get(match.path);
+            if (!hint) continue;
+            seen.add(match.path);
+            const spans = hint.symbols.filter(span => span.name.toLowerCase().includes(args.query.toLowerCase())).slice(0, 4);
+            symbols.push({ path: match.path, provenance: hint.reachable ? "rooted" : "unconfirmed", spans });
+            if (symbols.length >= 5) break;
+          }
+          const match = result.matches.at(-1) as { line?: number } | null;
+          const slice = sliceBytes && args.path && Number.isSafeInteger(match?.line) ?
+            await localValueSlice(args.path, sliceBytes, args.query, match!.line!) : null;
+          const projected = { ...result, ...(symbols.length ? { localization: symbols } : {}), ...(slice ? { slice } : {}) };
+          if ((symbols.length || slice) && Buffer.byteLength(canonical(projected)) <= this.cfg.spec.budget.maxToolOutputBytes)
+            return projected;
+        }
+        return result;
       }
       case "list_files": {
         keys(a, [], ["offset", "limit"]); const offset = a.offset ?? 0; const limit = a.limit ?? 100;
@@ -244,6 +292,12 @@ export class LocalGitHands implements Hands {
     }
   }
   async check(name: string): Promise<ProcessResult> {
+    if (this.cfg.testOverlays?.[name]) {
+      const tree = await this.tree();
+      const report = await this.isolatedCheck(name, await this.verificationCommit(tree), tree);
+      invariant(report.code !== null && !report.error, "test-only check could not execute on the scoped candidate");
+      return { code: report.code, stdout: report.stdout, stderr: report.stderr };
+    }
     const command = this.cfg.checks[name]; invariant(command, "unknown check");
     return runProcess(command, await this.ready(), [], this.signal, this.cfg.spec.budget.toolTimeoutMs,
       this.cfg.spec.budget.maxToolOutputBytes, undefined, this.writerContainment);
@@ -257,7 +311,7 @@ export class LocalGitHands implements Hands {
       if (end - i < 2) {
         // Preserve the existing single-check path and prerequisite build outputs.
         const name = names[i++]; let report: CheckReport;
-        if (this.cfg.spec.checks[name]?.negativeControls) {
+        if (this.cfg.spec.checks[name]?.negativeControls || this.cfg.spec.checks[name]?.traceTriage) {
           const tree = await this.tree(), commit = await this.verificationCommit(tree);
           report = await this.auditCheck(await this.isolatedCheck(name, commit, tree), commit, tree);
         } else report = { name, ...await this.check(name) };
@@ -301,6 +355,7 @@ export class LocalGitHands implements Hands {
     invariant(diagnostic !== undefined && input === witnessInput(spec, this.cfg.checks[name]),
       `unresolved fail-to-pass reproduction: ${name}`);
     return { schema: 1, base, input, diagnostic, exitCode: result.code!,
+      ...(this.cfg.testOverlays?.[name] ? { overlay: digest(this.cfg.testOverlays[name]) } : {}),
       report: this.store.artifact(JSON.parse(canonical(result))) };
   }
   private async auditCheck(report: CheckReport, commit: string, tree: string): Promise<CheckReport> {
@@ -310,7 +365,25 @@ export class LocalGitHands implements Hands {
     if (spec) {
       report.witnessVerdict = controlLock?.base === this.cfg.baseCommit &&
         controlLock?.input === witnessInput(spec, this.cfg.checks[report.name]) &&
+        controlLock?.overlay === (this.cfg.testOverlays?.[report.name] ? digest(this.cfg.testOverlays[report.name]) : undefined) &&
         provesGreen(spec, report) ? "PASS" : "FAIL";
+    }
+    if (check?.traceTriage && !checkPassed(report)) {
+      if (report.trace?.coverage === "COMPLETE") {
+        const baseTree = (await git(this.cfg, this.cfg.spec.project, ["rev-parse", this.cfg.baseCommit + "^{tree}"], this.signal)).trim();
+        const base = await this.isolatedCheck(report.name, this.cfg.baseCommit, baseTree);
+        if (checkPassed(base) && base.trace) {
+          const paths = (await git(this.cfg, this.cfg.spec.project, ["diff", "--name-only", "--no-renames", "-z",
+            baseTree, tree], this.signal)).split("\0").filter(Boolean);
+          report.traceTriage = classifyTrace(base.trace, report.trace, paths,
+            { baseTree, tree, command: this.cfg.checks[report.name], tracer: this.cfg.traceRunner,
+              env: Object.fromEntries((this.cfg.checks[report.name].envAllow ?? []).map(name => [name, process.env[name] ?? null])) });
+        } else {
+          report.traceTriage = { disposition: "unresolved", paths: [], identity: digest({ baseTree, tree, check: report.name }) };
+        }
+      } else {
+        report.traceTriage = { disposition: "incomplete", paths: [], identity: digest({ tree, check: report.name, trace: report.trace ?? null }) };
+      }
     }
     const controls = check?.negativeControls;
     if (!controls || !checkPassed(report)) return report;
@@ -348,8 +421,34 @@ export class LocalGitHands implements Hands {
         invariant(expectedTree !== tree, "negative control did not mutate candidate");
         report.tree = expectedTree;
       }
-      Object.assign(report, await runProcess(command, path, [], this.signal,
+      const overlay = this.cfg.testOverlays?.[name] ?? [];
+      if (overlay.length) {
+        for (const edit of overlay) {
+          let target = path;
+          for (const part of edit.target.split("/")) {
+            target = join(target, part);
+            try { invariant(!lstatSync(target).isSymbolicLink(), "symlink in verifier overlay"); }
+            catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+          }
+          mkdirSync(dirname(target), { recursive: true });
+          writeFileSync(target, edit.content, "utf8");
+          await git(this.cfg, path, ["--literal-pathspecs", "add", "-f", "--", edit.target], this.signal);
+        }
+        expectedTree = (await git(this.cfg, path, ["write-tree"], this.signal)).trim();
+      }
+      const trace = !control && this.cfg.spec.checks[name].traceTriage;
+      const runner = trace && this.cfg.traceRunner;
+      const output = join(temp, "check.strace");
+      const checked = runner ? { ...command, argv: [...runner.argv, ...traceArgs, "-o", output, "--", ...command.argv],
+        pins: [...runner.pins, ...command.pins] } : command;
+      Object.assign(report, await runProcess(checked, path, [], this.signal,
         this.cfg.spec.budget.toolTimeoutMs, this.cfg.spec.budget.maxToolOutputBytes, undefined, this.writerContainment));
+      if (trace) {
+        try {
+          report.trace = runner && lstatSync(output).size <= traceBudget ? parseCheckTrace(readFileSync(output, "utf8"), path) :
+            incompleteTrace(runner ? "trace output budget" : "trace runner unavailable");
+        } catch { report.trace = incompleteTrace("trace output unavailable"); }
+      }
       await git(this.cfg, path, ["add", "-A", "--", "."], this.signal);
       report.sourceUnchanged = (await git(this.cfg, path, ["write-tree"], this.signal)).trim() === expectedTree;
       if (!report.sourceUnchanged) report.error = "verifier mutated tracked source";
@@ -382,14 +481,49 @@ export class LocalGitHands implements Hands {
     for (const name of names) safePath(name);
     return names;
   }
+  /** Host staging from the last durable patch. Rename endpoints stay together. */
+  async partition(protectedPaths: string[]): Promise<{ fork: string; kept: string; evicted: { paths: string[]; patch: string }[] }> {
+    const path = await this.ready();
+    await this.tree();
+    const raw = (await git(this.cfg, path, ["diff", "--cached", "--name-status", "-M", "-z", this.baseTree!], this.signal))
+      .split("\0").filter(Boolean);
+    const keptPaths: string[] = [];
+    const evicted = [];
+    const difference = async (names: string[]) => this.store.artifact(names.length ?
+      await git(this.cfg, path, ["--literal-pathspecs", "diff", "--cached", "--no-ext-diff", "--no-renames",
+        "--binary", this.baseTree!, "--", ...names], this.signal) : "");
+    for (let i = 0; i < raw.length;) {
+      const action = raw[i++]!;
+      const end = i + (action.startsWith("R") ? 2 : 1);
+      const changed = raw.slice(i, end);
+      i = end;
+      invariant(changed.length > 0 && /^[AMDRT]/.test(action), "unrecognized staged pin delta");
+      for (const file of changed) {
+        safePath(file);
+        invariant(inScope(file, this.c.task.writeScope), "pin recovery patch exceeds recorded scope");
+      }
+      if (changed.some(file => protectedPaths.includes(file)))
+        evicted.push({ paths: changed, patch: await difference(changed) });
+      else keptPaths.push(...changed);
+    }
+    return { fork: this.baseTree!, kept: await difference(keptPaths), evicted };
+  }
   async snapshot(): Promise<string> {
     const path = await this.ready(); await this.tree();
     const names = (await git(this.cfg, path, ["diff", "--cached", "--no-renames", "--name-only", "-z", this.baseTree!], this.signal)).split("\0").filter(Boolean);
     for (const name of names) {
-      safePath(name); invariant(inScope(name, this.c.task.writeScope) && !isProtectedWorkspacePath(this.cfg.spec, name), `patch scope violation: ${name}`);
+      safePath(name); invariant(inScope(name, this.c.task.writeScope) && !this.protected(name), `patch scope violation: ${name}`);
       // A trusted check could have created a symlink; never accept it silently.
       try { invariant(!lstatSync(join(path, name)).isSymbolicLink(), "symlink patch forbidden"); }
       catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; }
+    }
+    const fixed = recipeEdits(this.store, this.cfg, this.c.task);
+    if (fixed?.length) {
+      invariant(names.every(name => fixed.some(edit => edit.path === name)), "recipe effect exceeds the declared slot paths");
+      for (const edit of fixed) {
+        const name = await this.pathFor(edit.path, false);
+        invariant(readFileSync(name).equals(Buffer.from(edit.text)), "recipe slot differs from its approved typed variant");
+      }
     }
     const patch = await git(this.cfg, path, ["diff", "--cached", "--no-ext-diff", "--no-renames", "--binary", this.baseTree!], this.signal);
     invariant(Buffer.byteLength(patch) <= this.cfg.spec.budget.maxPatchBytes, "patch exceeds budget"); return this.store.artifact(patch);

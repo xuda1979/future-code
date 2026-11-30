@@ -17,18 +17,23 @@ import type { CompletionProbe } from "./verifiedCompletion.ts";
 import type { ProjectKnowledge } from "./knowledge.ts";
 import { chargeOperationsRequest } from "../operations/actions.ts";
 import { leasedSource } from "../../long-project/crystallization/controller.ts";
+import type { CapabilityGrants } from "./capabilityBroker.ts";
 import type { CrystalState } from "../../long-project/crystallization/state.ts";
 
 export interface PatchArtifact { schema: 1; patchHash: string; summary: string; certifiedTree?: string }
 interface HostStateUpdate {
   schema: 1;
   id: string;
-  kind: "scope_expiry" | "inspection_receipt" | "compact_result";
+  kind: "scope_expiry" | "inspection_receipt" | "compact_result" | "capability_grant";
   fence: number;
   inputDigest: string;
   payload: Json;
 }
 export interface ThreadState {
+  pinRevision?: number;
+  compactAttempt?: string;
+  recipeApplied?: boolean;
+  capabilityGrants?: CapabilityGrants;
   hostUpdates?: HostStateUpdate[];
   publishedHostUpdates?: string[];
   lastFence?: number;
@@ -194,6 +199,34 @@ export class SessionJournal {
     return this.store.transaction(() => {
       this.assertLease(c);
       const row = this.store.db.prepare("SELECT * FROM agent_threads WHERE run=? AND task=?").get(c.runId, c.task.id);
+      const pinTable = this.store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='shared_pin_rebind'").get();
+      const pin = pinTable && this.store.db.prepare(
+        "SELECT * FROM shared_pin_rebind WHERE run=? AND task=? AND applied=0").get(c.runId, c.task.id);
+      if (pin) {
+        invariant((row?.state ?? null) === pin.prior_state && pin.task_hash === digest(c.task) && c.fence > pin.prior_fence,
+          "stale shared pin recovery checkpoint");
+        const previous = row ? this.store.readArtifact(row.state) as unknown as ThreadState : undefined;
+        const history = [...initial.history];
+        history.push({ role: "user", content: canonical({ hostStateUpdate: { schema: 1, kind: "pin_revision",
+          id: digest([c.runId, c.task.id, pin.revision, pin.receipt]), fence: c.fence, inputDigest: pin.delta,
+          payload: { revision: pin.revision, witness: pin.receipt } } }) });
+        const ids = new Set([...(previous?.pendingBatch ?? []), ...(previous?.pending ? [previous.pending.id] : [])]);
+        const pending = previous?.history.findLast(message => message.role === "assistant")?.calls
+          ?.filter(call => call.name === "run_job" && ids.has(call.id)) ?? [];
+        if (pending.length) history.push({ role: "assistant", content: "", calls: pending });
+        const state: ThreadState = { ...initial, history, pinRevision: pin.revision, patchHash: pin.delta,
+          turns: previous?.turns ?? 0, toolCalls: previous?.toolCalls ?? 0,
+          ...(pending.length ? { pendingBatch: pending.map(call => call.id) } : {}) };
+        const updated = this.store.artifact(json(state));
+        this.store.db.prepare(`INSERT INTO agent_threads VALUES(?,?,?,?,?,?)
+          ON CONFLICT(run,task) DO UPDATE SET binding=excluded.binding,fence=excluded.fence,state=excluded.state`)
+          .run(c.runId, c.task.id, binding, c.fence, row?.seq ?? 0, updated);
+        this.store.db.prepare("DELETE FROM agent_receipts WHERE run=? AND task=?").run(c.runId, c.task.id);
+        this.store.db.prepare("DELETE FROM agent_feedback WHERE run=? AND task=?").run(c.runId, c.task.id);
+        this.store.db.prepare("UPDATE shared_pin_rebind SET applied=1 WHERE run=? AND task=?").run(c.runId, c.task.id);
+        this.store.event("thread.pin_revision", { revision: pin.revision, priorState: pin.prior_state, fence: c.fence }, c.runId, c.task.id);
+        return { capsule: c, seq: row?.seq ?? 0, state };
+      }
       if (row) {
         invariant(row.fence <= c.fence, "thread fence regression");
         const state = this.store.readArtifact(row.state) as unknown as ThreadState;

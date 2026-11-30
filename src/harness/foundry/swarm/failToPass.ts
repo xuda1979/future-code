@@ -8,6 +8,7 @@ export interface FailToPassSpec {
   target: string;
   diagnostic?: { phase: "compile" | "elaboration"; path: string; symbol: string };
   runtimeAssertion?: string;
+  overlay?: { target: string; fixture: string }[];
 }
 type Diagnostic = NonNullable<FailToPassSpec["diagnostic"]> & { code: string };
 export interface RedWitness {
@@ -17,6 +18,7 @@ export interface RedWitness {
   report: string;
   exitCode: number;
   diagnostic: Diagnostic | null;
+  overlay?: string;
 }
 const marker = "F2P ";
 const isLabel = (value: unknown): value is string => typeof value === "string" &&

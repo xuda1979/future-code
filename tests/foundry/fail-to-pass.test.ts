@@ -33,3 +33,28 @@ for (const [value, verdict] of [[41, "FAIL"], [42, "PASS"], [43, "FAIL"]] as con
     }, setup);
   });
 }
+
+test("a pinned test-only overlay is reproduced before source admission and retained for both controls",
+  { skip: !supported }, async () => {
+    const { mkdirSync, writeFileSync } = await import("node:fs");
+    const { execFileSync } = await import("node:child_process");
+    const { join } = await import("node:path");
+    await fixture(async (store, cfg) => {
+      assert.ok(cfg.redWitnesses?.behavior.overlay);
+      assert.ok(cfg.spec.protectedPaths.includes("test/behavior.flag"));
+      const mock = scripted([() => reply("", [{ name: "write_file", arguments: { path: "src/a.txt", content: "42\n" } }]),
+        () => reply("candidate")]);
+      const run = await runSwarm(store, [task()], signal(), undefined, mock.fetcher) as any;
+      assert.equal(run.status, "PASS");
+      assert.ok((await integrateSwarm(store, run.id, signal())).checksHash);
+    }, spec => {
+      setup(spec);
+      mkdirSync(join(spec.project, "fixtures"));
+      writeFileSync(join(spec.project, "fixtures", "behavior.flag"), "approved overlay\n");
+      execFileSync("git", ["-C", spec.project, "add", "."]);
+      execFileSync("git", ["-C", spec.project, "-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-qm", "overlay"]);
+      spec.checks.behavior.failToPass!.overlay = [{ target: "test/behavior.flag", fixture: "fixtures/behavior.flag" }];
+      spec.checks.behavior.argv[2] = 'if(require("node:fs").readFileSync("test/behavior.flag","utf8").trim()!=="approved overlay")process.exit(5);' +
+        spec.checks.behavior.argv[2];
+    });
+  });

@@ -1,4 +1,5 @@
 import { invariant } from "../kernel.ts";
+import type { CheckTrace, TraceTriage } from "./traceEvidence.ts";
 import type { ProcessResult } from "./process.ts";
 
 export interface CheckReport extends Omit<ProcessResult, "code"> {
@@ -10,6 +11,8 @@ export interface CheckReport extends Omit<ProcessResult, "code"> {
   tree?: string;
   sourceUnchanged?: boolean;
   elapsedMs?: number;
+  trace?: CheckTrace;
+  traceTriage?: TraceTriage;
   witnessVerdict?: "PASS" | "FAIL";
   verifierAudit?: { verdict: "PASS" | "FAIL"; required: number;
     controls: { id: string; expectedExitCode: number; report: CheckReport }[] };

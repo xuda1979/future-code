@@ -122,6 +122,9 @@ export class Scheduler {
       // Physical isolation is per-task (LocalGitHands worktree); the conflict
       // check below is the only serialization point being relaxed.
       const racing = recipe.scheduling === "speculative-race";
+      const hasUnresolvedPins = !!this.store.db.prepare("SELECT 1 FROM shared_pin_serial WHERE run=? LIMIT 1").get(runId);
+      const pinConflict = hasUnresolvedPins ? this.store.db.prepare(
+        "SELECT 1 FROM shared_pin_serial WHERE run=? AND first=? AND second=?") : null;
       const leases: Lease[] = [];
       let derivedDrift = false;
       const authoritativeReady = (task: Task): boolean => {
@@ -148,6 +151,10 @@ export class Scheduler {
         for (const candidate of candidates) {
           const task = JSON.parse(candidate.spec) as Task;
           if (!authoritativeReady(task)) { derivedDrift = true; continue; }
+          if (pinConflict && active.some(other => {
+            const [first, second] = [task.id, other.id].sort();
+            return !!pinConflict.get(runId, first, second);
+          })) continue;
           if (!racing && active.some(other => snapshotReads
             ? conflicts(task.writeScope, other.writeScope)
             : accessConflicts(task, other))) continue;

@@ -17,11 +17,15 @@ import { surfaceObservation } from "../../surface/projection.ts";
 import { definitionsFor, HttpBrain } from "./model.ts";
 import { MAX_CONSECUTIVE_RESPONSE_REJECTIONS, type Turn } from "./response.ts";
 import { SessionJournal, type Thread } from "./session.ts";
-import { localGitBackend, type HandsBackend } from "./workspace.ts";
+import { git, localGitBackend, type Hands, type HandsBackend } from "./workspace.ts";
 import { toolEffectContract } from "./toolEffects.ts";
 import { executeToolBatch, nextToolBatch } from "./toolBatches.ts";
 import { requireAdmission, submitProposal } from "../proposals.ts";
 import { claimsForGoals, proposeClaim, proposeClaimConflict, type ClaimInput } from "../claims.ts";
+import { discoverPinFloor, discoveredPin, pinOwner } from "./sharedPins.ts";
+import { recipeEdits } from "./milestoneRecipes.ts";
+import { capabilityCards, validateGrantedCapability } from "./capabilityBroker.ts";
+import { applySharedPinRecovery, stageSharedPinRecovery } from "./pinRecovery.ts";
 import { validateToolProposal } from "./toolAdmission.ts";
 import { CohortBoard, type FindingInput } from "./cohorts.ts";
 import { performance } from "node:perf_hooks";
@@ -64,6 +68,7 @@ function outstanding(t: Thread): Call[] {
 }
 /** The model chooses tools, not leases or acceptance. Foundry remains the scheduler. */
 export class SwarmDriver implements Driver {
+  readonly leaseActive?: (lease: Lease) => boolean;
   readonly workerId: string; readonly verifierId: string;
   readonly journal: SessionJournal; readonly brain: HttpBrain;
   readonly store: Store; readonly cfg: PinnedSwarm; readonly backend: HandsBackend; readonly jobRpc?: JobRPC;
@@ -84,7 +89,11 @@ export class SwarmDriver implements Driver {
     this.cohorts = cfg.spec.coordination ? new CohortBoard(store, cfg, this.journal) : null;
     this.programme = cfg.spec.researchProgramme ? new ResearchProgramme(store, cfg.spec.researchProgramme) : null;
     const hasTheory = Object.values(cfg.spec.jobs ?? {}).some(j => j.research?.spec.schema === 2 && j.research.spec.theory);
-    if (this.cohorts || this.programme || this.knowledge || hasTheory || cfg.spec.crystallization) this.accepted = (c, artifact, artifactHash, evidenceHash) => {
+    if (cfg.spec.sharedContractPins) this.leaseActive = lease => {
+      const active = store.db.prepare("SELECT fence,status FROM tasks WHERE run=? AND id=?").get(lease.runId, lease.taskId);
+      return active?.fence === lease.fence && active.status === "RUNNING";
+    };
+    if (this.cohorts || this.programme || this.knowledge || hasTheory || cfg.spec.crystallization || cfg.spec.sharedContractPins) this.accepted = (c, artifact, artifactHash, evidenceHash) => {
       if (hasTheory) assertTheoryAcceptance(store, cfg, c);
       this.cohorts?.accepted(c, artifact, artifactHash, evidenceHash);
       if (this.programme) {
@@ -92,6 +101,10 @@ export class SwarmDriver implements Driver {
         this.programme.accepted(c, artifactHash, evidenceHash, Object.fromEntries(Object.entries(cfg.spec.jobs ?? {}).map(([name, job]) => [name, job.research?.provides ?? name])));
       }
       this.knowledge?.accepted(c, artifact, artifactHash, evidenceHash);
+      if (cfg.spec.sharedContractPins) {
+        store.db.prepare("UPDATE shared_pin_owners SET evidence=? WHERE run=? AND owner=? AND evidence IS NULL")
+          .run(evidenceHash, c.runId, c.task.id);
+      }
       if (cfg.spec.crystallization && c.task.crystallization) {
         store.event("crystallization.freeze", { binding: crystalBinding(c), mode: cfg.spec.crystallization.mode,
           artifactHash, evidenceHash, decidability: rootDecidability(cfg) }, c.runId, c.task.id);
@@ -111,10 +124,11 @@ export class SwarmDriver implements Driver {
     const pinnedProfile = this.cfg.spec.agents[c.task.agent ?? this.cfg.spec.defaultAgent]; invariant(pinnedProfile, "unknown agent profile");
     const closure = pinnedProfile.completionPolicy === "hard-goal-handoff"
       ? new ClosureEpisode(this.journal, c, this.cfg, pinnedProfile, this.backend) : null;
-    if (closure) validateSwarmTasks(this.cfg.spec, [c.task]);
+    const ownedPin = this.cfg.spec.sharedContractPins ? pinOwner(this.store, c.runId, c.task.id) : undefined;
+    if (closure) validateSwarmTasks(this.cfg.spec, [c.task], ownedPin ? new Map([[c.task.id, ownedPin]]) : undefined);
     const profile = closure ? { ...pinnedProfile, checks: pinnedProfile.checks.filter(name =>
       checkVisibility(this.cfg.spec, name) === "worker_visible") } : pinnedProfile;
-    const canSpawn = profile.tools.includes("spawn_tasks") && !!this.cfg.spec.supervision?.dynamicDAG;
+    const canSpawn = !ownedPin && profile.tools.includes("spawn_tasks") && !!this.cfg.spec.supervision?.dynamicDAG;
     const admittedContext = schedulerNode(this.store, c.runId, c.task.id)?.budget ?? this.store.recipe(c.recipeHash).contextBytes;
     const theoretical = theoryTaskContext(this.store, this.cfg, c, Math.floor(admittedContext / 2));
     const t = this.journal.open(c, { history: [{ role: "user", content: canonical({
@@ -123,7 +137,7 @@ export class SwarmDriver implements Driver {
         sourceAttention: { focus: c.task.crystallization.focus, check: c.task.crystallization.check,
           instruction: "Search and list show this focus. Child tasks must carry a parent acceptance item in a smaller scope." },
       } : {}),
-      ...(this.operations ? { capabilities: Object.fromEntries((profile.capabilities ?? []).map(name => {
+      ...(this.operations && !this.cfg.spec.capabilityBroker ? { capabilities: Object.fromEntries((profile.capabilities ?? []).map(name => {
         const { adapter, ...contract } = this.cfg.operations!.policy.capabilities[name];
         return [name, contract];
       })) } : {}),
@@ -166,7 +180,16 @@ export class SwarmDriver implements Driver {
         "Do not edit harness infrastructure outside the declared task scope." }) }],
       turns: 0, toolCalls: 0, patchHash: null, pending: null, output: null, feedbackHash: null,
       contextLimit: admittedContext });
+    if (this.cfg.spec.capabilityBroker && profile.capabilities?.length && t.state.capabilityGrants?.fence !== c.fence) {
+      const cards = capabilityCards(this.cfg, c, profile, c.task.goal);
+      const carried = t.state.capabilityGrants?.cards ?? [];
+      t.state.capabilityGrants = { fence: c.fence,
+        cards: [...new Map([...carried, ...cards].map(card => [card.name, card])).values()],
+        refreshes: t.state.capabilityGrants?.refreshes ?? 0 };
+      this.journal.queueHostUpdate(t, "capability_grant", digest(this.cfg.capabilityIndex ?? []), toJson({ cards }));
+    }
     if (closure) {
+      if (t.state.pinRevision) closure.rebindPins(t.state.pinRevision);
       const repair = closure.startRepair();
       if (repair && t.state.closureRepairId !== repair.id) {
         t.state.closureRepairId = repair.id;
@@ -235,7 +258,8 @@ export class SwarmDriver implements Driver {
         "DEBUGGING_BRANCH_TIMEOUT: diagnostic trajectory exceeded its pinned wall-clock budget; retain evidence and change strategy")),
       Math.max(0, deadline - Date.now()));
     };
-    const hands = this.backend.open(this.store, this.cfg, c, profile, signal, t.state.patchHash);
+    const declaredEdits = recipeEdits(this.store, this.cfg, c.task);
+    let hands = this.backend.open(this.store, this.cfg, c, profile, signal, t.state.patchHash);
     // Long-horizon invariant ratchet (FUTURE_CODE_LH_FLAGS=invariant_ratchet):
     // deterministic <200ms checks appended at context retirement (v3 mode);
     // zero standing prompt tokens, bounded provenance trace only on trip.
@@ -267,7 +291,13 @@ export class SwarmDriver implements Driver {
         call.name === "propose_conflict" ? "CONFLICT" : "TOOL_CALL";
       const proposal = submitProposal(this.store, kind, call, c, `agent:${c.task.agent ?? this.cfg.spec.defaultAgent}:turn:${t.state.turns}`);
       requireAdmission(this.store, proposal, value => {
-        validateToolProposal(c, this.cfg, profile, value);
+        validateToolProposal(c, this.cfg, profile, value, this.cfg.spec.sharedContractPins ?
+          path => discoveredPin(this.store, c, path) : undefined, ownedPin);
+        if (ownedPin) invariant(!["spawn_tasks", "invoke_capability"].includes(value.name), "pin owners have one exact workspace authority");
+        if (declaredEdits?.length) invariant(!["write_file", "edit_file", "delete_file", "spawn_tasks"].includes(value.name),
+          "declared recipe source edits are fixed for this variant");
+        if (this.cfg.spec.capabilityBroker && value.name === "invoke_capability")
+          validateGrantedCapability(this.cfg, c, profile, t.state.capabilityGrants, value.arguments);
         admitDecisionCall(t.state, value);
         admitDebuggingCall(t.state, this.cfg, value);
         crystal?.admit(value);
@@ -327,6 +357,77 @@ export class SwarmDriver implements Driver {
       t.state.output = artifact;
       this.journal.checkpoint(t, "worker.output", artifact);
       return true;
+    };
+    const tryCompact = async (): Promise<boolean> => {
+      const rule = this.cfg.spec.compactRouting;
+      if (!rule || (!t.state.compactAttempt && t.state.toolCalls + 3 > budget.maxToolCalls) ||
+          !profile.tools.includes("read_file") || !profile.tools.includes("edit_file") ||
+          !profile.tools.includes("run_check") || !profile.checks.includes(rule.check)) return false;
+      const observation = t.state.decisions?.measurements[rule.check];
+      if (!observation || observation.code === 0 || observation.inputKey !== diagnosticInputKey(t.state) ||
+          !this.journal.ownsReceipt(c, observation.receipt)) return false;
+      if (crystal?.mode === "enforce" && !crystal.binding.focus.some(prefix =>
+        prefix === rule.path || rule.path.startsWith(prefix + "/"))) return false;
+      const edit = { id: "host-compact-edit", name: "edit_file", arguments: { path: rule.path, oldText: "placeholder", newText: "" } };
+      try {
+        validateToolProposal(c, this.cfg, profile, edit, this.cfg.spec.sharedContractPins ?
+          path => discoveredPin(this.store, c, path) : undefined, ownedPin);
+        this.journal.assertWorkerOpen(c);
+      } catch { return false; }
+      const material = digest({ rule, patch: t.state.patchHash, observation: observation.receipt });
+      const sideStep = 1_000_000 + t.state.turns;
+      const retry = t.state.compactAttempt === material;
+      if (t.state.compactAttempt && (!retry || !this.journal.hasReply(c, sideStep))) return false;
+      if (!retry) {
+        t.state.compactAttempt = material;
+        t.state.toolCalls += 3;
+        this.journal.checkpoint(t, "compact.intent", { material, rule, sideStep, fence: c.fence });
+      }
+      let staged: Hands | undefined;
+      try {
+        const read = await timedTool(() => hands.tool({ id: "host-compact-read", name: "read_file",
+          arguments: { path: rule.path, start: 1, lines: 100 } })) as { content?: unknown };
+        if (typeof read.content !== "string" || Buffer.byteLength(read.content) > 4096) return false;
+        const source = read.content;
+        const endpoint = { ...this.cfg.spec.agents[rule.agent], tools: [],
+          system: "Produce one mechanical edit to the supplied source for the named failing check. Return only a JSON object with oldText and newText." } as typeof profile;
+        const reply = await this.brain.next(c, endpoint, [{ role: "user", content: canonical({
+          path: rule.path, check: rule.check, code: observation.code, source,
+        }) }], { ...budget, maxOutputTokens: Math.min(budget.maxOutputTokens, 512) }, Math.min(limit, 8192), signal, sideStep);
+        if (reply.turn.rejection || reply.turn.message.calls?.length) return false;
+        const output = JSON.parse(reply.turn.message.content) as { oldText?: unknown; newText?: unknown };
+        keys(output, ["oldText", "newText"]);
+        if (typeof output.oldText !== "string" || typeof output.newText !== "string" || !output.oldText ||
+            output.oldText === output.newText || output.newText.length > 4096 ||
+            source.split(output.oldText).length !== 2) return false;
+        this.journal.assertWorkerOpen(c);
+        edit.arguments.oldText = output.oldText; edit.arguments.newText = output.newText;
+        delete t.state.completionProbe;
+        this.journal.checkpoint(t, "compact.effect", { material, state: "staged" });
+        staged = this.backend.open(this.store, this.cfg, c, profile, signal, t.state.patchHash);
+        await timedTool(() => staged!.tool(edit));
+        const patchHash = await staged.snapshot();
+        const check = { id: "host-compact-check", name: "run_check", arguments: { name: rule.check } };
+        const result = await timedTool(() => staged!.tool(check));
+        const record = result as { code?: number; error?: unknown } | null;
+        if (record?.code !== 0 || record.error || await staged.snapshot() !== patchHash) return false;
+        signal.throwIfAborted(); this.journal.assertWorkerOpen(c);
+        t.state.patchHash = patchHash;
+        const receipt = this.journal.receipt(c, result);
+        recordDiagnostic(t, this.journal, this.cfg, check, result, receipt, patchHash, true);
+        this.journal.queueHostUpdate(t, "compact_result", material, toJson({ path: rule.path, check: rule.check, receipt, patchHash }));
+        const old = hands;
+        hands = staged;
+        staged = undefined;
+        await old.dispose();
+        this.journal.flushHostUpdates(t);
+        return true;
+      } catch (error) {
+        signal.throwIfAborted();
+        if (error instanceof DeferredAttemptError) throw error;
+        this.journal.checkpoint(t, "compact.unresolved", { material });
+        return false;
+      } finally { await staged?.dispose(); }
     };
     const tryVerifiedCompletion = async (): Promise<boolean> => {
       // These authorities have independent mutable evidence beyond the small
@@ -462,6 +563,20 @@ export class SwarmDriver implements Driver {
     invariant(Number.isSafeInteger(limit) && limit > 0 &&
       limit <= this.store.contract().limits.contextBytes, "invalid durable context limit");
     try {
+      if (declaredEdits?.length && !t.state.recipeApplied) {
+        invariant(t.state.toolCalls + declaredEdits.length <= budget.maxToolCalls, "declared recipe exceeds the tool budget");
+        for (const edit of declaredEdits) {
+          const call = { id: "declared-recipe-slot", name: "write_file", arguments: { path: edit.path, content: edit.text } };
+          validateToolProposal(c, this.cfg, profile, call, this.cfg.spec.sharedContractPins ?
+            path => discoveredPin(this.store, c, path) : undefined, ownedPin);
+          await hands.tool(call);
+        }
+        this.journal.assertWorkerOpen(c);
+        t.state.toolCalls += declaredEdits.length;
+        t.state.patchHash = await hands.snapshot();
+        t.state.recipeApplied = true;
+        this.journal.checkpoint(t, "recipe.variant.staged", { variant: c.task.recipeVariant!, patchHash: t.state.patchHash });
+      }
       enforceDebugging();
       if (t.state.pending?.name === "run_check") {
         const name = t.state.pending.arguments.name as string;
@@ -531,19 +646,47 @@ export class SwarmDriver implements Driver {
                   }
                   validateSwarmTasks(this.cfg.spec, children);
                 }
-                if (crystal && !this.store.db.prepare("SELECT 1 FROM spawn_requests WHERE run=? AND parent=? AND request_key=?")
-                  .get(c.runId, c.task.id, call.id)) crystal.split(children);
+                const priorSpawn = this.store.db.prepare("SELECT 1 FROM spawn_requests WHERE run=? AND parent=? AND request_key=?")
+                  .get(c.runId, c.task.id, call.id);
+                if (crystal && !priorSpawn) crystal.split(children);
+                const pinPolicy = this.cfg.spec.sharedContractPins;
+                let floor: Awaited<ReturnType<typeof discoverPinFloor>> | undefined;
+                let graphVersion: number | undefined;
+                let stagedRecovery: Awaited<ReturnType<typeof stageSharedPinRecovery>> | undefined;
+                if (pinPolicy && !priorSpawn) {
+                  invariant(hands.forkTree, "shared pins require a trusted fork tree");
+                  graphVersion = Number(this.store.db.prepare("SELECT graph_version FROM runs WHERE id=?").get(c.runId)!.graph_version);
+                  const peers = this.store.db.prepare(`SELECT t.spec FROM spawn_edges e JOIN tasks t ON t.run=e.run AND t.id=e.child
+                    WHERE e.run=? AND e.parent=? ORDER BY t.id`).all(c.runId, c.task.id).map(row => JSON.parse(row.spec) as Task);
+                  floor = await discoverPinFloor((args, max) => git(this.cfg, this.cfg.spec.project, args, signal, undefined, max),
+                    await hands.forkTree(), [...peers, ...children].sort((a, b) => a.id.localeCompare(b.id)), pinPolicy);
+                  stagedRecovery = await stageSharedPinRecovery(this.store, this.cfg, c.runId, graphVersion, floor, signal, c.task.id);
+                }
                 const reason = `Spawned ${children.length} child task(s); parent resumes after independent verification`;
                 const spawned = spawnTasks(this.store, c, call.id, digest(call.arguments), children, policy,
                   Date.now(), { reason, wakeAt: Date.now(), measurement: {
                     tokens: this.journal.usage(c.runId, c.task.id, c.fence).tokens, costUsd: null,
-                  } }, () => assertResearchFrontierExpansion(this.store, this.cfg, c.runId, children));
+                  } }, () => {
+                    assertResearchFrontierExpansion(this.store, this.cfg, c.runId, children);
+                    if (floor && stagedRecovery && graphVersion !== undefined)
+                      applySharedPinRecovery(this.store, c.runId, c.task.id, graphVersion, floor, stagedRecovery);
+                  });
                 if (!spawned.complete) {
                   invariant(spawned.parentDeferred, "spawn admission did not durably yield parent");
                   throw new PersistedDeferredAttemptError("spawn", Date.now(), reason);
                 }
                 result = { childIds: spawned.childIds, verified: spawned.dependencies };
+              } else if (call.name === "search_capabilities") {
+                const grants = t.state.capabilityGrants;
+                const cap = this.cfg.spec.capabilityBroker;
+                invariant(cap && grants?.fence === c.fence && grants.refreshes < cap.maxRefreshes, "capability refresh budget reached");
+                const cards = capabilityCards(this.cfg, c, profile, call.arguments.query as string);
+                grants.cards = [...new Map([...grants.cards, ...cards].map(card => [card.name, card])).values()];
+                grants.refreshes++;
+                result = toJson({ cards });
               } else if (call.name === "invoke_capability") {
+                if (this.cfg.spec.capabilityBroker)
+                  validateGrantedCapability(this.cfg, c, profile, t.state.capabilityGrants, call.arguments);
                 invariant(this.operations, "operations not configured");
                 result = await timedTool(() => this.operations!.invoke(c, call.arguments.name as string,
                   call.arguments.input, profile.capabilities ?? [], signal));
@@ -861,6 +1004,7 @@ export class SwarmDriver implements Driver {
         // drained. Only now may an explicitly configured profile omit a NEW
         // model acknowledgment after the full independent verifier succeeds.
         if (profile.completionPolicy === "verified-checks" && await tryVerifiedCompletion()) continue;
+        if (await tryCompact()) continue;
         if (t.state.turns >= budget.maxTurns) throw new FatalAttemptError("THREAD_TURN_BUDGET_EXHAUSTED");
         if (this.knowledge && profile.tools.includes("read_knowledge") && Math.floor(limit / 4) >= 1024) {
           // Refresh only AFTER replay and at a complete tool boundary. The

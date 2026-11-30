@@ -64,6 +64,7 @@ export interface SpawnPolicy {
   maxSpawnedTasks: number;
 }
 export interface Task {
+  recipeVariant?: string;
   id: string;
   /** Optional pinned swarm roster member; ignored by generic command drivers. */
   agent?: string;
@@ -154,6 +155,8 @@ export interface FailureOptions {
   fingerprint?: string;
 }
 export interface Driver {
+  /** Optional guard for profiles that can revoke running leases during graph revision. */
+  leaseActive?: (lease: Lease) => boolean;
   verifierId: string;
   workerId: string;
   /** Honor cancellation. The command adapter kills the child's process group. */

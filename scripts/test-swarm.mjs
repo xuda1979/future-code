@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 const cwd = fileURLToPath(new URL("../", import.meta.url));
 const result = spawnSync(process.execPath, ["--experimental-strip-types", "--test",
   "tests/foundry/closure-episode.test.ts", "tests/foundry/crystallization.test.ts",
+  "tests/foundry/shared-pins.test.ts", "tests/foundry/trace-evidence.test.ts", "tests/foundry/v2-11-rollout.test.ts",
   "tests/foundry/fail-to-pass.test.ts", "tests/foundry/host-updates.test.ts",
   "tests/foundry/job-availability.test.ts", "tests/foundry/verified-completion.test.ts",
   "tests/foundry/productivity.test.ts", "tests/foundry/swarm.test.ts", "tests/foundry/swarm-http.test.ts",

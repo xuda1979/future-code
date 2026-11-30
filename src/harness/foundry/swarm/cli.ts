@@ -1,3 +1,4 @@
+import { registerMilestoneRecipe } from "./milestoneRecipes.ts";
 import { researchStrategySnapshot } from "./researchStrategy.ts";
 import { rebuildResearchAssignments } from "../researchAssignments.ts";
 import { compareResearchStrategies, validateResearchComparison } from "../researchEvaluation.ts";
@@ -84,15 +85,15 @@ function file(path: string): any { invariant(statSync(path).size <= 32 * 1024 * 
 export async function handleSwarm(argv: string[], signal: AbortSignal = new AbortController().signal, onProgress: HealthObserver = r => console.error(formatHealth(r))): Promise<Json> {
   if (argv[0] === "operations") return handleOperations(argv.slice(1), signal);
   const cmd = argv[0] ?? "help"; if (cmd === "help") return { help };
-  const opts = new Map<string, string>(); const allowed = new Set(["--root", "--spec", "--tasks", "--run", "--task", "--after", "--task-after", "--hash", "--offset", "--length", "--objective", "--goal", "--job-key", "--resolution", "--allow-exec", "--supersede", "--claim", "--version", "--reason", "--evidence", "--finding", "--memory-kind", "--before", "--patch", "--failure-signature", "--limit", "--query", "--phase", "--file", "--id", "--kind", "--trigger", "--conditions", "--source", "--tags"]);
+  const opts = new Map<string, string>(); const allowed = new Set(["--root", "--spec", "--tasks", "--run", "--task", "--after", "--task-after", "--hash", "--offset", "--length", "--objective", "--goal", "--intake", "--recipe-variant", "--job-key", "--resolution", "--allow-exec", "--supersede", "--claim", "--version", "--reason", "--evidence", "--finding", "--memory-kind", "--before", "--patch", "--failure-signature", "--limit", "--query", "--phase", "--file", "--id", "--kind", "--trigger", "--conditions", "--source", "--tags"]);
   for (let i = 1; i < argv.length; i++) {
     const k = argv[i]; invariant(allowed.has(k) && !opts.has(k), `unknown/duplicate option ${k}`);
     if (k === "--allow-exec" || k === "--supersede") opts.set(k, "true");
     else { const v = argv[++i]; invariant(v && !v.startsWith("--"), `missing ${k}`); opts.set(k, v); }
   }
   const need = (k: string) => { const value = opts.get(k); invariant(value, `required ${k}`); return value; };
-  invariant(["init", "run", "resume", "supervise", "objective", "episode", "reflection", "recommend", "status", "workflow", "receipt", "events", "crystallization", "memory", "memory-rebuild", "job-reconcile", "job-events", "job-cancel", "integrate", "claims", "claim-revalidation-task", "claim-retract", "claim-adjudicate", "knowledge", "knowledge-retract", "knowledge-certificate", "knowledge-index-rebuild", "research-strategy", "research-strategy-rebuild", "research-compare", "experience", "experience-import", "experience-export", "experience-retire", "teach"].includes(cmd), "unknown swarm command");
-  if (["init", "run", "resume", "supervise", "job-reconcile", "job-cancel", "integrate", "claim-retract", "claim-adjudicate", "knowledge-retract", "knowledge-index-rebuild", "research-strategy-rebuild", "research-compare", "experience-import", "experience-retire", "teach"].includes(cmd)) need("--allow-exec");
+  invariant(["init", "run", "resume", "supervise", "objective", "episode", "reflection", "recommend", "recipe-admit", "status", "workflow", "receipt", "events", "crystallization", "memory", "memory-rebuild", "job-reconcile", "job-events", "job-cancel", "integrate", "claims", "claim-revalidation-task", "claim-retract", "claim-adjudicate", "knowledge", "knowledge-retract", "knowledge-certificate", "knowledge-index-rebuild", "research-strategy", "research-strategy-rebuild", "research-compare", "experience", "experience-import", "experience-export", "experience-retire", "teach"].includes(cmd), "unknown swarm command");
+  if (["init", "run", "resume", "supervise", "recipe-admit", "job-reconcile", "job-cancel", "integrate", "claim-retract", "claim-adjudicate", "knowledge-retract", "knowledge-index-rebuild", "research-strategy-rebuild", "research-compare", "experience-import", "experience-retire", "teach"].includes(cmd)) need("--allow-exec");
   const store = await Store.open(opts.get("--root") ?? resolve(".future-code", "swarm"));
   try {
     switch (cmd) {
@@ -105,8 +106,11 @@ export async function handleSwarm(argv: string[], signal: AbortSignal = new Abor
         return await superviseSwarm(store, { id: need("--objective"),
           ...(goalPath ? { goal: readFileSync(goalPath, "utf8") } : {}),
           ...(opts.has("--tasks") ? { tasks: file(need("--tasks")) as Task[] } : {}),
+          ...(opts.has("--intake") ? { intake: file(need("--intake")) } : {}),
+          ...(opts.has("--recipe-variant") ? { recipe: file(need("--recipe-variant")) } : {}),
           ...(opts.has("--supersede") ? { supersede: true } : {}) }, signal, onProgress);
       }
+      case "recipe-admit": return { receipt: await registerMilestoneRecipe(store, loadSwarm(store), file(need("--spec")), signal) };
       case "objective": return objectiveStatus(store, need("--objective"));
       case "episode": return readObjectiveEpisode(store, need("--objective"));
       case "crystallization": {

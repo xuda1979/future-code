@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { canonical, digest, invariant } from "../kernel.ts";
 import { invoke } from "../commands.ts";
 import { DeferredAttemptError } from "../continuation.ts";
@@ -7,7 +7,7 @@ import type { Capsule, Json, Verification } from "../types.ts";
 import type { Store } from "../store.ts";
 import { permittedChecks, type AgentProfile, type PinnedSwarm } from "./config.ts";
 import type { Call } from "./context.ts";
-import { orderedTasks, patchText, readPatchArtifact, verifyPatch, type Hands, type HandsBackend, type WorkspaceBatchResult } from "./workspace.ts";
+import { localGitBackend, orderedTasks, patchText, readPatchArtifact, verifyPatch, type Hands, type HandsBackend, type WorkspaceBatchResult } from "./workspace.ts";
 
 interface WorkerReply { ok: boolean; result?: Json; patch?: string; error?: string }
 interface WorkerLease { worker: string; workspace: string; deadline: number }
@@ -162,6 +162,7 @@ class RemoteHands implements Hands {
         : patchText(this.store, this.restorePatch, this.cfg.spec.budget.maxPatchBytes),
       task: { writeScope: this.c.task.writeScope, readScope: this.c.task.readScope ?? [] },
       protectedPaths: this.cfg.spec.protectedPaths, allowedChecks: permittedChecks(this.profile),
+      ...(this.profile.completionPolicy === "hard-goal-handoff" ? { requireWriterClosure: true } : {}),
       allowedProbes: Object.fromEntries((this.profile.probes ?? []).map(name => [name,
         this.cfg.spec.checks[name]!.probeTimeoutMs!])),
       limits: { toolTimeoutMs: this.cfg.spec.budget.toolTimeoutMs,
@@ -170,7 +171,10 @@ class RemoteHands implements Hands {
     // A successful workspace prepare proves reachability only. Do not clear a
     // durable RPC-failure streak until useful tool/snapshot traffic succeeds;
     // otherwise prepare -> tool-failure loops can keep a broken host healthy forever.
-    invariant(reply.ok, reply.error ?? "remote worker prepare failed"); this.prepared = true;
+    invariant(reply.ok, reply.error ?? "remote worker prepare failed");
+    invariant(this.profile.completionPolicy !== "hard-goal-handoff" ||
+      (reply.result as any)?.capabilities?.writerClosure === 1, "remote worker did not prove writer containment");
+    this.prepared = true;
     this.supportsBatch = (reply.result as any)?.capabilities?.workspaceBatch === 1;
     this.supportsSourceScopes = (reply.result as any)?.capabilities?.sourceScopes === 1;
   }
@@ -266,6 +270,18 @@ class RemoteHands implements Hands {
       return this.restorePatch;
     });
   }
+  certify(): Promise<{ tree: string; patchHash: string }> {
+    return this.exclusive(async () => {
+      const lease = this.ensureLease();
+      await this.prepare(lease);
+      const reply = await this.rpc(lease, { schema: 1, op: "certify", workspace: lease.workspace });
+      const seal = reply.result as { workspace?: string; tree?: string; patch?: string; backend?: string } | null;
+      invariant(reply.ok && typeof reply.patch === "string" && seal?.workspace === lease.workspace &&
+        seal.backend === "pid_namespace" && typeof seal.tree === "string" && /^[a-f0-9]{40,64}$/.test(seal.tree) &&
+        seal.patch === createHash("sha256").update(reply.patch).digest("hex"), "invalid remote writer closure proof");
+      return { tree: seal.tree, patchHash: this.savePatch(reply) };
+    });
+  }
   async dispose(): Promise<void> {
     this.closed = true; await this.tail;
     if (this.lease) {
@@ -283,6 +299,7 @@ class RemoteHands implements Hands {
 export const remoteWorkerFleetBackend: HandsBackend = {
   id: "remote-worker-fleet-v1",
   open: (store, cfg, c, profile, signal, restore) => new RemoteHands(store, cfg, c, profile, signal, restore),
+  verifyCertified: localGitBackend.verifyCertified,
   verify: (store: Store, cfg: PinnedSwarm, c: Capsule, artifact: Json, signal: AbortSignal): Promise<Verification> =>
     verifyPatch(store, cfg, c, artifact, signal),
 };

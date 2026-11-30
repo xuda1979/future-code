@@ -330,3 +330,20 @@ print(json.dumps({"peak": peak, "executed": executed}))
 `, endpoint], { encoding: "utf8" }));
   assert.deepEqual(result, { peak: 4, executed: 9 });
 });
+
+test("a contained remote hard goal seals independently with no extra provider acknowledgement", async t => {
+  const { spawnSync } = await import("node:child_process");
+  const { writerNamespaceArgs } = await import("../../src/harness/foundry/swarm/process.ts");
+  if (process.platform !== "linux" || spawnSync("unshare", [...writerNamespaceArgs,
+    "/bin/sh", "-c", 'test "$$" -eq 1'], { stdio: "ignore" }).status !== 0) {
+    t.skip("PID namespaces unavailable"); return;
+  }
+  let f: Fleet;
+  await fixture(async (s) => {
+    const mock = scripted([() => reply("", [write("candidate"), { id: "goal", name: "run_check", arguments: { name: "behavior" } }])]);
+    const result = await runSwarm(s, [{ ...task(), closure: { hardGoalPredicateId: "behavior" } }], signal(), undefined, mock.fetcher) as any;
+    assert.equal(result.status, "PASS");
+    assert.equal(mock.bodies.length, 1);
+    assert.equal(rpcs(f!).filter(rpc => rpc.op === "certify").length, 1);
+  }, spec => { spec.agents.coder.completionPolicy = "hard-goal-handoff"; f = fleet(spec); });
+});

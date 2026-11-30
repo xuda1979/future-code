@@ -28,6 +28,7 @@ interface EpisodeState {
   privateReports: string[];
   holdouts?: Record<string, { generation: number; report?: string }>;
   verifyGeneration?: number;
+  pinRevision?: number;
   verifyIntent?: { generation: number; input: string };
   verifyReturn?: { input: string; receipt: string };
   holdoutRepair?: { check: string; candidate: string; redReceipt: string };
@@ -85,6 +86,20 @@ export class ClosureEpisode {
     });
   }
 
+  rebindPins(revision: number): void {
+    const state = this.read();
+    if ((state.pinRevision ?? 0) >= revision || state.phase === "blocked") return;
+    this.update(s => {
+      s.pinRevision = revision;
+      s.phase = "working";
+      s.candidate = null;
+      s.preparedPasses = {};
+      delete s.verified;
+      delete s.verifyIntent;
+      delete s.verifyReturn;
+      delete s.repair;
+    }, "closure.pin_revision");
+  }
   requiredVisible(): string[] {
     return [...new Set([this.c.task.closure!.hardGoalPredicateId!, ...this.read().failures])]
       .filter(name => checkVisibility(this.cfg.spec, name) === "worker_visible");
@@ -211,6 +226,7 @@ export class ClosureEpisode {
 
   private isDefect(report: CheckReport): boolean {
     const policy = this.cfg.spec.checks[report.name];
+    if (policy?.traceTriage === "enforce" && report.traceTriage?.disposition === "suspected_flake") return false;
     return report.sourceUnchanged === true && report.code !== null && !report.error &&
       !!policy?.candidateDefectExitCodes?.includes(report.code);
   }

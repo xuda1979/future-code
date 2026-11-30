@@ -108,6 +108,7 @@ export function validateTasks(c: Contract, tasks: Task[]): void {
         if (value !== undefined) invariant(Number.isSafeInteger(value) && value > 0, `invalid task ${kind} limit`);
       }
     }
+    if (t.recipeVariant !== undefined) invariant(/^[a-f0-9]{64}$/.test(t.recipeVariant), "invalid recipe variant binding");
     if (t.closure !== undefined) {
       // Additive contract-closure envelope (FC-Convergent Layer 1). Optional;
       // absent for every legacy task. Bounded so a malformed envelope fails at

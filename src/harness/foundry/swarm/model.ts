@@ -96,7 +96,14 @@ export const definitions: ToolDefinition[] = [
 ];
 const legacyDefinitions = definitions.map(definition => definition.name === "search_files" ? legacySearch : definition);
 export function definitionsFor(cfg: PinnedSwarm): ToolDefinition[] {
-  return cfg.sourceSearchVersion === 2 ? definitions : legacyDefinitions;
+  const catalog = cfg.sourceSearchVersion === 2 ? definitions : legacyDefinitions;
+  if (!cfg.spec.capabilityBroker) return catalog;
+  return [...catalog.map(tool => tool.name === "invoke_capability" ? def("invoke_capability",
+    "Invoke a catalog card admitted for this task. Include its exact version and binding.", {
+      name: string, input: {}, version: string, binding: string,
+    }, ["name", "input", "version", "binding"]) : tool),
+    def("search_capabilities", "Search approved, scoped capability cards by exact name or purpose.",
+      { query: { type: "string", minLength: 1, maxLength: 160 } }, ["query"])];
 }
 const asJson = (x: unknown): Json => JSON.parse(canonical(x));
 export function requestBody(profile: AgentProfile, history: Message[], budget: SwarmBudget, catalog = definitions): Json {

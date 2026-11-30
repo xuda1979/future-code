@@ -12,11 +12,14 @@ import { validateExperimentPipelines, type ExperimentPolicy } from "./experiment
 import { resolveEvidencePack, type EvidencePackSelection } from "../projectPack.ts";
 import { validateOperations, type OperationsPolicy, type PinnedOperations } from "../operations/contracts.ts";
 import { validateWitness, type FailToPassSpec, type RedWitness } from "./failToPass.ts";
+import type { IntakeDefault } from "./intake.ts";
+import type { RepositoryPolicy } from "./repositoryEvidence.ts";
+import type { CapabilityCard } from "./capabilityBroker.ts";
 import { structuralPin } from "./sharedPins.ts";
 import type { WriterContainment } from "./process.ts";
 import { crystalPolicy, type CrystallizationPolicy } from "../../long-project/crystallization/policy.ts";
 
-export const TOOLS = ["list_files", "read_file", "search_files", "write_file", "edit_file", "delete_file", "run_check", "run_probe", "recall", "run_job", "read_job_artifact", "spawn_tasks", "save_progress", "propose_claim", "read_claims", "propose_conflict", "publish_finding", "read_findings", "record_experience", "read_knowledge", "invoke_capability", "read_operations"] as const;
+export const TOOLS = ["list_files", "read_file", "search_files", "write_file", "edit_file", "delete_file", "run_check", "run_probe", "recall", "run_job", "read_job_artifact", "spawn_tasks", "save_progress", "propose_claim", "read_claims", "propose_conflict", "publish_finding", "read_findings", "record_experience", "read_knowledge", "invoke_capability", "read_operations", "search_capabilities"] as const;
 export type ToolName = typeof TOOLS[number];
 export type Protocol = "anthropic" | "chat-completions";
 export interface ProviderRoute {
@@ -81,6 +84,7 @@ export interface CheckSpec extends CommandSpec {
    * real candidate and reject every control in separate private worktrees. */
   negativeControls?: VerifierNegativeControl[];
   failToPass?: FailToPassSpec;
+  traceTriage?: "shadow" | "enforce";
   /** Operator-asserted file/directory prefixes for *automatic exploratory*
    * checkpoints only. Never filters explicit checks or independent verification. */
   diagnosticPaths?: string[];
@@ -167,8 +171,12 @@ export interface SupervisionPolicy {
 export interface SwarmSpec {
   crystallization?: CrystallizationPolicy;
   /** Immutable floor pilot. Paths are approved by the host at run admission. */
-  sharedContractPins?: { paths: string[] };
-  retrieval?: { exactPathHints: boolean };
+  sharedContractPins?: { paths: string[]; includeRoots?: string[]; owners?: { path: string; agent: string; check: string }[] };
+  retrieval?: { exactPathHints: boolean; index?: RepositoryPolicy };
+  compactRouting?: { agent: string; check: string; path: string; priceVersion: string };
+  intake?: { defaults: IntakeDefault[] };
+  capabilityBroker?: { maxCards: number; maxRefreshes: number };
+  layout?: { mode: "report-only" | "enforce"; runner: CommandSpec };
   /** Optional operator-owned external capabilities; no domain rules in the host. */
   operations?: OperationsPolicy;
   /** Opt-in debugging policy. Healthy single-file tasks need no extra requests. */
@@ -225,6 +233,10 @@ export interface PinnedSwarm {
   /** Capability-probed Linux runner for opt-in CAS closure. */
   writerContainment?: WriterContainment;
   redWitnesses?: Record<string, RedWitness>;
+  traceRunner?: PinnedCommand;
+  capabilityIndex?: CapabilityCard[];
+  layoutPolicy?: { sha256: string; runner: PinnedCommand };
+  testOverlays?: Record<string, { target: string; blob: string; content: string }[]>;
   checks: Record<string, PinnedCommand>;
   jobAdapters?: Record<string, PinnedCommand>;
   researchCheckers?: Record<string, PinnedCommand>;
@@ -251,19 +263,82 @@ export const checkVisibility = (spec: SwarmSpec, name: string) => spec.checks[na
 export const workerChecks = (spec: SwarmSpec, profile: AgentProfile): string[] =>
   permittedChecks(profile).filter(name => checkVisibility(spec, name) === "worker_visible");
 export function validateSwarmSpec(s: SwarmSpec): void {
-  keys(s, ["schema", "name", "project", "baseRef", "defaultAgent", "agents", "checks", "integrationChecks", "protectedPaths", "limits", "recipe", "budget"], ["jobs", "workers", "supervision", "domainPack", "coordination", "verification", "debugging", "researchProgramme", "researchStrategy", "projectKnowledge", "operations", "crystallization", "sharedContractPins", "retrieval"]);
+  keys(s, ["schema", "name", "project", "baseRef", "defaultAgent", "agents", "checks", "integrationChecks", "protectedPaths", "limits", "recipe", "budget"], ["jobs", "workers", "supervision", "domainPack", "coordination", "verification", "debugging", "researchProgramme", "researchStrategy", "projectKnowledge", "operations", "crystallization", "sharedContractPins", "retrieval", "layout", "capabilityBroker", "intake", "compactRouting"]);
+  if (s.compactRouting !== undefined) {
+    const rule = s.compactRouting;
+    keys(rule, ["agent", "check", "path", "priceVersion"]);
+    safePath(rule.path);
+    identifier(rule.priceVersion);
+    invariant(s.agents?.[rule.agent] && s.checks?.[rule.check]?.replaySafe && checkVisibility(s, rule.check) === "worker_visible" &&
+      !s.workers, "compact edits require a pinned route, local workspace and named check");
+  }
+  if (s.intake !== undefined) {
+    keys(s.intake, ["defaults"]);
+    invariant(Array.isArray(s.intake.defaults) && s.intake.defaults.length <= 16 &&
+      new Set(s.intake.defaults.map(item => item.ambiguity)).size === s.intake.defaults.length, "invalid intake defaults");
+    for (const item of s.intake.defaults) {
+      keys(item, ["ambiguity", "choice", "basis", "invalidation"]);
+      identifier(item.ambiguity);
+      invariant(typeof item.basis === "string" && item.basis.length > 0 && item.basis.length <= 512 &&
+        typeof item.invalidation === "string" && item.invalidation.length > 0 && item.invalidation.length <= 512,
+      "an unattended intake default needs evidence and an invalidation condition");
+    }
+  }
+  if (s.capabilityBroker !== undefined) {
+    keys(s.capabilityBroker, ["maxCards", "maxRefreshes"]);
+    positive(s.capabilityBroker.maxCards, 5, "capability cards");
+    positive(s.capabilityBroker.maxRefreshes, 3, "capability refreshes");
+    invariant(s.operations, "capability broker requires an approved operations catalog");
+  }
+  if (s.layout !== undefined) {
+    keys(s.layout, ["mode", "runner"]);
+    invariant(["report-only", "enforce"].includes(s.layout.mode), "invalid layout pilot mode");
+    keys(s.layout.runner, ["argv"], ["files", "envAllow"]);
+  }
   if (s.retrieval !== undefined) {
-    keys(s.retrieval, ["exactPathHints"]);
+    keys(s.retrieval, ["exactPathHints"], ["index"]);
     invariant(typeof s.retrieval.exactPathHints === "boolean" && (!s.retrieval.exactPathHints || !s.workers),
       "exact-path hints require local source inventory");
+    if (s.retrieval.index) {
+      const index = s.retrieval.index;
+      keys(index, ["roots", "maxIndexedSources"], ["hygiene", "permittedNewPaths", "cloneExceptions", "localSlices"]);
+      invariant(!s.workers && Array.isArray(index.roots) && index.roots.length <= 64 &&
+        Array.isArray(index.permittedNewPaths ?? []) && (index.permittedNewPaths?.length ?? 0) <= 128,
+      "repository index requires bounded local roots");
+      [...index.roots, ...(index.permittedNewPaths ?? [])].forEach(safePath);
+      positive(index.maxIndexedSources, 256, "repository index source count");
+      invariant(index.localSlices === undefined || typeof index.localSlices === "boolean", "invalid local slice profile");
+      invariant(index.hygiene === undefined || ["observe", "enforce"].includes(index.hygiene), "invalid hygiene mode");
+      invariant(Array.isArray(index.cloneExceptions ?? []) && (index.cloneExceptions?.length ?? 0) <= 32, "invalid clone exceptions");
+      for (const exception of index.cloneExceptions ?? []) {
+        keys(exception, ["paths", "check"]);
+        invariant(exception.paths.length === 2 && new Set(exception.paths).size === 2 &&
+          s.integrationChecks.includes(exception.check), "clone disposition needs a pinned integration check");
+        exception.paths.forEach(safePath);
+      }
+    }
   }
   if (s.sharedContractPins !== undefined) {
-    keys(s.sharedContractPins, ["paths"]);
+    keys(s.sharedContractPins, ["paths"], ["includeRoots", "owners"]);
     const paths = s.sharedContractPins.paths;
     invariant(Array.isArray(paths) && paths.length <= 128 && new Set(paths).size === paths.length,
       "invalid declared shared contract paths");
     paths.forEach(safePath);
-    invariant(!s.workers, "the immutable shared contract floor requires local hands");
+    const roots = s.sharedContractPins.includeRoots ?? [];
+    invariant(Array.isArray(roots) && roots.length <= 16 && new Set(roots).size === roots.length, "invalid HDL include roots");
+    roots.forEach(safePath);
+    const owners = s.sharedContractPins.owners ?? [];
+    invariant(Array.isArray(owners) && owners.length <= 32 && new Set(owners.map(owner => owner.path)).size === owners.length,
+      "invalid shared pin owners");
+    for (const owner of owners) {
+      keys(owner, ["path", "agent", "check"]);
+      safePath(owner.path);
+      invariant(!inScope(owner.path, s.protectedPaths), "shared pin owner cannot change protected verifier inputs");
+      const profile = s.agents[owner.agent];
+      invariant(profile && profile.checks.includes(owner.check) && s.checks[owner.check]?.replaySafe &&
+        checkVisibility(s, owner.check) === "worker_visible", "shared pin owner requires an independent named check");
+    }
+    invariant(!s.workers, "the shared contract floor requires local hands");
   }
   if (s.crystallization !== undefined) {
     keys(s.crystallization, ["mode"], ["gamma", "tokensPerSecond", "repairTokens", "localRepairTokens", "prefillTokensPerSecond",
@@ -332,9 +407,22 @@ export function validateSwarmSpec(s: SwarmSpec): void {
   const checks = Object.keys(s.checks); positive(checks.length, 128, "check count");
   for (const [id, check] of Object.entries(s.checks)) {
     identifier(id); keys(check, ["argv", "replaySafe"], ["files", "envAllow", "parallelSafe", "negativeControls", "diagnosticPaths", "maxUnchangedFailures", "probeTimeoutMs",
-            "visibility", "reusePreparedPass", "candidateDefectExitCodes", "publicRepairWitness", "failToPass"]);
+            "visibility", "reusePreparedPass", "candidateDefectExitCodes", "publicRepairWitness", "failToPass", "traceTriage"]);
+    if (check.traceTriage !== undefined) invariant(["shadow", "enforce"].includes(check.traceTriage) && check.replaySafe,
+      "trace attribution requires a replay-safe named check");
     if (check.failToPass !== undefined) {
-      keys(check.failToPass, ["kind", "target"], ["diagnostic", "runtimeAssertion"]);
+      keys(check.failToPass, ["kind", "target"], ["diagnostic", "runtimeAssertion", "overlay"]);
+      if (check.failToPass.overlay !== undefined) {
+        const overlay = check.failToPass.overlay;
+        invariant(Array.isArray(overlay) && overlay.length > 0 && overlay.length <= 8 &&
+          new Set(overlay.map(edit => edit.target)).size === overlay.length, "invalid fail-to-pass overlay");
+        for (const edit of overlay) {
+          keys(edit, ["target", "fixture"]);
+          safePath(edit.target); safePath(edit.fixture);
+          invariant(!structuralPin(edit.target) && !check.negativeControls?.some(control =>
+            control.edits.some(change => change.path === edit.target)), "fail-to-pass overlay overlaps a frozen input");
+        }
+      }
       if (check.failToPass.diagnostic !== undefined) {
         keys(check.failToPass.diagnostic, ["phase", "path", "symbol"]);
         safePath(check.failToPass.diagnostic.path);
@@ -407,6 +495,8 @@ export function validateSwarmSpec(s: SwarmSpec): void {
     identifier(id); keys(a, ["protocol", "url", "model", "system", "tools", "checks"],
       ["keyEnv", "promptCache", "allowHttp", "quotaPool", "jobs", "fallbacks", "hedgeAfterMs", "cohort", "probes", "checkpointCheck", "diagnostics", "decisionPolicy", "capabilities", "completionPolicy"]);
     if (a.capabilities !== undefined) names(a.capabilities, Object.keys(s.operations?.capabilities ?? {}), "external capabilities");
+    if (a.tools.includes("search_capabilities")) invariant(s.capabilityBroker && a.capabilities?.length,
+      "capability search requires an approved lease grant");
     if (a.tools.includes("invoke_capability")) invariant(s.operations && a.capabilities?.length, "invoke_capability requires a capability grant");
     if (a.tools.includes("read_operations")) invariant(s.operations, "read_operations requires operations policy");
     if (a.cohort !== undefined) {
@@ -648,7 +738,7 @@ export function isProtectedWorkspacePath(spec: SwarmSpec, path: string): boolean
   return inScope(path, spec.protectedPaths) || (!!spec.sharedContractPins &&
     (structuralPin(path) || inScope(path, spec.sharedContractPins.paths)));
 }
-export function validateSwarmTasks(s: SwarmSpec, tasks: Task[]): void {
+export function validateSwarmTasks(s: SwarmSpec, tasks: Task[], trustedPinOwners?: ReadonlyMap<string, string>): void {
   for (const task of tasks) {
     const agent = task.agent ?? s.defaultAgent;
     invariant(Object.hasOwn(s.agents, agent), `unknown agent: ${agent}`);
@@ -671,7 +761,7 @@ export function validateSwarmTasks(s: SwarmSpec, tasks: Task[]): void {
     for (const path of [...task.writeScope, ...(task.readScope ?? [])]) safePath(path);
     for (const path of task.writeScope) {
       invariant(!s.protectedPaths.some(p => inScope(path, [p]) || inScope(p, [path])), "write scope overlaps protected paths");
-      invariant(!isProtectedWorkspacePath(s, path), "write scope targets a shared contract pin");
+      invariant(!isProtectedWorkspacePath(s, path) || trustedPinOwners?.get(task.id) === path, "write scope targets a shared contract pin");
     }
     if (task.crystallization !== undefined) {
       const binding = task.crystallization;

@@ -34,6 +34,8 @@ const fixed: Partial<Record<ToolName, ToolEffectContract>> = {
     compensation: "none", risk: "low", rationale: "bounded project metadata read" },
   read_file: { tool: "read_file", effect: "read", replay: "safe", idempotency: "none",
     compensation: "none", risk: "low", rationale: "bounded scoped file read" },
+  search_capabilities: { tool: "search_capabilities", effect: "control-plane", replay: "state-bound",
+    idempotency: "call-id", compensation: "none", risk: "low", rationale: "bounded read of the pinned lease catalog" },
   search_files: { tool: "search_files", effect: "read", replay: "safe", idempotency: "none",
     compensation: "none", risk: "low", rationale: "bounded literal source discovery inside readable scopes; no acceptance evidence" },
   recall: { tool: "recall", effect: "read", replay: "safe", idempotency: "none",

@@ -26,6 +26,16 @@ jobs:
           node --version
           python3 --version
           git --version
+      - name: Install the pinned TypeScript parser for scoped source evidence
+        run: |
+          npm install --prefix "$RUNNER_TEMP/foundry-parser" --no-audit --no-fund --ignore-scripts 'typescript@5.9.3'
+          ln -s "$RUNNER_TEMP/foundry-parser/node_modules" node_modules
+      - name: Paired warm dispatch gate
+        run: |
+          baseline=f679ab6ae86b304a89293fb330f559ff739f78df
+          git fetch --no-tags --depth=1 origin "$baseline"
+          git worktree add --detach "$RUNNER_TEMP/fc-v211-baseline" "$baseline"
+          node --experimental-strip-types experiments/v2_11/warm_dispatch.mjs "$RUNNER_TEMP/fc-v211-baseline"
       - name: Correctness guardrails
         run: node scripts/test-correctness.mjs
       - name: Resilience and remote-job recovery

@@ -22,9 +22,11 @@ import { SessionJournal } from "./session.ts";
 import { diagnosticContext, type DiagnosticContext } from "./diagnostics.ts";
 import { assertRunScientificAcceptance, assertScientificObligations, objectiveScientificObligations,
   type ScientificObligation } from "./scientificAcceptance.ts";
+import { resolveRecipeVariant } from "./milestoneRecipes.ts";
+import { captureIntake, installIntake, intakePlan, readIntake, type IntakeInput } from "./intake.ts";
 import { inheritCrystalRecovery } from "../../long-project/crystallization/bindings.ts";
 
-export interface ObjectiveInput { id: string; goal?: string; tasks?: Task[]; supersede?: boolean }
+export interface ObjectiveInput { id: string; goal?: string; tasks?: Task[]; supersede?: boolean; intake?: IntakeInput; recipe?: { family: string; inputs: Record<string, Json> } }
 export interface RecoveryContext {
   objectiveId: string; goal: string; runId: string; reason: string; revision: number;
   tasks: Task[]; failures: { id: string; status: string; error: string | null; diagnostics?: DiagnosticContext }[];
@@ -179,7 +181,10 @@ export function installObjectives(store: Store): void {
 }
 export function objectiveStatus(store: Store, id: string): Json {
   installObjectives(store); identifier(id); new SessionJournal(store);
+  installIntake(store);
+  const intake = readIntake(store, id);
   const r = store.db.prepare("SELECT id,goal,run,state,reason,updated,lease FROM swarm_objectives WHERE id=?").get(id);
+  if (!r && intake) return { id, state: "PENDING_INTAKE", intake };
   invariant(r, "unknown objective");
   const revision = store.db.prepare("SELECT MAX(revision) AS n FROM swarm_objective_revisions WHERE objective=?").get(id)?.n ?? 0;
   const recoveryRow = store.db.prepare("SELECT state,detail,new_run,retry_at,updated,reflection_hash,addressed_findings FROM swarm_recovery_attempts WHERE objective=? ORDER BY revision DESC LIMIT 1").get(id);
@@ -201,7 +206,7 @@ export function objectiveStatus(store: Store, id: string): Json {
     ? objectiveEvidenceGate(store, String(r.run), id) : null;
   const cfg = loadSwarm(store);
   const jobBudget = objectiveJobUsage(store, cfg, id);
-  return { ...(r as Record<string, Json>), revision, recovery: (recovery ?? null) as Json,
+  return { ...(r as Record<string, Json>), ...(intake ? { intake } : {}), revision, recovery: (recovery ?? null) as Json,
     budget: budget ? { maxRequests: budget.max_requests, maxRequestBytes: budget.max_request_bytes,
       usedRequests: usage.requests, usedRequestBytes: usage.bytes } : null,
     evidenceGate: evidenceGate as unknown as Json,
@@ -291,10 +296,33 @@ function recordObjectiveCompletion(store: Store, objective: string, row: any,
 export async function superviseSwarm(store: Store, input: ObjectiveInput, signal: AbortSignal,
   onProgress?: HealthObserver, fetcher?: typeof fetch, recoveryPlanner?: RecoveryPlanner): Promise<Json> {
   identifier(input.id); const cfg = loadSwarm(store); installObjectives(store);
+  if (input.recipe) {
+    const tasks = await resolveRecipeVariant(store, cfg, input.recipe.family, input.recipe.inputs, signal);
+    if (tasks) input = { ...input, tasks };
+    else {
+      invariant(input.tasks, "recipe is unavailable and no ordinary scoped plan was supplied");
+      store.event("swarm.recipe.fallback", { objective: input.id, family: input.recipe.family });
+    }
+  }
   const owner = randomUUID(); const ttl = 30000;
   if (input.tasks) { validateTasks(store.contract(), input.tasks); validateSwarmTasks(cfg.spec, input.tasks); }
   if (input.goal !== undefined) invariant(input.goal.trim().length > 0 && Buffer.byteLength(input.goal) <= 16384, "invalid objective goal");
-  const plan = input.tasks ? store.artifact(JSON.parse(canonical(input.tasks))) : null;
+  if (cfg.spec.intake) {
+    installIntake(store);
+    const prior = store.db.prepare("SELECT goal,plan,run,state FROM swarm_objectives WHERE id=?").get(input.id);
+    if (!prior || input.supersede) {
+      const goal = input.goal ?? prior?.goal;
+      const tasks = input.tasks ?? (prior ? store.readArtifact(prior.plan) as unknown as Task[] : undefined);
+      invariant(goal && tasks, "objective intake requires the original goal and scoped task plan");
+      if (prior) invariant(prior.state !== "COMPLETE" && (!prior.run ||
+        externalEffectSnapshot(store, prior.run, input.id).unresolved === 0), "objective has effects requiring reconciliation");
+      if (!captureIntake(store, cfg, input.id, goal, tasks, input.intake, !!prior && !!input.supersede))
+        return { id: input.id, state: "PENDING_INTAKE", intake: readIntake(store, input.id) };
+    }
+  } else invariant(!input.intake, "objective intake is not configured");
+  const admittedTasks = input.tasks && cfg.spec.intake ? intakePlan(store, cfg, input.id, input.tasks) : input.tasks;
+  if (admittedTasks && cfg.spec.intake) validateTasks(store.contract(), admittedTasks);
+  const plan = admittedTasks ? store.artifact(JSON.parse(canonical(admittedTasks))) : null;
   const supervision = cfg.spec.supervision;
   const maxObjectiveRequests = supervision?.maxObjectiveRequests ??
     Math.min(Number.MAX_SAFE_INTEGER, cfg.spec.budget.maxRequests * 64);
@@ -586,6 +614,11 @@ export async function superviseSwarm(store: Store, input: ObjectiveInput, signal
         store.db.prepare("UPDATE swarm_objectives SET run=? WHERE id=?").run(run, input.id);
         store.db.prepare("INSERT OR IGNORE INTO swarm_objective_revisions VALUES(?,?,?,?,?,?)")
           .run(input.id, nextRev, current.plan, run, nextRev === 0 ? "initial admitted plan" : "superseded admitted plan", Date.now());
+        if (cfg.spec.intake) {
+          const item = store.db.prepare("SELECT resolved FROM swarm_intake WHERE objective=?").get(input.id);
+          invariant(item?.resolved, "objective intake is unresolved");
+          store.db.prepare("INSERT OR IGNORE INTO swarm_intake_revisions VALUES(?,?,?)").run(input.id, nextRev, item.resolved);
+        }
       });
     }
     transition("RUNNING"); report();

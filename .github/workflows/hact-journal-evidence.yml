@@ -4,6 +4,7 @@ on:
     paths:
       - "hact-paper/Adaptive_HACT_v5/**"
       - ".github/workflows/hact-journal-evidence.yml"
+      - "scripts/hact-archive-transport.py"
 permissions:
   contents: read
 jobs:
@@ -20,7 +21,13 @@ jobs:
           python-version: "3.12"
       - name: Restore exact offline observations and verify release
         run: |
-          python tools/hydrate_observations.py --require-index
+          if git cat-file -e "HEAD:hact-paper/Adaptive_HACT_v5/OBSERVATION_RELEASE.json" 2>/dev/null; then
+            parts="$RUNNER_TEMP/hact-verified-observations"
+            python ../../scripts/hact-archive-transport.py --root . --cache "$parts"
+            python tools/hydrate_observations.py --require-index --parts-dir "$parts"
+          else
+            python tools/hydrate_observations.py --require-index
+          fi
           python tools/verify_manifest.py
       - name: Python dependencies
         run: |

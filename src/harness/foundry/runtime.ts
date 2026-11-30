@@ -90,6 +90,10 @@ async function executeAttempt(scheduler: Scheduler, lease: Lease, driver: Driver
     if (controller.signal.aborted) abortHandler();
     timer = setTimeout(() => controller.abort(new Error("attempt deadline exceeded")), Math.max(1, lease.deadline - Date.now()));
   });
+  const revokeWatch = driver.leaseActive ? setInterval(() => {
+    if (!closed && !controller.signal.aborted && !driver.leaseActive!(lease))
+      controller.abort(new Error("lease revoked by graph revision"));
+  }, 100) : undefined;
   try { await Promise.race([work(), stopped]); }
   catch (e) {
     controller.abort(e);
@@ -109,6 +113,7 @@ async function executeAttempt(scheduler: Scheduler, lease: Lease, driver: Driver
   finally {
     closed = true;
     if (idleTimer) clearTimeout(idleTimer);
+    if (revokeWatch) clearInterval(revokeWatch);
     if (timer) clearTimeout(timer); if (abortHandler) controller.signal.removeEventListener("abort", abortHandler);
     outer?.removeEventListener("abort", cancel);
     timing[`${stage}Ms`] += Math.max(0, performance.now() - stageStarted);
