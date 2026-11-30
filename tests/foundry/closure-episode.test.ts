@@ -104,6 +104,7 @@ async function assertDetachedWriterDrained(kind: "pid_namespace" | "cgroup_v2") 
   const { readFileSync } = await import("node:fs");
   await fixture(async (_store, cfg, project) => {
     assert.equal(cfg.writerContainment?.kind, kind);
+    if (cfg.writerContainment.kind === "cgroup_v2") assert.ok(cfg.writerContainment.guard);
     const child = "const fs=require('node:fs'); fs.writeFileSync('child-started','1');" +
       "setTimeout(() => fs.writeFileSync('src/a.txt','late writer'),500)";
     const parent = "const fs=require('node:fs');" +

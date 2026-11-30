@@ -95,8 +95,8 @@ jobs:
           mkdir "$probe/checkout" "$probe/state"
           git archive HEAD src tests package.json | tar -xf - -C "$probe/checkout"
           cp "$(command -v node)" "$probe/node"
-          sudo chown "$account" "$probe/state"
           chmod 0700 "$probe/state"
+          sudo chown "$account" "$probe/state"
           cd "$probe/checkout"
           sudo -n -u "$account" /usr/bin/env HOME="$probe/state" TMPDIR="$probe/state" \
             FUTURE_CODE_TEST_MACOS_WRITER=1 "$probe/node" --experimental-strip-types \

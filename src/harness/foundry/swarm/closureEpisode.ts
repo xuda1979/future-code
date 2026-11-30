@@ -6,6 +6,7 @@ import type { Capsule, Json, Verification } from "../types.ts";
 import { checkVisibility, type AgentProfile, type PinnedSwarm } from "./config.ts";
 import type { PatchArtifact, SessionJournal } from "./session.ts";
 import { checkPassed, type CheckReport } from "./verification.ts";
+import { checkWriterPins } from "./process.ts";
 import type { CertifiedCandidate, HandsBackend } from "./workspace.ts";
 
 type Phase = "working" | "prepared_readiness" | "sealed" | "repair_reserved" | "blocked";
@@ -137,7 +138,7 @@ export class ClosureEpisode {
     const pinned = [...new Set([...this.profile.checks,
       ...this.profile.checks.flatMap(name => this.cfg.spec.checks[name].publicRepairWitness?.check ?? [])])]
       .map(name => this.cfg.checks[name]);
-    checkPins(this.cfg.writerContainment!.launcher);
+    checkWriterPins(this.cfg.writerContainment!);
     for (const command of pinned) checkPins(command);
     const names = new Set(["PATH", ...pinned.flatMap(check => check.envAllow ?? [])]);
     return digest({ platform: process.platform, arch: process.arch, containment: this.cfg.writerContainment,

@@ -33,6 +33,7 @@ import { Operations, actionEvidenceGate } from "../operations/actions.ts";
 import { discoverPinFloor, installPinTables, knownPinOwners, recordPinFloor } from "./sharedPins.ts";
 import { traceArgs } from "./traceEvidence.ts";
 import { assertMacAccountIdle } from "./macWriter.ts";
+import { linuxWriterGuard } from "./linuxWriter.ts";
 import { runProcess, writerNamespaceArgs, type WriterContainment } from "./process.ts";
 const json = (value: unknown): Json => JSON.parse(canonical(value));
 const KEY = "extension.swarm";
@@ -53,7 +54,8 @@ export async function initializeSwarm(store: Store, input: SwarmSpec, signal: Ab
     if (!cfg.writerContainment && spec.verification?.writerCgroupDir) {
       try {
         const cgroup: WriterContainment = { kind: "cgroup_v2", root: realpathSync(spec.verification.writerCgroupDir),
-          launcher: pinCommand({ argv: ["/bin/sh"] }, spec.project) };
+          launcher: pinCommand({ argv: ["/bin/sh"] }, spec.project),
+          guard: pinCommand({ argv: [executable("python3"), "-I", "-c", linuxWriterGuard] }, spec.project) };
         const capability = await runProcess(pinCommand({ argv: ["/bin/true"] }, spec.project), spec.project,
           [], signal, 5000, 4096, undefined, cgroup);
         if (capability.code === 0) cfg.writerContainment = cgroup;

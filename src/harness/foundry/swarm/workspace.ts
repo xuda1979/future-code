@@ -42,7 +42,7 @@ export interface Hands {
 export interface WorkspaceBatchResult { results: Json[]; patchHash?: string }
 export async function git(cfg: PinnedSwarm, cwd: string, args: string[], signal: AbortSignal, input?: string, maxBytes?: number): Promise<string> {
   const result = await runProcess(cfg.git, cwd, ["--no-pager", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
-    "-c", "core.autocrlf=false", ...args], signal, cfg.spec.budget.toolTimeoutMs, maxBytes ?? Math.max(cfg.spec.budget.maxPatchBytes * 2, cfg.spec.budget.maxToolOutputBytes), input, cfg.writerContainment);
+    "-c", "core.autocrlf=false", ...args], signal, cfg.spec.budget.toolTimeoutMs, maxBytes ?? Math.max(cfg.spec.budget.maxPatchBytes * 2, cfg.spec.budget.maxToolOutputBytes), input, cfg.writerContainment, { hostGit: true });
   invariant(result.code === 0, `git ${args[0]} failed: ${result.stderr.slice(-1000)}`);
   return result.stdout;
 }
@@ -348,7 +348,7 @@ export class LocalGitHands implements Hands {
         const path = await this.ready();
         await serialMacWriter(() => assertMacWorkspaceClosed(containment, path));
       }
-      const patchHash = await this.snapshot(), tree = await this.tree();
+      const { patchHash, tree } = await this.snapshotMaterial();
       if (containment.kind === "macos_exclusive") {
         this.store.event("swarm.writer.closed", { tree, patchHash, fence: this.c.fence, policy: digest(containment) },
           this.c.runId, this.c.task.id);
@@ -359,8 +359,11 @@ export class LocalGitHands implements Hands {
       throw error;
     }
   }
-  async certifiedChecks(tree: string, names: string[]): Promise<CheckReport[]> {
-    invariant(await this.tree() === tree, "certified candidate tree changed");
+  async certifiedChecks(tree: string, names: string[], patchHash?: string): Promise<CheckReport[]> {
+    if (patchHash !== undefined) {
+      const rebuilt = await this.snapshotMaterial();
+      invariant(rebuilt.patchHash === patchHash && rebuilt.tree === tree, "candidate is not a canonical scoped delta");
+    } else invariant(await this.tree() === tree, "certified candidate tree changed");
     if (!names.length) return [];
     const commit = await this.verificationCommit(tree);
     return boundedChecks(names, 1, this.signal,
@@ -469,7 +472,8 @@ export class LocalGitHands implements Hands {
       const checked = runner ? { ...command, argv: [...runner.argv, ...traceArgs, "-o", output, "--", ...command.argv],
         pins: [...runner.pins, ...command.pins] } : command;
       Object.assign(report, await runProcess(checked, path, [], this.signal,
-        this.cfg.spec.budget.toolTimeoutMs, this.cfg.spec.budget.maxToolOutputBytes, undefined, this.writerContainment));
+        this.cfg.spec.budget.toolTimeoutMs, this.cfg.spec.budget.maxToolOutputBytes, undefined, this.writerContainment,
+        runner ? { scratch: temp } : undefined));
       if (trace) {
         try {
           report.trace = runner && lstatSync(output).size <= traceBudget ? parseCheckTrace(readFileSync(output, "utf8"), path) :
@@ -541,7 +545,10 @@ export class LocalGitHands implements Hands {
     return { fork: this.baseTree!, kept: await difference(keptPaths), evicted };
   }
   async snapshot(): Promise<string> {
-    const path = await this.ready(); await this.tree();
+    return (await this.snapshotMaterial()).patchHash;
+  }
+  private async snapshotMaterial(): Promise<CertifiedCandidate> {
+    const path = await this.ready(), tree = await this.tree();
     const names = (await git(this.cfg, path, ["diff", "--cached", "--no-renames", "--name-only", "-z", this.baseTree!], this.signal)).split("\0").filter(Boolean);
     for (const name of names) {
       safePath(name); invariant(inScope(name, this.c.task.writeScope) && !this.protected(name), `patch scope violation: ${name}`);
@@ -558,7 +565,8 @@ export class LocalGitHands implements Hands {
       }
     }
     const patch = await git(this.cfg, path, ["diff", "--cached", "--no-ext-diff", "--no-renames", "--binary", this.baseTree!], this.signal);
-    invariant(Buffer.byteLength(patch) <= this.cfg.spec.budget.maxPatchBytes, "patch exceeds budget"); return this.store.artifact(patch);
+    invariant(Buffer.byteLength(patch) <= this.cfg.spec.budget.maxPatchBytes, "patch exceeds budget");
+    return { tree, patchHash: this.store.artifact(patch) };
   }
   async dispose(): Promise<void> {
     if (this.opening) try { await this.opening; } catch { /* Clean a failed preparation too. */ }
@@ -612,8 +620,7 @@ export const localGitBackend: HandsBackend = {
     const profile = cfg.spec.agents[c.task.agent ?? cfg.spec.defaultAgent];
     const hands = new LocalGitHands(store, cfg, c, profile, signal, candidate.patchHash);
     try {
-      invariant(await hands.snapshot() === candidate.patchHash, "candidate is not a canonical scoped delta");
-      return await hands.certifiedChecks(candidate.tree, names);
+      return await hands.certifiedChecks(candidate.tree, names, candidate.patchHash);
     } finally { await hands.dispose(); }
   },
 };

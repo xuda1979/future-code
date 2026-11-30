@@ -13,8 +13,23 @@ export const writerNamespaceArgs = ["--user", "--map-root-user", "--mount", "--p
   "--kill-child", "--propagation", "private", "--mount-proc", "--"];
 export type WriterContainment =
   | { kind: "pid_namespace"; launcher: PinnedCommand }
-  | { kind: "cgroup_v2"; launcher: PinnedCommand; root: string }
+  | { kind: "cgroup_v2"; launcher: PinnedCommand; root: string; guard?: PinnedCommand }
   | MacWriterContainment;
+
+export function checkWriterPins(policy: WriterContainment): void {
+  if (policy.kind === "macos_exclusive") {
+    checkPins(policy.ps);
+    checkPins(policy.lsof);
+  } else {
+    checkPins(policy.launcher);
+    if (policy.kind === "cgroup_v2" && policy.guard) checkPins(policy.guard);
+  }
+}
+
+interface WriterScope {
+  hostGit?: boolean;
+  scratch?: string;
+}
 
 function createWriterCgroup(root: string): string {
   invariant(statfsSync(root).type === 0x63677270, "writer cgroup root is not on cgroup v2");
@@ -39,16 +54,20 @@ async function closeWriterCgroup(group: string): Promise<void> {
 
 /** Local process lifetime containment for trusted commands. */
 export async function runProcess(command: PinnedCommand, cwd: string, args: string[], signal: AbortSignal,
-  timeoutMs: number, maxBytes: number, input?: string, containment?: WriterContainment): Promise<ProcessResult> {
-  const invoke = () => runContainedProcess(command, cwd, args, signal, timeoutMs, maxBytes, input, containment);
+  timeoutMs: number, maxBytes: number, input?: string, containment?: WriterContainment,
+  scope?: WriterScope): Promise<ProcessResult> {
+  const invoke = () => runContainedProcess(command, cwd, args, signal, timeoutMs, maxBytes, input, containment, scope);
   return containment?.kind === "macos_exclusive" ? serialMacWriter(invoke) : invoke();
 }
 
 async function runContainedProcess(command: PinnedCommand, cwd: string, args: string[], signal: AbortSignal,
-  timeoutMs: number, maxBytes: number, input?: string, containment?: WriterContainment): Promise<ProcessResult> {
+  timeoutMs: number, maxBytes: number, input?: string, containment?: WriterContainment,
+  scope?: WriterScope): Promise<ProcessResult> {
   checkPins(command); signal.throwIfAborted();
+  if (containment) checkWriterPins(containment);
   if (containment?.kind === "macos_exclusive") assertMacAccountIdle(containment);
-  else if (containment) checkPins(containment.launcher);
+  const needsGuard = containment?.kind === "cgroup_v2" && !scope?.hostGit;
+  if (needsGuard && !containment.guard) throw new WriterClosureError("CLOSURE_WRITER_POLICY_REQUIRES_FRESH_CAPABILITY_PROBE");
   if (process.platform === "win32") throw new Error("Local worktree backend currently requires POSIX process groups");
   const home = mkdtempSync(join(tmpdir(), "future-swarm-home-"));
   const env: Record<string, string> = { PATH: process.env.PATH ?? "", HOME: home, TMPDIR: home, TMP: home, TEMP: home,
@@ -67,7 +86,7 @@ async function runContainedProcess(command: PinnedCommand, cwd: string, args: st
   try {
     if (containment?.kind === "cgroup_v2") group = createWriterCgroup(containment.root);
     return await new Promise<ProcessResult>((resolve, reject) => {
-    const target = [...command.argv, ...args];
+    const target = [...(needsGuard ? [...containment.guard!.argv, group!, home, scope?.scratch ?? ""] : []), ...command.argv, ...args];
     const argv = containment?.kind === "pid_namespace" ? [...containment.launcher.argv, ...target] :
       containment?.kind === "cgroup_v2" ? [...containment.launcher.argv, "-c",
         'printf "%s\\n" "$$" > "$1/cgroup.procs" || exit 125; shift; exec "$@"', "swarm-cgroup", group!, ...target] :
@@ -111,6 +130,8 @@ async function runContainedProcess(command: PinnedCommand, cwd: string, args: st
         const stderr = Buffer.concat(err).toString("utf8");
         invariant(containment?.kind !== "pid_namespace" || code === 0 || !stderr.startsWith("unshare:"), "writer namespace failed to start");
         invariant(containment?.kind !== "cgroup_v2" || code !== 125, "writer could not enter the delegated cgroup");
+        if (needsGuard && code === 126 && stderr.startsWith("CLOSURE_WRITER_POLICY_UNPROVEN:"))
+          throw new WriterClosureError(stderr.slice(0, 300).trim());
         resolve({ code: code!, stdout: Buffer.concat(out).toString("utf8"), stderr });
       } catch (e) { reject(e); }
     });
