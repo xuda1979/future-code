@@ -394,6 +394,24 @@ for (const kind of ['bash', 'powershell'] as const) {
     assert.equal((await engine().hasPermissionsToUseToolInner(t, {}, context(ctx()))).behavior, 'allow')
     assert.equal(await engine().checkRuleBasedPermissions(t, {}, context(ctx())), null)
   })
+  for (const layout of ['command', 'redirect']) {
+    test(kind + ' in-directory write denial names the real prerequisite, not a directory grant: ' + layout, () => {
+      const path = root + '/newfile.txt'
+      const result = shellCheck(kind, ctx('default'), layout === 'command' ? [command(kind, [path], 'create')] : [], layout === 'redirect' ? [path] : [])
+      assert.equal(result.behavior, 'ask')
+      assert.equal(result.decisionReason.type, 'other')
+      assert.match(result.message, /acceptEdits mode or an explicit allow rule/)
+      assert.doesNotMatch(result.message, /allowed working directories/)
+    })
+  }
+  test(kind + ' in-directory write denial cannot hide a declared ask rule', () => {
+    const path = root + '/newfile.txt', permission = ctx('default', [], ['Edit(/newfile.txt)'])
+    for (const result of [shellCheck(kind, permission, [command(kind, [path], 'create')]), shellCheck(kind, permission, [], [path])]) {
+      assert.equal(result.behavior, 'ask')
+      assert.equal(result.decisionReason.type, 'rule')
+      assert.equal(result.decisionReason.rule.ruleBehavior, 'ask')
+    }
+  })
   for (const guardFirst of [true, false]) {
     test(kind + ' compound safety stays mandatory through outer auto approval: guardFirst=' + guardFirst, async () => {
       const paths = [root + '/FUTURE~1/config', root + '/asked.txt']
@@ -421,6 +439,17 @@ for (const behavior of ['deny', 'ask']) {
     assert.equal((await check('Write', alias, permission, filesystem({ paths: [alias, sensitive] }))).behavior, behavior)
   })
 }
+test('native in-directory write ask names the real prerequisite in its message', async () => {
+  const path = root + '/newfile.txt'
+  for (const name of ['Write', 'Edit', 'NotebookEdit']) {
+    const result = await check(name, path, ctx('default'))
+    assert.equal(result.behavior, 'ask')
+    assert.equal(result.decisionReason.type, 'other')
+    assert.match(result.message, /inside the allowed working directory/)
+    assert.match(result.message, /acceptEdits mode or an explicit allow rule/)
+    assert.doesNotMatch(result.message, /outside/)
+  }
+})
 for (const file of ['src/utils/permissions/pathValidation.ts', 'src/tools/PowerShellTool/pathValidation.ts']) {
   test('shell path restrictions precede sensitivity and internal shortcuts: ' + file, () => {
     const fs = filesystem({ internal: true })
@@ -437,3 +466,98 @@ for (const file of ['src/utils/permissions/pathValidation.ts', 'src/tools/PowerS
     }
   })
 }
+
+// The unattended receipt is the only feedback a caller gets. An ask that names
+// no restriction cannot be diagnosed or worked around, so the central
+// ask->deny conversion must carry the decision's own explanation through.
+for (const kind of ['bash', 'powershell'] as const) {
+  test(kind + ' outside-directory write deny names the working-directory restriction', () => {
+    const outside = home + '/outside.txt'
+    const ask = shellCheck(kind, ctx('default'), [command(kind, [outside], 'create')])
+    assert.equal(ask.behavior, 'ask')
+    // The shell path guards already name the allowed directory list in their
+    // own message, so the deny must preserve it (and not duplicate it).
+    const deny = automaticPermissionDecision(ask, kind === 'bash' ? 'Bash' : 'PowerShell', {})
+    assert.equal(deny.behavior, 'deny')
+    assert.match(deny.message, /allowed working directories/)
+    assert.match(deny.message, /Do not request another approval/)
+  })
+}
+test('outside-directory native write deny names the working-directory restriction', async () => {
+  const outside = home + '/outside.txt'
+  const ask = await check('Write', outside, ctx('default'))
+  assert.equal(ask.behavior, 'ask')
+  assert.equal(ask.decisionReason.type, 'workingDir')
+  const deny = automaticPermissionDecision(ask, 'Write', {})
+  assert.equal(deny.behavior, 'deny')
+  assert.match(deny.message, /outside allowed working directories/)
+})
+test('in-directory deny states the prerequisite exactly once', async () => {
+  const ask = await check('Write', root + '/newfile.txt', ctx('default'))
+  assert.equal(ask.behavior, 'ask')
+  const deny = automaticPermissionDecision(ask, 'Write', {})
+  assert.equal(deny.behavior, 'deny')
+  const hits = deny.message.match(/acceptEdits mode or an explicit allow rule/g) ?? []
+  assert.equal(hits.length, 1, 'the emission-site phrasing must not be duplicated centrally')
+})
+test('rule-based ask deny names the rule; interactive mode stays an ask', () => {
+  const rule = { source: 'projectSettings' as const, ruleBehavior: 'ask' as const, ruleValue: { toolName: 'Bash', ruleContent: 'rm:*' } }
+  const deny = automaticPermissionDecision({ behavior: 'ask', message: 'Needs approval', decisionReason: { type: 'rule', rule } },
+    'Bash', {})
+  assert.equal(deny.behavior, 'deny')
+  assert.match(deny.message, /a 'ask' rule for Bash\(rm:\*\) from projectSettings/)
+  const ask = { behavior: 'ask' as const, message: 'Needs approval', decisionReason: { type: 'other' as const, reason: 'why' } }
+  assert.equal(automaticPermissionDecision(ask, 'Bash', { FUTURE_CODE_INTERACTIVE_PROMPTS: '1' }), ask)
+})
+// Safety-check asks already carry their own wording in `message`. The central
+// closure must preserve it verbatim (no duplicated sentence) and never let the
+// -- or a partial -- reason crash receipt construction.
+test('safety-check deny preserves the emission-site wording exactly once', () => {
+  const safety = 'Write to a sensitive configuration file requires explicit approval'
+  const ask = { behavior: 'ask' as const, message: safety, decisionReason: { type: 'safetyCheck' as const, reason: safety, classifierApprovable: false } }
+  const deny = automaticPermissionDecision(ask, 'Write', {})
+  assert.equal(deny.behavior, 'deny')
+  assert.equal(deny.decisionReason, ask.decisionReason)
+  assert.equal(deny.message.split(safety).length - 1, 1)
+  assert.match(deny.message, /Do not request another approval/)
+})
+test('receipt construction tolerates partial or unknown reasons without throwing', () => {
+  for (const reason of [undefined, { type: 'rule' }, { type: 'subcommandResults' }]) {
+    const deny = automaticPermissionDecision({ behavior: 'ask', message: 'original', decisionReason: reason } as any, 'Bash', {})
+    assert.equal(deny.behavior, 'deny')
+    assert.match(deny.message, /original/)
+  }
+})
+// Every PermissionDecisionReason kind that reaches the central closure must
+// yield a receivable explanation. A suppressed dialog is invisible, so the
+// deny text is the only place a caller can learn which restriction blocked it.
+test('hook, mode and sandbox asks name the restriction that blocked them', () => {
+  const cases: Array<[string, any, RegExp]> = [
+    ['hook', { type: 'hook', hookName: 'PreToolUse:Bash', hookSource: 'projectSettings', reason: 'Blocked by policy' }, /Blocked by policy/],
+    ['hook-no-reason', { type: 'hook', hookName: 'PreToolUse:Bash' }, /Required by hook PreToolUse:Bash/],
+    ['mode', { type: 'mode', mode: 'plan' }, /Permission mode 'plan' requires approval/],
+    ['sandbox-excluded', { type: 'sandboxOverride', reason: 'excludedCommand' }, /excluded from the sandbox/],
+    ['sandbox-bypass', { type: 'sandboxOverride', reason: 'dangerouslyDisableSandbox' }, /Sandbox bypass was requested/],
+    ['permissionPromptTool', { type: 'permissionPromptTool', permissionPromptToolName: 'myPromptTool', toolResult: null }, /myPromptTool permission tool did not approve it/],
+    ['classifier', { type: 'classifier', classifier: 'auto', reason: 'Classifier withheld approval' }, /Classifier withheld approval/],
+    ['asyncAgent', { type: 'asyncAgent', reason: 'Async agent refused' }, /Async agent refused/],
+  ]
+  for (const [name, reason, expected] of cases) {
+    const deny = automaticPermissionDecision({ behavior: 'ask', message: 'Needs approval', decisionReason: reason }, 'Bash', {})
+    assert.equal(deny.behavior, 'deny', name)
+    assert.match(deny.message, expected, name)
+    assert.match(deny.message, /Continue permitted work, diagnose the restriction/, name)
+    assert.equal(deny.decisionReason, reason, name + ' must carry the reason through')
+  }
+})
+// A tool whose emission site leaves the default message must still receive the
+// rule identity centrally, or the receipt names no restriction at all.
+test('generic-message rule ask gains the rule identity in the deny', () => {
+  const rule = { source: 'projectSettings' as const, ruleBehavior: 'ask' as const, ruleValue: { toolName: 'WebFetch' } }
+  const ask = { behavior: 'ask' as const, message: "Future requested permissions to use WebFetch, but you haven't granted it yet.",
+    decisionReason: { type: 'rule' as const, rule } }
+  const deny = automaticPermissionDecision(ask, 'WebFetch', {})
+  assert.equal(deny.behavior, 'deny')
+  assert.match(deny.message, /a 'ask' rule for WebFetch from projectSettings/)
+  assert.match(deny.message, /Future requested permissions to use WebFetch/, 'the emission-site message is preserved')
+})

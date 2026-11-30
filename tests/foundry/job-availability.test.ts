@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Scheduler } from "../../src/harness/foundry/scheduler.ts";
 import { DeferredAttemptError } from "../../src/harness/foundry/continuation.ts";
+import { FatalAttemptError } from "../../src/harness/foundry/errors.ts";
 import { ResearchJobs } from "../../src/harness/foundry/swarm/jobs.ts";
 import { SessionJournal } from "../../src/harness/foundry/swarm/session.ts";
 import { Store } from "../../src/harness/foundry/store.ts";
@@ -50,6 +51,85 @@ test("live job status preserves distinct execution and goal observations across 
   assert.equal(unknown.items[0].observation.remoteStatus, "RUNNING");
   assert.equal(unknown.items[0].observation.current, false);
   assert.equal(unknown.items[0].result_hash, null);
+}, s => {
+  s.jobs = { trial: { adapter: { argv: [process.execPath, "-e", "process.exit(0)"] },
+    idempotentEnsure: true, pollMs: 100, staleMs: 10000, maxJobs: 3, maxConcurrent: 1 } };
+  s.agents.coder.tools.push("run_job"); s.agents.coder.jobs = ["trial"];
+}));
+
+test("numbered job observations survive restart and advance only on new replies", async () => fixture(async (s, cfg) => {
+  const scheduler = new Scheduler(s), run = scheduler.start([task()]);
+  const c = scheduler.capsule(scheduler.claim(run, "worker")!);
+  const call = { id: "experiment", name: "run_job", arguments: { name: "trial", input: { seed: 7 } } };
+  const operations: string[] = [];
+  let page: { status: string; attempt: number; sequence: number; progressToken?: string; result?: { score: number } } =
+    { status: "RUNNING", attempt: 1, sequence: 8, progressToken: "8" };
+  const adapter: ConstructorParameters<typeof ResearchJobs>[2] = async (_cmd, _cfg, raw) => {
+    const request = raw as { operation: string; key: string; jobId: string | null };
+    operations.push(request.operation);
+    if (request.operation === "inspect") assert.equal(request.jobId, request.key);
+    return { schema: 1, key: request.key, jobId: request.key, ...page };
+  };
+  const read = (store: Store) => store.db.prepare("SELECT * FROM research_jobs WHERE run=?").get(run)!;
+  const due = () => { s.db.prepare("UPDATE research_jobs SET poll_at=0 WHERE run=?").run(run); };
+  const observationCount = () => s.db.prepare("SELECT COUNT(*) AS n FROM research_job_observations").get()!.n;
+  const profile = cfg.spec.agents.coder;
+  await assert.rejects(new ResearchJobs(new SessionJournal(s), cfg, adapter).execute(c, profile, call, signal()), DeferredAttemptError);
+  const initial = read(s);
+  assert.equal(observationCount(), 1);
+
+  const reopened = await Store.open(s.root);
+  try {
+    const jobs = new ResearchJobs(new SessionJournal(reopened), cfg, adapter);
+    const execute = () => jobs.execute(c, profile, call, signal());
+    due();
+    const replayStarted = Date.now();
+    await assert.rejects(execute(), DeferredAttemptError);
+    assert.equal(observationCount(), 1);
+    assert.equal(read(s).progress_at, initial.progress_at);
+    assert.equal(read(s).stale_at, initial.stale_at);
+    assert.equal(read(s).updated, initial.updated);
+    assert.ok(Number(read(s).poll_at) >= replayStarted + 100, "replay must respect the configured poll interval");
+
+    due();
+    page = { status: "RUNNING", attempt: 1, sequence: 8, progressToken: "rewritten" };
+    await assert.rejects(execute(), /remote job sequence replay drift/);
+    assert.equal(observationCount(), 1);
+
+    page = { status: "SUCCEEDED", attempt: 1, sequence: 7, result: { score: 0 } };
+    await assert.rejects(execute(), DeferredAttemptError);
+    assert.equal(read(s).result_hash, null, "a delayed lower sequence cannot terminate the current job");
+    assert.equal(read(s).progress_token, "8");
+    assert.equal(observationCount(), 1);
+
+    due();
+    page = { status: "SUCCEEDED", attempt: 2, sequence: 0, result: { score: 9 } };
+    const receipt = await execute();
+    assert.equal(observationCount(), 2);
+    assert.deepEqual(receipt, { schema: 1, key: initial.key, jobId: initial.key, ...page });
+    assert.deepEqual(await execute(), receipt);
+    assert.deepEqual(operations, ["ensure", "inspect", "inspect", "inspect", "inspect"]);
+  } finally { reopened.close(); }
+}, s => {
+  s.jobs = { trial: { adapter: { argv: [process.execPath, "-e", "process.exit(0)"] },
+    idempotentEnsure: true, pollMs: 100, maxPollMs: 400, staleMs: 10000, maxJobs: 3, maxConcurrent: 1 } };
+  s.agents.coder.tools.push("run_job"); s.agents.coder.jobs = ["trial"];
+}));
+
+test("malformed job observation cursors cannot publish a result", async () => fixture(async (s, cfg) => {
+  const scheduler = new Scheduler(s), run = scheduler.start([task()]);
+  const c = scheduler.capsule(scheduler.claim(run, "worker")!);
+  const call = { id: "experiment", name: "run_job", arguments: { name: "trial", input: {} } };
+  for (const cursor of [{ attempt: 1 }, { sequence: 1 }, { attempt: -1, sequence: 1 },
+    { attempt: 1, sequence: 1.5 }, { attempt: 1, sequence: Number.MAX_SAFE_INTEGER + 1 }]) {
+    const jobs = new ResearchJobs(new SessionJournal(s), cfg, async (_cmd, _cfg, raw) => {
+      const { key } = raw as { key: string };
+      return { schema: 1, key, jobId: key, status: "SUCCEEDED", result: {}, ...cursor };
+    });
+    await assert.rejects(jobs.execute(c, cfg.spec.agents.coder, call, signal()),
+      (error: unknown) => error instanceof FatalAttemptError && error.message.startsWith("INVALID_JOB_REPLY"));
+    assert.equal(s.db.prepare("SELECT result_hash FROM research_jobs WHERE run=?").get(run)!.result_hash, null);
+  }
 }, s => {
   s.jobs = { trial: { adapter: { argv: [process.execPath, "-e", "process.exit(0)"] },
     idempotentEnsure: true, pollMs: 100, staleMs: 10000, maxJobs: 3, maxConcurrent: 1 } };

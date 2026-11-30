@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "question": "Under 16 real concurrent claimer processes contending for 8 tasks, does the TaskQueue produce zero double-claims and zero lost claims where whole-file markdown rewrites corrupt the queue?",
+  "arms": {
+    "A": "bugqueue.md whole-file read-modify-write",
+    "B": "TaskQueue lock + reload + append claim"
+  },
+  "rows": [],
+  "summary": {
+    "tasks": 8,
+    "claimers": 16,
+    "markdownArm": {
+      "claimsReported": 8,
+      "tasksClaimedOnDisk": 8,
+      "doubleClaims": 0,
+      "lostClaims": 0,
+      "emptyMisses": 8,
+      "tasksLeftPending": 0
+    },
+    "queueArm": {
+      "claimsReported": 8,
+      "tasksClaimedOnDisk": 8,
+      "doubleClaims": 0,
+      "lostClaims": 0,
+      "lockBusyMisses": 0,
+      "emptyMisses": 8,
+      "tasksLeftPending": 0
+    },
+    "restartSurvival": true
+  }
+}

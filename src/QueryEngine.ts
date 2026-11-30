@@ -151,6 +151,12 @@ export type QueryEngineConfig = {
   replayUserMessages?: boolean
   /** Handler for URL elicitations triggered by MCP tool -32042 errors. */
   handleElicitation?: ToolUseContext['handleElicitation']
+  /**
+   * True when the owner supplied an explicit machine-resident permission
+   * decider (--permission-prompt-tool). Asks are delegated to it rather than
+   * closed by the unattended boundary.
+   */
+  externalPermissionDecider?: boolean
   includePartialMessages?: boolean
   setSDKStatus?: (status: SDKStatus) => void
   abortController?: AbortController
@@ -233,6 +239,7 @@ export class QueryEngine {
       agents = [],
       setSDKStatus,
       orphanedPermission,
+      externalPermissionDecider,
     } = this.config
 
     this.discoveredSkillNames.clear()
@@ -362,6 +369,7 @@ export class QueryEngine {
         agentDefinitions: { activeAgents: agents, allAgents: [] },
         theme: resolveThemeSetting(getGlobalConfig().theme),
         maxBudgetUsd,
+        externalPermissionDecider,
       },
       getAppState,
       setAppState,
@@ -510,6 +518,7 @@ export class QueryEngine {
         theme: resolveThemeSetting(getGlobalConfig().theme),
         agentDefinitions: { activeAgents: agents, allAgents: [] },
         maxBudgetUsd,
+        externalPermissionDecider,
       },
       getAppState,
       setAppState,
@@ -1214,6 +1223,7 @@ export async function* ask({
   agents = [],
   setSDKStatus,
   orphanedPermission,
+  externalPermissionDecider,
 }: {
   commands: Command[]
   prompt: string | Array<ContentBlockParam>
@@ -1245,6 +1255,7 @@ export async function* ask({
   agents?: AgentDefinition[]
   setSDKStatus?: (status: SDKStatus) => void
   orphanedPermission?: OrphanedPermission
+  externalPermissionDecider?: boolean
 }): AsyncGenerator<SDKMessage, void, unknown> {
   const engine = new QueryEngine({
     cwd,
@@ -1273,6 +1284,7 @@ export async function* ask({
     setSDKStatus,
     abortController,
     orphanedPermission,
+    externalPermissionDecider,
     ...(feature('HISTORY_SNIP')
       ? {
           snipReplay: (yielded: Message, store: Message[]) => {

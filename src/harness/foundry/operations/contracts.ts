@@ -24,6 +24,7 @@ export interface CapabilitySpec {
   reserve?: Record<string, number>;
   requires?: string[];
   purpose?: "initiate" | "resolve";
+  catalog?: { version: string; summary: string; paths?: string[] };
 }
 export interface OperationsPolicy {
   schema: 1;
@@ -113,10 +114,20 @@ export function validateOperations(p: OperationsPolicy): void {
   invariant(p.capabilities && !Array.isArray(p.capabilities) && Object.keys(p.capabilities).length > 0 &&
     Object.keys(p.capabilities).length <= 64, "invalid operations capabilities");
   for (const [name, c] of Object.entries(p.capabilities)) {
-    operationName(name); fields(c, ["adapter", "effect", "input", "identity", "reserve", "requires", "purpose"]);
+    operationName(name); fields(c, ["adapter", "effect", "input", "identity", "reserve", "requires", "purpose", "catalog"]);
     invariant(c.effect === "read" || c.effect === "write", "invalid capability effect"); validateValueSchema(c.input);
     invariant(c.adapter && Array.isArray(c.adapter.argv) && c.adapter.argv.length > 0, "missing capability adapter");
     fields(c.adapter, ["argv", "envAllow", "files"]);
+    if (c.catalog) {
+      fields(c.catalog, ["version", "summary", "paths"]);
+      operationName(c.catalog.version);
+      invariant(typeof c.catalog.summary === "string" && c.catalog.summary.trim().length > 0 &&
+        Buffer.byteLength(c.catalog.summary) <= 160, "invalid capability card text");
+      invariant(c.catalog.paths === undefined || Array.isArray(c.catalog.paths) && c.catalog.paths.length <= 8 &&
+        c.catalog.paths.every(path => typeof path === "string" && /^[a-zA-Z0-9._/-]+$/.test(path) &&
+          path.split("/").every(part => part && part !== "." && part !== ".." && part !== ".git")),
+      "invalid capability card paths");
+    }
     if (c.effect === "write") invariant(Array.isArray(c.identity) && c.identity.length > 0 && c.identity.length <= 8 &&
       new Set(c.identity).size === c.identity.length && c.identity.every(s => typeof s === "string" && /^\/(?:[^~]|~[01])*$/.test(s)), "write capability needs stable identity pointers");
     else invariant(c.identity === undefined && c.reserve === undefined && c.purpose === undefined && c.requires === undefined, "read capability cannot reserve or mutate");

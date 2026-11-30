@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "question": "Does an armed push-watch beat a 50ms sleep-poll loop on detection latency and syscall count, and does its bounded queue stay bounded with visible drops where the hand-rolled pending array grows unboundedly?",
+  "arms": {
+    "A": "stat() sleep-poll every 50ms",
+    "B": "fs.watch push into bounded WatchHub queue"
+  },
+  "rows": [
+    {
+      "rep": 0,
+      "aMs": 0,
+      "bMs": 3
+    },
+    {
+      "rep": 1,
+      "aMs": 0,
+      "bMs": 0
+    },
+    {
+      "rep": 2,
+      "aMs": 0,
+      "bMs": 2
+    },
+    {
+      "rep": 3,
+      "aMs": 0,
+      "bMs": 1
+    },
+    {
+      "rep": 4,
+      "aMs": 0,
+      "bMs": 2
+    },
+    {
+      "rep": 5,
+      "aMs": 0,
+      "bMs": 1
+    },
+    {
+      "rep": 6,
+      "aMs": 0,
+      "bMs": 0
+    },
+    {
+      "rep": 7,
+      "aMs": 0,
+      "bMs": 1
+    },
+    {
+      "rep": 8,
+      "aMs": 0,
+      "bMs": 1
+    },
+    {
+      "rep": 9,
+      "aMs": 0,
+      "bMs": 1
+    }
+  ],
+  "summary": {
+    "reps": 30,
+    "medianDetectionMsA": 0,
+    "medianDetectionMsB": 1,
+    "meanDetectionMsA": 0,
+    "meanDetectionMsB": 1.2,
+    "pollIterationsA": 30,
+    "pollIterationsB": 0,
+    "burst": {
+      "events": 500,
+      "maxPendingA": 500,
+      "maxQueuedB": 8,
+      "droppedB": 246
+    }
+  }
+}

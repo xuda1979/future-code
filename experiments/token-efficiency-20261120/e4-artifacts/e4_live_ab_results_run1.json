@@ -1,0 +1,213 @@
+{
+ "schema": 1,
+ "arms": {
+  "off": {
+   "arm": "off",
+   "run": {
+    "arm": "off",
+    "port": 54649,
+    "proxy_rc": -15,
+    "cli_rc": 0,
+    "proxy_listening": true,
+    "cli_seconds": 106.9
+   },
+   "n_requests": 7,
+   "n_provider": 7,
+   "n_estimated": 0,
+   "input_tokens": 45895,
+   "output_tokens": 3563,
+   "cached_tokens": 0,
+   "per_turn_input": [
+    4441,
+    5000,
+    5411,
+    6753,
+    7957,
+    8138,
+    8195
+   ],
+   "tool_result_counts": [
+    0,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11
+   ],
+   "total_tool_calls": 11,
+   "answer_chars": 1711,
+   "recall": {
+    "bun": {
+     "found": 1,
+     "total": 4,
+     "missing": [
+      "error: expect(received).toBe(expected)",
+      "Expected: 3",
+      "Received: 2"
+     ]
+    },
+    "pytest": {
+     "found": 2,
+     "total": 4,
+     "missing": [
+      "AssertionError: add(1,1) must equal 3",
+      "AssertionError: add(-1,-1) must equal -2"
+     ]
+    },
+    "chip_fail": {
+     "found": 2,
+     "total": 2,
+     "missing": []
+    },
+    "notes": {
+     "found": 2,
+     "total": 2,
+     "missing": []
+    }
+   },
+   "answer_path": "/tmp/e4-live-ab3/run/off/cli_stdout_off.json",
+   "telemetry_path": "/tmp/e4-live-ab3/run/off/telemetry_off.jsonl"
+  },
+  "on": {
+   "arm": "on",
+   "run": {
+    "arm": "on",
+    "port": 56713,
+    "proxy_rc": -15,
+    "cli_rc": 0,
+    "proxy_listening": true,
+    "cli_seconds": 83.2
+   },
+   "n_requests": 3,
+   "n_provider": 3,
+   "n_estimated": 0,
+   "input_tokens": 17395,
+   "output_tokens": 3187,
+   "cached_tokens": 0,
+   "per_turn_input": [
+    4442,
+    4918,
+    8035
+   ],
+   "tool_result_counts": [
+    0,
+    6,
+    8
+   ],
+   "total_tool_calls": 8,
+   "answer_chars": 2003,
+   "recall": {
+    "bun": {
+     "found": 3,
+     "total": 4,
+     "missing": [
+      "error: expect(received).toBe(expected)"
+     ]
+    },
+    "pytest": {
+     "found": 2,
+     "total": 4,
+     "missing": [
+      "AssertionError: add(1,1) must equal 3",
+      "AssertionError: add(-1,-1) must equal -2"
+     ]
+    },
+    "chip_fail": {
+     "found": 2,
+     "total": 2,
+     "missing": []
+    },
+    "notes": {
+     "found": 2,
+     "total": 2,
+     "missing": []
+    }
+   },
+   "answer_path": "/tmp/e4-live-ab3/run/on/cli_stdout_on.json",
+   "telemetry_path": "/tmp/e4-live-ab3/run/on/telemetry_on.jsonl"
+  }
+ },
+ "comparison": {
+  "input_tokens_off": 45895,
+  "input_tokens_on": 17395,
+  "input_token_drop_pct": 62.1,
+  "requests_off_on": [
+   7,
+   3
+  ],
+  "provider_records_off_on": [
+   7,
+   3
+  ],
+  "tool_calls_off_on": [
+   11,
+   8
+  ],
+  "expected_tool_calls": 6,
+  "all_provider": true,
+  "completion_parity": {
+   "off_rc": 0,
+   "on_rc": 0,
+   "recall_off": {
+    "bun": {
+     "found": 1,
+     "total": 4,
+     "missing": [
+      "error: expect(received).toBe(expected)",
+      "Expected: 3",
+      "Received: 2"
+     ]
+    },
+    "pytest": {
+     "found": 2,
+     "total": 4,
+     "missing": [
+      "AssertionError: add(1,1) must equal 3",
+      "AssertionError: add(-1,-1) must equal -2"
+     ]
+    },
+    "chip_fail": {
+     "found": 2,
+     "total": 2,
+     "missing": []
+    },
+    "notes": {
+     "found": 2,
+     "total": 2,
+     "missing": []
+    }
+   },
+   "recall_on": {
+    "bun": {
+     "found": 3,
+     "total": 4,
+     "missing": [
+      "error: expect(received).toBe(expected)"
+     ]
+    },
+    "pytest": {
+     "found": 2,
+     "total": 4,
+     "missing": [
+      "AssertionError: add(1,1) must equal 3",
+      "AssertionError: add(-1,-1) must equal -2"
+     ]
+    },
+    "chip_fail": {
+     "found": 2,
+     "total": 2,
+     "missing": []
+    },
+    "notes": {
+     "found": 2,
+     "total": 2,
+     "missing": []
+    }
+   }
+  }
+ },
+ "prompt_chars": 805,
+ "upstream": "http://192.168.137.70:8800",
+ "model": "GLM-5.3"
+}

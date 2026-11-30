@@ -255,7 +255,19 @@ export function isPathAllowed(
     }
   }
 
-  // 5. Path is not allowed
+  // 5. Path is not allowed. Keep the working-directory write gate distinct
+  // from a genuine outside-the-directories deny: when the path is inside an
+  // allowed directory the real prerequisite is acceptEdits mode or an
+  // explicit allow rule, not a wider directory grant.
+  if (isInWorkingDir) {
+    return {
+      allowed: false,
+      decisionReason: {
+        type: 'other',
+        reason: `Path '${resolvedPath}' is inside the allowed working directory, but writing requires acceptEdits mode or an explicit allow rule`,
+      },
+    }
+  }
   return { allowed: false }
 }
 

@@ -37,8 +37,11 @@ const LANES = [
   { id: "resilience",  runner: "node", args: ["scripts/test-resilience.mjs"],           heavy: false },
   { id: "foundry",     runner: "node", args: ["scripts/test-foundry.mjs"],              heavy: false },
   { id: "swarm",       runner: "node", args: ["scripts/test-swarm.mjs"],                heavy: false },
+  // productivity-theory.test.mjs imports the .ts productivityTheory source, so
+  // it needs --experimental-strip-types (mirrors productivity-frontier.yml CI).
   { id: "foundry-mjs", runner: "node", args: ["--test", "tests/foundry/agent-comparison.test.mjs",
-      "tests/foundry/agent-comparison-fixture.test.mjs", "tests/foundry/productivity-theory.test.mjs"], heavy: false },
+      "tests/foundry/agent-comparison-fixture.test.mjs"], heavy: false },
+  { id: "productivity-theory", runner: "node", args: ["--experimental-strip-types", "--test", "tests/foundry/productivity-theory.test.mjs"], heavy: false },
   { id: "commands",    runner: "node", args: ["scripts/test-commands.mjs"],             heavy: false },
   { id: "ops",         runner: "node", args: ["--test", "tests/ops/runtime.test.mjs"],  heavy: false },
 

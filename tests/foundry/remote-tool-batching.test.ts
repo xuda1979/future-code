@@ -57,6 +57,27 @@ raise SystemExit(p.returncode)
 }
 const rpcs = (f: Fleet): any[] => readFileSync(f.log, "utf8").trim().split("\n").map(line => JSON.parse(line));
 
+test("remote source scope is narrowed at the worker before batch inventory and direct reads", async () => {
+  let f: Fleet;
+  await fixture(async (s, cfg) => {
+    const scoped = { ...task(), crystallization: { focus: ["src/a.txt"], check: "behavior", estimatedCheckMs: 100 } };
+    const q = new Scheduler(s), run = q.start([scoped]), c = q.capsule(q.claim(run, "worker")!);
+    const calls = [{ id: "listing", name: "list_files", arguments: {} }, read("narrow"), read("blocked", "src/b.txt")];
+    const mock = scripted([() => reply("", calls), body => {
+      const receipts = body.messages.filter((m: any) => m.role === "tool").map((m: any) => JSON.parse(m.content));
+      assert.deepEqual(receipts[0].files, ["src/a.txt"]);
+      assert.equal(receipts[1].path, "src/a.txt");
+      assert.match(receipts[2].error, /crystallization scope/);
+      return reply("done");
+    }]);
+    const driver = new SwarmDriver(s, cfg, mock.fetcher, remoteWorkerFleetBackend);
+    await driver.execute(c, signal());
+    const request = rpcs(f!).find(r => r.op === "batch" && r.kind === "read");
+    assert.deepEqual(request.calls.map((call: Call) => call.id), ["listing", "narrow"]);
+    assert.deepEqual(request.sourceScopes, [["src/a.txt"], ["src/a.txt"]]);
+  }, spec => { spec.crystallization = { mode: "enforce" }; f = fleet(spec); });
+});
+
 test("remote batches preserve admission, owned results, ordered edit errors and check barriers", async () => {
   let f: Fleet;
   await fixture(async (s, cfg, project) => {
@@ -308,4 +329,21 @@ assert executed == 9
 print(json.dumps({"peak": peak, "executed": executed}))
 `, endpoint], { encoding: "utf8" }));
   assert.deepEqual(result, { peak: 4, executed: 9 });
+});
+
+test("a contained remote hard goal seals independently with no extra provider acknowledgement", async t => {
+  const { spawnSync } = await import("node:child_process");
+  const { writerNamespaceArgs } = await import("../../src/harness/foundry/swarm/process.ts");
+  if (process.platform !== "linux" || spawnSync("unshare", [...writerNamespaceArgs,
+    "/bin/sh", "-c", 'test "$$" -eq 1'], { stdio: "ignore" }).status !== 0) {
+    t.skip("PID namespaces unavailable"); return;
+  }
+  let f: Fleet;
+  await fixture(async (s) => {
+    const mock = scripted([() => reply("", [write("candidate"), { id: "goal", name: "run_check", arguments: { name: "behavior" } }])]);
+    const result = await runSwarm(s, [{ ...task(), closure: { hardGoalPredicateId: "behavior" } }], signal(), undefined, mock.fetcher) as any;
+    assert.equal(result.status, "PASS");
+    assert.equal(mock.bodies.length, 1);
+    assert.equal(rpcs(f!).filter(rpc => rpc.op === "certify").length, 1);
+  }, spec => { spec.agents.coder.completionPolicy = "hard-goal-handoff"; f = fleet(spec); });
 });

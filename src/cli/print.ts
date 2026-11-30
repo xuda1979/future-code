@@ -988,6 +988,7 @@ function runHeadlessStreaming(
   options: {
     verbose: boolean | undefined
     jsonSchema: Record<string, unknown> | undefined
+    sdkUrl: string | undefined
     permissionPromptToolName: string | undefined
     allowedTools: string[] | undefined
     thinkingConfig: ThinkingConfig | undefined
@@ -2199,6 +2200,9 @@ function runHeadlessStreaming(
                 ),
               agents: currentAgents,
               orphanedPermission: cmd.orphanedPermission,
+              externalPermissionDecider:
+                options.sdkUrl !== undefined ||
+                options.permissionPromptToolName !== undefined,
               setSDKStatus: status => {
                 output.enqueue({
                   type: 'system',
@@ -4163,6 +4167,12 @@ export function createCanUseToolWithPermissionPrompt(
         tool, input, toolUseContext, assistantMessage, toolUseId,
       )),
       tool.name,
+      undefined,
+      {
+        externalDecider:
+          forceDecision === undefined &&
+          toolUseContext.options?.externalPermissionDecider === true,
+      },
     )
 
     // If the tool is allowed or denied, return the result

@@ -23,6 +23,7 @@ import type { Message as MessageType } from '../types/message.js'
 import type { PermissionAskDecision } from '../types/permissions.js'
 import { logForDebugging } from '../utils/debug.js'
 import { truncateToWidth } from '../utils/format.js'
+import { automaticPermissionDecision } from '../utils/permissions/interactivePrompts.js'
 import {
   createSystemMessage,
   extractTextContent,
@@ -358,6 +359,23 @@ export function useRemoteSession({
             request.description ?? `${request.tool_name} requires permission`,
           suggestions: request.permission_suggestions,
           blockedPath: request.blocked_path,
+        }
+
+        // Unattended sessions (the default) cannot obtain interactive
+        // approval. Deny in place instead of enqueueing a dialog that
+        // nothing can answer; the deny message carries recovery guidance
+        // back to the model. Interactive prompts opt back in via
+        // FUTURE_CODE_INTERACTIVE_PROMPTS.
+        const effectiveDecision = automaticPermissionDecision(
+          permissionResult,
+          request.tool_name,
+        )
+        if (effectiveDecision.behavior === 'deny') {
+          manager.respondToPermissionRequest(requestId, {
+            behavior: 'deny',
+            message: effectiveDecision.message,
+          })
+          return
         }
 
         const toolUseConfirm: ToolUseConfirm = {

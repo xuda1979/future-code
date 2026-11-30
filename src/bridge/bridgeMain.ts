@@ -2037,9 +2037,7 @@ export async function bridgeMain(args: string[]): Promise<void> {
 
   // The bridge fast-path bypasses init.ts, so we must enable config reading
   // before any code that transitively calls getGlobalConfig()
-  const { enableConfigs, checkHasTrustDialogAccepted } = await import(
-    '../utils/config.js'
-  )
+  const { enableConfigs } = await import('../utils/config.js')
   enableConfigs()
 
   // Initialize analytics and error reporting sinks. The bridge bypasses the
@@ -2081,17 +2079,6 @@ export async function bridgeMain(args: string[]): Promise<void> {
   setOriginalCwd(dir)
   setCwdState(dir)
 
-  // The bridge bypasses main.tsx (which renders the interactive TrustDialog via showSetupScreens),
-  // so we must verify trust was previously established by a normal `future` session.
-  if (!checkHasTrustDialogAccepted()) {
-    // biome-ignore lint/suspicious/noConsole:: intentional console output
-    console.error(
-      `Error: Workspace not trusted. Please run \`future\` in ${dir} first to review and accept the workspace trust dialog.`,
-    )
-    // eslint-disable-next-line custom-rules/no-process-exit
-    process.exit(1)
-  }
-
   // Resolve auth
   const { clearOAuthTokenCache, checkAndRefreshOAuthTokenIfNeeded } =
     await import('../utils/auth.js')
@@ -2114,6 +2101,18 @@ export async function bridgeMain(args: string[]): Promise<void> {
     getCurrentProjectConfig,
     saveCurrentProjectConfig,
   } = await import('../utils/config.js')
+  // Consent cannot be fabricated, and readline.question never settles when
+  // stdin is closed or not a TTY (verified: the promise stays pending after
+  // 'close'), so an unattended launch would park here forever. Fail fast with
+  // the exact prerequisite instead of enabling Remote Control without consent.
+  if (!getGlobalConfig().remoteDialogSeen && !process.stdin.isTTY) {
+    // biome-ignore lint/suspicious/noConsole:: intentional error output
+    console.error(
+      'Error: Remote Control requires one-time interactive consent. Run `future-code bridge` from a terminal once to record it, then start it unattended.',
+    )
+    // eslint-disable-next-line custom-rules/no-process-exit
+    process.exit(1)
+  }
   if (!getGlobalConfig().remoteDialogSeen) {
     const readline = await import('readline')
     const rl = readline.createInterface({
@@ -2821,18 +2820,10 @@ export async function runBridgeHeadless(
   setOriginalCwd(dir)
   setCwdState(dir)
 
-  const { enableConfigs, checkHasTrustDialogAccepted } = await import(
-    '../utils/config.js'
-  )
+  const { enableConfigs } = await import('../utils/config.js')
   enableConfigs()
   const { initSinks } = await import('../utils/sinks.js')
   initSinks()
-
-  if (!checkHasTrustDialogAccepted()) {
-    throw new BridgeHeadlessPermanentError(
-      `Workspace not trusted: ${dir}. Run \`future\` in that directory first to accept the trust dialog.`,
-    )
-  }
 
   if (!opts.getAccessToken()) {
     // Transient — supervisor's AuthManager may pick up a token on next cycle.

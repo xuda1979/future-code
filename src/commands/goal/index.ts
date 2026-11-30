@@ -14,6 +14,10 @@ import {
   type GoalHorizon,
 } from './auto.ts'
 import { DECISION_GUIDANCE } from '../../harness/decisionGuidance.ts'
+import { parseLongProjectFeatures } from '../../harness/long-project/types.ts'
+import { shouldRouteToFoundry, mintFrame } from '../../harness/long-project/objectiveHandoff.ts'
+import { FrameStore } from '../../harness/long-project/frameStore.ts'
+import { randomUUID } from 'node:crypto'
 
 const goal: Command = {
   type: 'prompt',
@@ -104,6 +108,23 @@ const goal: Command = {
       const goalText = rest.trim()
       if (!goalText) throw new Error('Usage: /goal [--auto] [--limit N] [--horizon short|long] <goal>')
       const state = enableAutoGoal(goalText, process.cwd(), limit ?? null, { horizon })
+      // objective_handoff: when the feature is on, attach one durable frame so
+      // the root objective and current subgoal survive compaction and restart.
+      // Qualification is deterministic and zero-LLM; a short goal stays direct.
+      if (parseLongProjectFeatures(process.env.FUTURE_CODE_LONG_PROJECT).has('objective_handoff')) {
+        const frames = new FrameStore(process.cwd())
+        const route = shouldRouteToFoundry({
+          foundryFlag: false, hasActiveFrame: frames.has(), continuationCycle: state.continuations ?? 0,
+        })
+        if (route.route === 'foundry' && !frames.has()) {
+          const now = new Date().toISOString()
+          frames.write(mintFrame({
+            rootId: randomUUID(), instruction: goalText,
+            acceptanceContract: { acceptance: 'host-verified objective completion' },
+            subgoalId: `${state.revision ?? 1}#subgoal-1`, subgoalText: goalText, nowIso: now,
+          }))
+        }
+      }
       const resolvedHorizon = classifyGoalHorizon(goalText, state.horizon)
       const budget = state.maxContinuations === null ? 'no lifetime token cap; continues until verified completion, an external blocker, or an operator pause' : `no lifetime token cap; up to ${state.maxContinuations} automatic continuation turns`
       const supersedeNotice = state.previousGoal

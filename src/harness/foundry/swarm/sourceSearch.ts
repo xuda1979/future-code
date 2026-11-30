@@ -87,22 +87,28 @@ function sourceContext(lines: string[], index: number, radius: number, excerpt: 
  * UTF-8 and symlink rules. Skip counts and continuation prevent false negatives
  * from being presented as an exhaustive scan. No check or PASS is produced. */
 export async function searchSource(args: SourceSearch, inventory: string[], scopes: string[], maxOutputBytes: number,
-  read: (path: string, maxBytes: number) => Promise<Buffer>, signal: AbortSignal, timeoutMs: number): Promise<Json> {
+  read: (path: string, maxBytes: number) => Promise<Buffer>, signal: AbortSignal, timeoutMs: number,
+  exactPathHints = false): Promise<Json> {
   const files = [...new Set(inventory)].filter(path => inScope(path, scopes) &&
-    (args.path === undefined || inScope(path, [args.path]))).sort(compare);
+    (args.path === undefined || inScope(path, [args.path])));
+  const exact = exactPathHints && files.includes(args.path ?? args.query) ? args.path ?? args.query : null;
+  const order = (a: string, b: string) => Number(b === exact) - Number(a === exact) || compare(a, b);
+  files.sort(order);
   const maxFileBytes = Math.min(maxOutputBytes, 1024 * 1024), maxReadBytes = Math.min(8 * 1024 * 1024, maxFileBytes * 64);
   const deadline = performance.now() + timeoutMs;
   const queries = [args.query, ...(args.additionalQueries ?? [])];
   const result = { matches: [] as { path: string; line: number; text: string; truncated: boolean; context?: SourceContext; matchedQueryIndices?: number[] }[],
-    nextCursor: null as SearchCursor | null, scannedFiles: 0, skippedFiles: 0, bytesRead: 0 };
+    nextCursor: null as SearchCursor | null, scannedFiles: 0, skippedFiles: 0, bytesRead: 0,
+    ...(exact ? { pathHints: [{ path: exact, reason: "exact_scoped_path" }] } : {}) };
   const finish = (cursor: SearchCursor | null): Json => {
     result.nextCursor = cursor;
+    if (result.pathHints && Buffer.byteLength(canonical(result)) > maxOutputBytes) delete result.pathHints;
     invariant(Buffer.byteLength(canonical(result)) <= maxOutputBytes, "search response exceeds output budget");
     return result as unknown as Json;
   };
   for (const path of files) {
     signal.throwIfAborted();
-    if (args.cursor && compare(path, args.cursor.path) < 0) continue;
+    if (args.cursor && order(path, args.cursor.path) < 0) continue;
     const start = args.cursor?.path === path ? args.cursor.line : 1;
     // Reserve the bounded length guard as well, including files that grew.
     if (result.scannedFiles >= 256 || result.bytesRead + maxFileBytes + 1 > maxReadBytes || performance.now() >= deadline)

@@ -158,13 +158,36 @@ def check_no_symlinks(tree: Path, rel: Path) -> None:
             raise ValueError("symlink access forbidden")
 
 
+NAMESPACE_FLAGS = ["--user", "--map-root-user", "--mount", "--pid", "--fork",
+                   "--kill-child", "--propagation", "private", "--mount-proc", "--"]
+
+
+def writer_capability(repo: Path) -> dict[str, str]:
+    launcher = shutil.which("unshare")
+    if sys.platform != "linux" or not launcher:
+        raise ValueError("remote contained writer capability unavailable")
+    launcher = str(Path(launcher).resolve())
+    live = run([launcher, *NAMESPACE_FLAGS, "/bin/sh", "-c", 'test "$$" -eq 1'],
+               repo, 4000, 4096)
+    if live["code"] != 0:
+        raise ValueError("remote writer namespace capability unavailable")
+    return {"launcher": launcher, "sha256": hashlib.sha256(Path(launcher).read_bytes()).hexdigest()}
+
+
+def workspace_capabilities(prepared: dict[str, Any]) -> dict[str, Any]:
+    return {"workspaceBatch": 1, "sourceScopes": 1, **({"writerClosure": 1} if prepared.get("writer") else {})}
+
+
 def prepare(root: Path, repo: Path, request: dict[str, Any]) -> dict[str, Any]:
     workspace = request.get("workspace")
     directory = state_dir(root, workspace)
     tree = directory / "tree"
-    binding = hashlib.sha256(encoded({k: request.get(k) for k in (
+    material = {k: request.get(k) for k in (
         "baseCommit", "dependencyPatches", "restorePatch", "task", "protectedPaths", "allowedChecks", "allowedProbes", "limits"
-    )})).hexdigest()
+    )}
+    if request.get("requireWriterClosure") is True:
+        material["requireWriterClosure"] = True
+    binding = hashlib.sha256(encoded(material)).hexdigest()
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     with open(root / "registry.lock", "a+b") as registry:
         fcntl.flock(registry, fcntl.LOCK_EX)
@@ -175,9 +198,10 @@ def prepare(root: Path, repo: Path, request: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError("workspace binding drift")
             if tree.exists():
                 return {"ok": True, "result": {"workspace": workspace, "reused": True,
-                                               "capabilities": {"workspaceBatch": 1}}}
+                                               "capabilities": workspace_capabilities(state["request"])}}
         if tree.exists():
             shutil.rmtree(tree)
+        writer = writer_capability(repo) if request.get("requireWriterClosure") is True else None
         git(repo, ["cat-file", "-e", f"{request['baseCommit']}^{{commit}}"])
         git(repo, ["worktree", "add", "--detach", str(tree), request["baseCommit"]])
         try:
@@ -203,6 +227,7 @@ def prepare(root: Path, repo: Path, request: dict[str, Any]) -> dict[str, Any]:
                 "allowedChecks": request.get("allowedChecks", []),
                 "allowedProbes": request.get("allowedProbes", {}),
                 "limits": request["limits"],
+                **({"writer": writer} if writer else {}),
             }
             atomic(state_path, {"binding": binding, "request": prepared, "created": time.time()})
         except Exception:
@@ -213,7 +238,7 @@ def prepare(root: Path, repo: Path, request: dict[str, Any]) -> dict[str, Any]:
             shutil.rmtree(directory, ignore_errors=True)
             raise
     return {"ok": True, "result": {"workspace": workspace, "reused": False,
-                                   "capabilities": {"workspaceBatch": 1}}}
+                                   "capabilities": workspace_capabilities(prepared)}}
 
 
 def context(root: Path, workspace: str) -> tuple[Path, dict[str, Any]]:
@@ -251,13 +276,13 @@ def source_context(lines: list[str], index: int, radius: int, excerpt: str, max_
             "truncated": start > desired_start or end < desired_end}
 
 
-def search_source(tree: Path, prepared: dict[str, Any], args: dict[str, Any]) -> dict[str, Any]:
+def search_source(tree: Path, prepared: dict[str, Any], args: dict[str, Any],
+                  scopes: list[str]) -> dict[str, Any]:
     """Read-only literal discovery; cursors assume an unchanged private tree."""
     if set(args) - {"query", "additionalQueries", "path", "limit", "cursor", "contextLines"}:
         raise ValueError("unexpected search argument")
     query, prefix, limit, cursor = args.get("query"), args.get("path"), args.get("limit", 20), args.get("cursor")
     context_lines = args.get("contextLines", 0)
-    scopes = [*prepared["task"].get("writeScope", []), *prepared["task"].get("readScope", [])]
 
     def search_path(path: str) -> Path:
         rel = safe_rel(path)
@@ -374,13 +399,22 @@ def tool(root: Path, template: dict[str, Any], request: dict[str, Any]) -> dict[
     task = prepared["task"]
     write_scope = task.get("writeScope", [])
     read_scope = [*write_scope, *task.get("readScope", [])]
+    if "sourceScopes" in request:
+        scopes = request["sourceScopes"]
+        if name not in ("read_file", "list_files", "search_files") or not isinstance(scopes, list) or len(scopes) > 32:
+            raise ValueError("invalid active source scopes")
+        for scope in scopes:
+            safe_rel(scope)
+            if not in_scope(scope, read_scope):
+                raise ValueError("source scope outside task authority")
+        read_scope = scopes
     protected = prepared.get("protectedPaths", [])
     limits = prepared["limits"]
     max_out = limits["maxToolOutputBytes"]
     timeout = limits["toolTimeoutMs"]
 
     if name == "search_files":
-        return {"ok": True, "result": search_source(tree, prepared, args)}
+        return {"ok": True, "result": search_source(tree, prepared, args, read_scope)}
 
     if name == "list_files":
         offset = args.get("offset", 0)
@@ -454,7 +488,20 @@ def tool(root: Path, template: dict[str, Any], request: dict[str, Any]) -> dict[
         spec = template.get("checks", {}).get(check_name)
         if not spec:
             raise ValueError("worker check not configured")
-        result = run(spec["argv"], tree, timeout, max_out, env_allow=spec.get("envAllow", []))
+        writer = prepared.get("writer")
+        argv = spec["argv"]
+        if writer:
+            launcher = Path(writer["launcher"])
+            if hashlib.sha256(launcher.read_bytes()).hexdigest() != writer["sha256"]:
+                raise ValueError("remote writer launcher changed")
+            argv = [str(launcher), *NAMESPACE_FLAGS, *argv]
+        result = run(argv, tree, timeout, max_out, env_allow=spec.get("envAllow", []))
+        if writer and (result["code"] < 0 or result["stderr"].startswith("unshare:")):
+            state_path = state_dir(root, request["workspace"]) / "state.json"
+            state = read_json(state_path)
+            state["quarantined"] = True
+            atomic(state_path, state)
+            raise ValueError("remote writer closure uncertain")
         return {"ok": True, "result": result}
 
     raise ValueError("unknown remote tool")
@@ -479,6 +526,23 @@ def snapshot(root: Path, request: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "patch": patch}
 
 
+def certify(root: Path, request: dict[str, Any]) -> dict[str, Any]:
+    workspace = request["workspace"]
+    state_path = state_dir(root, workspace) / "state.json"
+    state = read_json(state_path)
+    if not state["request"].get("writer") or state.get("quarantined"):
+        raise ValueError("remote workspace lacks certified writer closure")
+    tree, _ = context(root, workspace)
+    result = snapshot(root, request)
+    identity = {"workspace": workspace, "tree": git(tree, ["write-tree"]).strip(),
+                "patch": hashlib.sha256(result["patch"].encode()).hexdigest(), "backend": "pid_namespace"}
+    if state.get("seal") is not None and state["seal"] != identity:
+        raise ValueError("sealed remote worktree changed")
+    state["seal"] = identity
+    atomic(state_path, state)
+    return {**result, "result": identity}
+
+
 def batch(root: Path, template: dict[str, Any], request: dict[str, Any]) -> dict[str, Any]:
     calls = request.get("calls")
     kind = request.get("kind")
@@ -495,9 +559,17 @@ def batch(root: Path, template: dict[str, Any], request: dict[str, Any]) -> dict
     if len({call["id"] for call in calls}) != len(calls):
         raise ValueError("duplicate workspace batch call identity")
 
-    def execute(call: dict[str, Any]) -> dict[str, Any]:
+    source_scopes = request.get("sourceScopes")
+    if source_scopes is not None and (kind != "read" or not isinstance(source_scopes, list) or len(source_scopes) != len(calls)):
+        raise ValueError("invalid workspace batch source scopes")
+
+    def execute(item: tuple[int, dict[str, Any]]) -> dict[str, Any]:
+        index, call = item
         try:
-            reply = tool(root, template, {"workspace": request["workspace"], "call": call})
+            scoped = {"workspace": request["workspace"], "call": call}
+            if source_scopes is not None and source_scopes[index] is not None:
+                scoped["sourceScopes"] = source_scopes[index]
+            reply = tool(root, template, scoped)
             result = reply.get("result") if reply["ok"] else {"error": reply.get("error", "remote tool failed")}
         except Exception as exc:
             result = {"error": str(exc)[:2048]}
@@ -506,9 +578,9 @@ def batch(root: Path, template: dict[str, Any], request: dict[str, Any]) -> dict
     if kind == "read":
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=min(4, len(calls))) as pool:
-            results = list(pool.map(execute, calls))
+            results = list(pool.map(execute, enumerate(calls)))
         return {"ok": True, "result": {"results": results}}
-    results = [execute(call) for call in calls]
+    results = [execute(item) for item in enumerate(calls)]
     # No write result escapes without its exact scoped snapshot. A lost reply
     # leaves a disposable tree; the host rebuilds and replays the entire group.
     reply = snapshot(root, request)
@@ -542,6 +614,14 @@ def endpoint(root: Path, repo: Path, template: dict[str, Any], request: Any) -> 
         fcntl.flock(lock, fcntl.LOCK_EX)
         if op == "prepare":
             return prepare(root, repo, request)
+        if op in ("tool", "batch", "snapshot", "certify"):
+            state = read_json(state_dir(root, workspace) / "state.json")
+            if state.get("quarantined"):
+                raise ValueError("remote worktree is quarantined")
+            if state.get("seal") and op != "certify":
+                raise ValueError("remote writer effects are closed")
+        if op == "certify":
+            return certify(root, request)
         if op == "tool":
             return tool(root, template, request)
         if op == "batch":

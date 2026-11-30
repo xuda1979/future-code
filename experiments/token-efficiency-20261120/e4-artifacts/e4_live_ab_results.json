@@ -1,0 +1,225 @@
+{
+ "schema": 1,
+ "arms": {
+  "off": {
+   "arm": "off",
+   "run": {
+    "arm": "off",
+    "port": 59271,
+    "proxy_rc": -15,
+    "cli_rc": 0,
+    "proxy_listening": true,
+    "cli_seconds": 48.9
+   },
+   "n_requests": 7,
+   "n_provider": 7,
+   "n_estimated": 0,
+   "input_tokens": 45036,
+   "output_tokens": 1183,
+   "cached_tokens": 0,
+   "per_turn_input": [
+    4441,
+    4868,
+    5265,
+    6601,
+    7814,
+    7995,
+    8052
+   ],
+   "tool_result_counts": [
+    0,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9
+   ],
+   "total_tool_calls": 9,
+   "answer_chars": 1844,
+   "recall": {
+    "bun": {
+     "found": 1,
+     "total": 4,
+     "missing": [
+      "error: expect(received).toBe(expected)",
+      "Expected: 3",
+      "Received: 2"
+     ]
+    },
+    "pytest": {
+     "found": 2,
+     "total": 4,
+     "missing": [
+      "AssertionError: add(1,1) must equal 3",
+      "AssertionError: add(-1,-1) must equal -2"
+     ]
+    },
+    "chip_fail": {
+     "found": 2,
+     "total": 2,
+     "missing": []
+    },
+    "notes": {
+     "found": 2,
+     "total": 2,
+     "missing": []
+    }
+   },
+   "answer_path": "/tmp/e4-live-ab5/run/off/cli_stdout_off.json",
+   "telemetry_path": "/tmp/e4-live-ab5/run/off/telemetry_off.jsonl"
+  },
+  "on": {
+   "arm": "on",
+   "run": {
+    "arm": "on",
+    "port": 55329,
+    "proxy_rc": -15,
+    "cli_rc": 0,
+    "proxy_listening": true,
+    "cli_seconds": 64.5
+   },
+   "n_requests": 7,
+   "n_provider": 7,
+   "n_estimated": 0,
+   "input_tokens": 36251,
+   "output_tokens": 1481,
+   "cached_tokens": 0,
+   "per_turn_input": [
+    4441,
+    4868,
+    5180,
+    5242,
+    5367,
+    5548,
+    5605
+   ],
+   "tool_result_counts": [
+    0,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10
+   ],
+   "total_tool_calls": 10,
+   "answer_chars": 1655,
+   "recall": {
+    "bun": {
+     "found": 1,
+     "total": 4,
+     "missing": [
+      "error: expect(received).toBe(expected)",
+      "Expected: 3",
+      "Received: 2"
+     ]
+    },
+    "pytest": {
+     "found": 2,
+     "total": 4,
+     "missing": [
+      "AssertionError: add(1,1) must equal 3",
+      "AssertionError: add(-1,-1) must equal -2"
+     ]
+    },
+    "chip_fail": {
+     "found": 2,
+     "total": 2,
+     "missing": []
+    },
+    "notes": {
+     "found": 2,
+     "total": 2,
+     "missing": []
+    }
+   },
+   "answer_path": "/tmp/e4-live-ab5/run/on/cli_stdout_on.json",
+   "telemetry_path": "/tmp/e4-live-ab5/run/on/telemetry_on.jsonl"
+  }
+ },
+ "comparison": {
+  "input_tokens_off": 45036,
+  "input_tokens_on": 36251,
+  "input_token_drop_pct": 19.5,
+  "requests_off_on": [
+   7,
+   7
+  ],
+  "provider_records_off_on": [
+   7,
+   7
+  ],
+  "tool_calls_off_on": [
+   9,
+   10
+  ],
+  "expected_tool_calls": 6,
+  "all_provider": true,
+  "completion_parity": {
+   "off_rc": 0,
+   "on_rc": 0,
+   "recall_off": {
+    "bun": {
+     "found": 1,
+     "total": 4,
+     "missing": [
+      "error: expect(received).toBe(expected)",
+      "Expected: 3",
+      "Received: 2"
+     ]
+    },
+    "pytest": {
+     "found": 2,
+     "total": 4,
+     "missing": [
+      "AssertionError: add(1,1) must equal 3",
+      "AssertionError: add(-1,-1) must equal -2"
+     ]
+    },
+    "chip_fail": {
+     "found": 2,
+     "total": 2,
+     "missing": []
+    },
+    "notes": {
+     "found": 2,
+     "total": 2,
+     "missing": []
+    }
+   },
+   "recall_on": {
+    "bun": {
+     "found": 1,
+     "total": 4,
+     "missing": [
+      "error: expect(received).toBe(expected)",
+      "Expected: 3",
+      "Received: 2"
+     ]
+    },
+    "pytest": {
+     "found": 2,
+     "total": 4,
+     "missing": [
+      "AssertionError: add(1,1) must equal 3",
+      "AssertionError: add(-1,-1) must equal -2"
+     ]
+    },
+    "chip_fail": {
+     "found": 2,
+     "total": 2,
+     "missing": []
+    },
+    "notes": {
+     "found": 2,
+     "total": 2,
+     "missing": []
+    }
+   }
+  }
+ },
+ "prompt_chars": 805,
+ "upstream": "http://192.168.137.70:8800",
+ "model": "GLM-5.3"
+}

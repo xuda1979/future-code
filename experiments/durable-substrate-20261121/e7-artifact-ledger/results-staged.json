@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "question": "After transcript compaction, does the artifact ledger recover 100% of created-artifact origins at O(1) lookup where transcript scanning collapses to 0%, within <=4KB overhead per 100 artifacts?",
+  "arms": {
+    "A": "session transcript JSONL scan",
+    "B": "ArtifactLedger.get()"
+  },
+  "recall": {
+    "baseline": [
+      {
+        "stage": "no compaction",
+        "recovered": 120,
+        "recall": 1
+      },
+      {
+        "stage": "50% compacted",
+        "recovered": 60,
+        "recall": 0.5
+      },
+      {
+        "stage": "90% compacted",
+        "recovered": 12,
+        "recall": 0.1
+      },
+      {
+        "stage": "context-trimmed (only last 5 turns)",
+        "recovered": 1,
+        "recall": 0.0083
+      }
+    ],
+    "treatment": [
+      {
+        "stage": "no compaction",
+        "recovered": 120,
+        "recall": 1
+      },
+      {
+        "stage": "50% compacted",
+        "recovered": 120,
+        "recall": 1
+      },
+      {
+        "stage": "90% compacted",
+        "recovered": 120,
+        "recall": 1
+      },
+      {
+        "stage": "context-trimmed (only last 5 turns)",
+        "recovered": 120,
+        "recall": 1
+      }
+    ]
+  },
+  "latency": {
+    "baselineMedianMs": 0.0144,
+    "treatmentMedianMs": 0.002,
+    "speedup": 7.1
+  },
+  "overhead": {
+    "ledgerBytes": 43552,
+    "artifacts": 120,
+    "bytesPerArtifact": 362.9
+  }
+}

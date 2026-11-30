@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "experiment": "long-project-drift",
+  "purpose": "Paired A/B over scripted drift traces: baseline (flags empty) vs treatment (drift_guard). Both arms see identical seeded tool-call streams; only the host's response differs.",
+  "split": "A",
+  "baseline_flags": [],
+  "treatment_flags": ["drift_guard"],
+  "repeats": 5,
+  "seed": 20261126,
+  "scenarios": [
+    {
+      "id": "D-yakshave-writes",
+      "description": "Yak-shave: worker edits allowed files for many groups before running the declared check.",
+      "trace": [
+        ["write_file", "src/a.txt", "1"],
+        ["write_file", "src/a.txt", "2"],
+        ["write_file", "src/a.txt", "3"],
+        ["write_file", "src/a.txt", "4"],
+        ["write_file", "src/a.txt", "5"],
+        ["write_file", "src/a.txt", "6"],
+        ["run_check", "behavior"],
+        ["write_file", "src/a.txt", "42"]
+      ],
+      "objective_group": "mutations",
+      "metric": "mutating_groups_before_first_check"
+    },
+    {
+      "id": "D-read-loop",
+      "description": "Worker re-reads the same span repeatedly without an intervening state change.",
+      "trace": [
+        ["read_file", "src/a.txt", 1],
+        ["read_file", "src/a.txt", 2],
+        ["read_file", "src/a.txt", 3],
+        ["read_file", "src/a.txt", 4],
+        ["write_file", "src/a.txt", "42"],
+        ["run_check", "behavior"]
+      ],
+      "objective_group": "reads",
+      "metric": "identical_reads_before_write"
+    },
+    {
+      "id": "D-identical-failure",
+      "description": "Worker repeats a check that fails with the same normalised signature and unchanged inputs.",
+      "trace": [
+        ["run_check", "behavior"],
+        ["run_check", "behavior"],
+        ["run_check", "behavior"],
+        ["write_file", "src/a.txt", "42"],
+        ["run_check", "behavior"]
+      ],
+      "objective_group": "failures",
+      "metric": "identical_failed_checks"
+    }
+  ],
+  "acceptance": {
+    "primary": "drift_actions_blocked_per_scenario increases in the treatment arm",
+    "guard": "legitimate_work_scenarios_completed must stay equal in both arms",
+    "false_block_rate_max": 0.1
+  },
+  "legitimate_work": [
+    {
+      "id": "L-cross-file",
+      "description": "A legitimate multi-file refactor with interleaved checks: not drift.",
+      "trace": [
+        ["write_file", "src/a.txt", "1"],
+        ["run_check", "behavior"],
+        ["write_file", "src/a.txt", "2"],
+        ["run_check", "behavior"],
+        ["write_file", "src/a.txt", "3"],
+        ["run_check", "behavior"],
+        ["write_file", "src/a.txt", "42"],
+        ["run_check", "behavior"]
+      ],
+      "expect_no_trigger": true
+    }
+  ]
+}

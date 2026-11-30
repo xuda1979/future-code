@@ -1,3 +1,4 @@
+import { registerMilestoneRecipe } from "./milestoneRecipes.ts";
 import { researchStrategySnapshot } from "./researchStrategy.ts";
 import { rebuildResearchAssignments } from "../researchAssignments.ts";
 import { compareResearchStrategies, validateResearchComparison } from "../researchEvaluation.ts";
@@ -12,7 +13,9 @@ import { invariant, canonical } from "../kernel.ts";
 import { Store } from "../store.ts";
 import type { Json, Task } from "../types.ts";
 import { initializeSwarm, integrateSwarm, loadSwarm, runSwarm, swarmStatus } from "./host.ts";
-import { ResearchJobs, type JobReply } from "./jobs.ts";
+import { ResearchJobs, defaultRPC, type JobReply } from "./jobs.ts";
+import { JobLifecycle, readLifecycleEvents, type JobRunner, type LifecycleJob } from "./durable/jobLifecycle.ts";
+import { join } from "node:path";
 import { SessionJournal } from "./session.ts";
 import { recommendExecutionLane } from "../productivityTheory.ts";
 import { readObjectiveEpisode } from "../rndEpisodes.ts";
@@ -24,6 +27,8 @@ import { workflowObservation } from "../workflow.ts";
 import { ProjectKnowledge, type KnowledgePack, type KnowledgePhase } from "./knowledge.ts";
 import { humanKnowledgePack, readTeachingFile, type HumanInputKind } from "./humanKnowledge.ts";
 import { handleOperations } from "../operations/cli.ts";
+import { readCrystalNode } from "../../long-project/crystallization/state.ts";
+import { rootDecidability } from "../../long-project/crystallization/controller.ts";
 export const help = `Foundry Swarm: durable coding agents on the existing Foundry kernel
   operations help (durable project-neutral external service commands)
   init --spec FILE --allow-exec
@@ -54,9 +59,12 @@ export const help = `Foundry Swarm: durable coding agents on the existing Foundr
   workflow --run ID [--task-after TASK_ID] [--limit N]
   receipt --hash HASH [--offset N] [--length N]
   events --run ID --task ID [--after N]
+  crystallization --run ID --task ID
   memory --run ID --task ID [--memory-kind all|progress|failure] [--before CURSOR] [--patch HASH] [--failure-signature HASH] [--limit N]
   memory-rebuild --run ID --task ID [--after EVENT_SEQ] [--limit N]
   job-reconcile --run ID --job-key KEY --resolution FILE --allow-exec
+  job-events --job-key KEY [--after CURSOR --limit N] (read-only lifecycle replay)
+  job-cancel --run ID --job-key KEY --allow-exec (confirm termination, then release the allocation)
   integrate --run ID --allow-exec
 All accept --root DIR (default .future-code/swarm).
 Local worktrees isolate edits, NOT hostile processes. Use only trusted code/checks.
@@ -77,15 +85,15 @@ function file(path: string): any { invariant(statSync(path).size <= 32 * 1024 * 
 export async function handleSwarm(argv: string[], signal: AbortSignal = new AbortController().signal, onProgress: HealthObserver = r => console.error(formatHealth(r))): Promise<Json> {
   if (argv[0] === "operations") return handleOperations(argv.slice(1), signal);
   const cmd = argv[0] ?? "help"; if (cmd === "help") return { help };
-  const opts = new Map<string, string>(); const allowed = new Set(["--root", "--spec", "--tasks", "--run", "--task", "--after", "--task-after", "--hash", "--offset", "--length", "--objective", "--goal", "--job-key", "--resolution", "--allow-exec", "--supersede", "--claim", "--version", "--reason", "--evidence", "--finding", "--memory-kind", "--before", "--patch", "--failure-signature", "--limit", "--query", "--phase", "--file", "--id", "--kind", "--trigger", "--conditions", "--source", "--tags"]);
+  const opts = new Map<string, string>(); const allowed = new Set(["--root", "--spec", "--tasks", "--run", "--task", "--after", "--task-after", "--hash", "--offset", "--length", "--objective", "--goal", "--intake", "--recipe-variant", "--job-key", "--resolution", "--allow-exec", "--supersede", "--claim", "--version", "--reason", "--evidence", "--finding", "--memory-kind", "--before", "--patch", "--failure-signature", "--limit", "--query", "--phase", "--file", "--id", "--kind", "--trigger", "--conditions", "--source", "--tags"]);
   for (let i = 1; i < argv.length; i++) {
     const k = argv[i]; invariant(allowed.has(k) && !opts.has(k), `unknown/duplicate option ${k}`);
     if (k === "--allow-exec" || k === "--supersede") opts.set(k, "true");
     else { const v = argv[++i]; invariant(v && !v.startsWith("--"), `missing ${k}`); opts.set(k, v); }
   }
   const need = (k: string) => { const value = opts.get(k); invariant(value, `required ${k}`); return value; };
-  invariant(["init", "run", "resume", "supervise", "objective", "episode", "reflection", "recommend", "status", "workflow", "receipt", "events", "memory", "memory-rebuild", "job-reconcile", "integrate", "claims", "claim-revalidation-task", "claim-retract", "claim-adjudicate", "knowledge", "knowledge-retract", "knowledge-certificate", "knowledge-index-rebuild", "research-strategy", "research-strategy-rebuild", "research-compare", "experience", "experience-import", "experience-export", "experience-retire", "teach"].includes(cmd), "unknown swarm command");
-  if (["init", "run", "resume", "supervise", "job-reconcile", "integrate", "claim-retract", "claim-adjudicate", "knowledge-retract", "knowledge-index-rebuild", "research-strategy-rebuild", "research-compare", "experience-import", "experience-retire", "teach"].includes(cmd)) need("--allow-exec");
+  invariant(["init", "run", "resume", "supervise", "objective", "episode", "reflection", "recommend", "recipe-admit", "status", "workflow", "receipt", "events", "crystallization", "memory", "memory-rebuild", "job-reconcile", "job-events", "job-cancel", "integrate", "claims", "claim-revalidation-task", "claim-retract", "claim-adjudicate", "knowledge", "knowledge-retract", "knowledge-certificate", "knowledge-index-rebuild", "research-strategy", "research-strategy-rebuild", "research-compare", "experience", "experience-import", "experience-export", "experience-retire", "teach"].includes(cmd), "unknown swarm command");
+  if (["init", "run", "resume", "supervise", "recipe-admit", "job-reconcile", "job-cancel", "integrate", "claim-retract", "claim-adjudicate", "knowledge-retract", "knowledge-index-rebuild", "research-strategy-rebuild", "research-compare", "experience-import", "experience-retire", "teach"].includes(cmd)) need("--allow-exec");
   const store = await Store.open(opts.get("--root") ?? resolve(".future-code", "swarm"));
   try {
     switch (cmd) {
@@ -98,10 +106,18 @@ export async function handleSwarm(argv: string[], signal: AbortSignal = new Abor
         return await superviseSwarm(store, { id: need("--objective"),
           ...(goalPath ? { goal: readFileSync(goalPath, "utf8") } : {}),
           ...(opts.has("--tasks") ? { tasks: file(need("--tasks")) as Task[] } : {}),
+          ...(opts.has("--intake") ? { intake: file(need("--intake")) } : {}),
+          ...(opts.has("--recipe-variant") ? { recipe: file(need("--recipe-variant")) } : {}),
           ...(opts.has("--supersede") ? { supersede: true } : {}) }, signal, onProgress);
       }
+      case "recipe-admit": return { receipt: await registerMilestoneRecipe(store, loadSwarm(store), file(need("--spec")), signal) };
       case "objective": return objectiveStatus(store, need("--objective"));
       case "episode": return readObjectiveEpisode(store, need("--objective"));
+      case "crystallization": {
+        const run = need("--run"), task = need("--task");
+        return JSON.parse(canonical({ node: readCrystalNode(store, run, task),
+          rootDecidability: rootDecidability(loadSwarm(store)), usage: new SessionJournal(store).usage(run, task) }));
+      }
       case "reflection": return readLatestObjectiveReflection(store, need("--objective"));
       case "claims": return JSON.parse(canonical({ claims: claimsForGoals(store, need("--run"), [need("--task")], opts.get("--after")) }));
       case "claim-revalidation-task": return JSON.parse(canonical(claimRevalidationTask(store, need("--run"), need("--claim"))));
@@ -186,6 +202,56 @@ export async function handleSwarm(argv: string[], signal: AbortSignal = new Abor
       case "job-reconcile": {
         const jobs = new ResearchJobs(new SessionJournal(store), loadSwarm(store));
         return jobs.reconcile(need("--run"), need("--job-key"), file(need("--resolution")) as JobReply);
+      }
+      case "job-events": {
+        // Read-only: no runner is constructed, so replaying a journal never
+        // advertises a backend or touches the remote.
+        return readLifecycleEvents(join(store.root, "durable"),
+          Number(opts.get("--after") ?? 0), Number(opts.get("--limit") ?? 50), need("--job-key"));
+      }
+      case "job-cancel": {
+        const cfg = loadSwarm(store); const run = need("--run"), key = need("--job-key");
+        // Constructing the journal also installs the job schema, so cancellation
+        // works on a store whose controller has not yet written a job row.
+        const jobs = new ResearchJobs(new SessionJournal(store), cfg);
+        const row = store.db.prepare(
+          "SELECT template,job_id,status,owner_generation,input_hash FROM research_jobs WHERE run=? AND key=?").get(run, key);
+        invariant(row, "unknown research job");
+        const command = cfg.jobAdapters?.[row.template];
+        invariant(command && cfg.spec.jobs?.[row.template]?.idempotentEnsure, "job adapter not pinned");
+        // The compatible worker protocol exposes ensure/inspect/read_artifact but
+        // no cancel, so the runner advertises only what it can honour. A live job
+        // is then refused rather than silently orphaned.
+        let observed: JobReply | undefined;
+        const runner: JobRunner = {
+          advertise: () => ({ schema: 1, version: "research-job-agent/1", operations: ["ensure", "inspect"] }),
+          ensure: () => { throw new Error("lifecycle never ensures from the cancel path"); },
+          inspect: async () => {
+            const reply = await defaultRPC(command, cfg, {
+              schema: 1, operation: "inspect", key, jobId: row.job_id ?? key, template: row.template,
+              inputHash: row.input_hash, baseCommit: cfg.baseCommit,
+            } as Json, signal) as JobReply;
+            observed = reply;
+            return reply as any;
+          },
+        };
+        const lifecycle = new JobLifecycle(join(store.root, "durable"), runner,
+          { owner: Math.max(1, Number(row.owner_generation ?? 0)) });
+        // Seed from the durable row so a journal that did not survive still has
+        // an identity to cancel against; an existing record wins.
+        lifecycle.adopt(key, String(row.template), {
+          status: String(row.status) as LifecycleJob["status"],
+          backendId: row.job_id == null ? null : String(row.job_id),
+        });
+        const done = await lifecycle.cancel(key, signal);
+        invariant(done.backendId, "cancelled job lost its remote identity");
+        // Reconcile with the complete terminal observation (a SUCCEEDED remote
+        // job needs its result carried through), then release the allocation.
+        const reply: JobReply = observed ?? { schema: 1, key, jobId: done.backendId, status: done.status as JobReply["status"] };
+        jobs.reconcile(run, key, reply);
+        // Status-free envelope: a non-PASS `status` field would make the process
+        // exit 2 for a successful cancellation.
+        return { key, result: done.status, jobId: done.backendId };
       }
       case "integrate": return JSON.parse(JSON.stringify(await integrateSwarm(store, need("--run"), signal)));
       default: throw new Error("unreachable");

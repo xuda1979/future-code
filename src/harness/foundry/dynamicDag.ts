@@ -228,3 +228,58 @@ function admitChildren(store: Store, runId: string, parent: Task, recipeHash: st
     { parent: parent.id, requestKey, depth, children: ids }, runId, parent.id);
   return ids;
 }
+
+export interface PinOwnerRecovery {
+  task: Task;
+  state: string | null;
+  fence: number;
+  delta: string;
+  receipt: string;
+  owners: string[];
+}
+
+/** Host-only, inside the same transaction that admits the structural floor.
+ * Tasks contain all executable dependencies; the ledger carries provenance. */
+export function attachPinRecovery(store: Store, run: string, revision: number,
+  owners: { task: Task; target: string; receipt: string }[], recoveries: PinOwnerRecovery[], now = Date.now()): void {
+  const active = store.db.prepare("SELECT recipe,status FROM runs WHERE id=?").get(run);
+  invariant(active?.status === "RUNNING", "pin recovery requires an active run");
+  const already = store.db.prepare("SELECT owner,receipt FROM shared_pin_owners WHERE run=? AND revision=? AND path=?");
+  for (const entry of owners) {
+    const prior = already.get(run, revision, entry.target);
+    if (prior) {
+      invariant(prior.owner === entry.task.id && prior.receipt === entry.receipt, "pin-owner replay drift");
+      continue;
+    }
+    invariant(entry.task.writeScope.length === 1 && entry.task.writeScope[0] === entry.target,
+      "pin owner requires one exact write target");
+    store.db.prepare("INSERT INTO tasks(run,id,spec,status) VALUES(?,?,?,'READY')")
+      .run(run, entry.task.id, canonical(entry.task));
+    store.db.prepare("INSERT INTO shared_pin_owners VALUES(?,?,?,?,?,NULL)")
+      .run(run, revision, entry.target, entry.task.id, entry.receipt);
+    store.event("swarm.pin.owner", { revision, path: entry.target, task: entry.task.id, witness: entry.receipt }, run, entry.task.id);
+  }
+  for (const recovery of recoveries) {
+    const row = store.db.prepare("SELECT spec,fence,status FROM tasks WHERE run=? AND id=?").get(run, recovery.task.id);
+    const current = store.db.prepare("SELECT state FROM agent_threads WHERE run=? AND task=?").get(run, recovery.task.id);
+    invariant(row?.fence === recovery.fence && (current?.state ?? null) === recovery.state &&
+      digest(JSON.parse(row.spec)) === digest(recovery.task) && ["READY", "RUNNING"].includes(row.status),
+    "pin revision collided with a new sibling checkpoint");
+    const task = { ...recovery.task, dependencies: [...new Set([...recovery.task.dependencies, ...recovery.owners])] };
+    store.db.prepare(`UPDATE attempts SET status='DEFERRED',ended=?,duration=MAX(0,?-started)
+      WHERE run=? AND task=? AND fence=? AND status='RUNNING'`).run(now, now, run, task.id, recovery.fence);
+    store.db.prepare(`UPDATE tasks SET spec=?,fence=fence+1,status='READY',owner=NULL,deadline=NULL,error=?
+      WHERE run=? AND id=?`).run(canonical(task), recovery.owners.length ? "pin_eviction_pending" : null, run, task.id);
+    store.db.prepare("DELETE FROM task_waits WHERE run=? AND task=?").run(run, task.id);
+    store.db.prepare(`INSERT INTO shared_pin_rebind VALUES(?,?,?,?,?,?,?,?,0)
+      ON CONFLICT(run,task) DO UPDATE SET revision=excluded.revision,prior_state=excluded.prior_state,
+      prior_fence=excluded.prior_fence,task_hash=excluded.task_hash,delta=excluded.delta,receipt=excluded.receipt,applied=0`)
+      .run(run, task.id, revision, recovery.state, recovery.fence, digest(task), recovery.delta, recovery.receipt);
+    store.event("swarm.pin.rebound", { revision, priorFence: recovery.fence, delta: recovery.delta,
+      witness: recovery.receipt, owners: recovery.owners }, run, task.id);
+  }
+  const tasks = store.db.prepare("SELECT spec FROM tasks WHERE run=?").all(run).map(row => JSON.parse(row.spec) as Task);
+  validateTasks(store.contract(), tasks);
+  compilePlan(tasks, store.recipe(active.recipe), store.contract().limits.contextBytes);
+  if (owners.length) registerTaskGoals(store, run, owners.map(entry => entry.task), null, undefined, now);
+}

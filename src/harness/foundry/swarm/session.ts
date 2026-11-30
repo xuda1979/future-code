@@ -16,9 +16,26 @@ import type { DecisionState } from "./decisions.ts";
 import type { CompletionProbe } from "./verifiedCompletion.ts";
 import type { ProjectKnowledge } from "./knowledge.ts";
 import { chargeOperationsRequest } from "../operations/actions.ts";
+import { leasedSource } from "../../long-project/crystallization/controller.ts";
+import type { CapabilityGrants } from "./capabilityBroker.ts";
+import type { CrystalState } from "../../long-project/crystallization/state.ts";
 
-export interface PatchArtifact { schema: 1; patchHash: string; summary: string }
+export interface PatchArtifact { schema: 1; patchHash: string; summary: string; certifiedTree?: string }
+interface HostStateUpdate {
+  schema: 1;
+  id: string;
+  kind: "scope_expiry" | "inspection_receipt" | "compact_result" | "capability_grant";
+  fence: number;
+  inputDigest: string;
+  payload: Json;
+}
 export interface ThreadState {
+  pinRevision?: number;
+  compactAttempt?: string;
+  recipeApplied?: boolean;
+  capabilityGrants?: CapabilityGrants;
+  hostUpdates?: HostStateUpdate[];
+  publishedHostUpdates?: string[];
   lastFence?: number;
   lastCheckAt?: number;
   evaluationStartedAt?: number;
@@ -26,6 +43,7 @@ export interface ThreadState {
   lastJobReceipt?: string;
   lastSpawnReceipt?: string;
   recoveryNote?: string;
+  closureRepairId?: string;
   history: Message[];
   progress?: ProgressCheckpoint;
   /** Host-measured bounded failure descriptors; full fixtures stay in receipts. */
@@ -48,9 +66,32 @@ export interface ThreadState {
   feedbackHash: string | null;
   /** Immutable admitted provider-input envelope for this durable thread. */
   contextLimit?: number;
+  /** Long-project drift counters (FUTURE_CODE_LONG_PROJECT=drift_guard),
+   * persisted so a restart resumes instead of resetting the drift clock. */
+  drift?: unknown;
+  crystallization?: CrystalState;
 }
 export interface Thread { capsule: Capsule; seq: number; state: ThreadState }
 const json = (value: unknown): Json => JSON.parse(canonical(value));
+
+/** Keep provider billing classes disjoint and retain gaps as absent rows. */
+function providerBilling(response: Json | null) {
+  if (response === null || typeof response !== "object" || Array.isArray(response)) return null;
+  const usage = response.usage;
+  if (!usage || typeof usage !== "object" || Array.isArray(usage)) return null;
+  const valid = (n: Json | undefined): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+  if (valid(usage.input_tokens) && valid(usage.output_tokens) &&
+      valid(usage.cache_read_input_tokens) && valid(usage.cache_creation_input_tokens)) {
+    return { uncachedInput: usage.input_tokens, hit: usage.cache_read_input_tokens,
+      write: usage.cache_creation_input_tokens, output: usage.output_tokens };
+  }
+  const details = usage.prompt_tokens_details;
+  const hit = details && typeof details === "object" && !Array.isArray(details) ? details.cached_tokens : null;
+  if (valid(usage.prompt_tokens) && valid(usage.completion_tokens) && valid(hit) && hit <= usage.prompt_tokens) {
+    return { uncachedInput: usage.prompt_tokens - hit, hit, write: 0, output: usage.completion_tokens };
+  }
+  return null;
+}
 
 const permitWaiters = new Map<string, Set<() => void>>();
 function notifyPermit(provider: string): void {
@@ -111,12 +152,16 @@ export class SessionJournal {
       CREATE TRIGGER IF NOT EXISTS agent_events_immutable_update BEFORE UPDATE ON agent_events BEGIN SELECT RAISE(ABORT,'append-only agent events'); END;
       CREATE TRIGGER IF NOT EXISTS agent_events_immutable_delete BEFORE DELETE ON agent_events BEGIN SELECT RAISE(ABORT,'append-only agent events'); END;
       CREATE TABLE IF NOT EXISTS agent_receipts(run TEXT NOT NULL, task TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY(run,task,hash));
+      CREATE TABLE IF NOT EXISTS agent_closure_effects(run TEXT NOT NULL, task TEXT NOT NULL,
+        PRIMARY KEY(run,task));
       CREATE TABLE IF NOT EXISTS agent_feedback(run TEXT NOT NULL, task TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY(run,task));
       CREATE TABLE IF NOT EXISTS agent_requests(id TEXT PRIMARY KEY, run TEXT NOT NULL, task TEXT NOT NULL,
         fence INTEGER NOT NULL, provider TEXT NOT NULL, bytes INTEGER NOT NULL, request TEXT NOT NULL,
         started REAL NOT NULL, deadline REAL NOT NULL, status TEXT NOT NULL, tokens INTEGER, response TEXT);
       CREATE INDEX IF NOT EXISTS agent_requests_run ON agent_requests(run,task,fence);
       CREATE INDEX IF NOT EXISTS agent_requests_live ON agent_requests(provider,status,deadline);
+      CREATE TABLE IF NOT EXISTS agent_request_billing(id TEXT PRIMARY KEY, uncached INTEGER NOT NULL,
+        hit INTEGER NOT NULL, write INTEGER NOT NULL, output INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS agent_replies(run TEXT NOT NULL, task TEXT NOT NULL, step INTEGER NOT NULL, body TEXT NOT NULL, response TEXT NOT NULL, PRIMARY KEY(run,task,step));
       CREATE TABLE IF NOT EXISTS agent_cooldowns(provider TEXT PRIMARY KEY, until_ms REAL NOT NULL);
       CREATE TABLE IF NOT EXISTS agent_triage(run TEXT NOT NULL, task TEXT NOT NULL, card TEXT NOT NULL,
@@ -138,6 +183,12 @@ export class SessionJournal {
     invariant(task?.status === "RUNNING" && task.fence === c.fence && task.deadline > now &&
       run?.recipe === c.recipeHash && run?.contract === c.contractHash, "stale agent lease");
   }
+  assertWorkerOpen(c: Capsule): void {
+    this.assertLease(c);
+    if (!c.task.closure?.hardGoalPredicateId) return;
+    invariant(!this.store.db.prepare("SELECT 1 FROM agent_closure_effects WHERE run=? AND task=?")
+      .get(c.runId, c.task.id), "worker effects are closed for the certified candidate");
+  }
   open(c: Capsule, initial: ThreadState): Thread {
     invariant(initial.contextLimit !== undefined && Number.isSafeInteger(initial.contextLimit) && initial.contextLimit > 0,
       "missing durable context limit");
@@ -148,6 +199,34 @@ export class SessionJournal {
     return this.store.transaction(() => {
       this.assertLease(c);
       const row = this.store.db.prepare("SELECT * FROM agent_threads WHERE run=? AND task=?").get(c.runId, c.task.id);
+      const pinTable = this.store.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='shared_pin_rebind'").get();
+      const pin = pinTable && this.store.db.prepare(
+        "SELECT * FROM shared_pin_rebind WHERE run=? AND task=? AND applied=0").get(c.runId, c.task.id);
+      if (pin) {
+        invariant((row?.state ?? null) === pin.prior_state && pin.task_hash === digest(c.task) && c.fence > pin.prior_fence,
+          "stale shared pin recovery checkpoint");
+        const previous = row ? this.store.readArtifact(row.state) as unknown as ThreadState : undefined;
+        const history = [...initial.history];
+        history.push({ role: "user", content: canonical({ hostStateUpdate: { schema: 1, kind: "pin_revision",
+          id: digest([c.runId, c.task.id, pin.revision, pin.receipt]), fence: c.fence, inputDigest: pin.delta,
+          payload: { revision: pin.revision, witness: pin.receipt } } }) });
+        const ids = new Set([...(previous?.pendingBatch ?? []), ...(previous?.pending ? [previous.pending.id] : [])]);
+        const pending = previous?.history.findLast(message => message.role === "assistant")?.calls
+          ?.filter(call => call.name === "run_job" && ids.has(call.id)) ?? [];
+        if (pending.length) history.push({ role: "assistant", content: "", calls: pending });
+        const state: ThreadState = { ...initial, history, pinRevision: pin.revision, patchHash: pin.delta,
+          turns: previous?.turns ?? 0, toolCalls: previous?.toolCalls ?? 0,
+          ...(pending.length ? { pendingBatch: pending.map(call => call.id) } : {}) };
+        const updated = this.store.artifact(json(state));
+        this.store.db.prepare(`INSERT INTO agent_threads VALUES(?,?,?,?,?,?)
+          ON CONFLICT(run,task) DO UPDATE SET binding=excluded.binding,fence=excluded.fence,state=excluded.state`)
+          .run(c.runId, c.task.id, binding, c.fence, row?.seq ?? 0, updated);
+        this.store.db.prepare("DELETE FROM agent_receipts WHERE run=? AND task=?").run(c.runId, c.task.id);
+        this.store.db.prepare("DELETE FROM agent_feedback WHERE run=? AND task=?").run(c.runId, c.task.id);
+        this.store.db.prepare("UPDATE shared_pin_rebind SET applied=1 WHERE run=? AND task=?").run(c.runId, c.task.id);
+        this.store.event("thread.pin_revision", { revision: pin.revision, priorState: pin.prior_state, fence: c.fence }, c.runId, c.task.id);
+        return { capsule: c, seq: row?.seq ?? 0, state };
+      }
       if (row) {
         invariant(row.fence <= c.fence, "thread fence regression");
         const state = this.store.readArtifact(row.state) as unknown as ThreadState;
@@ -176,6 +255,29 @@ export class SessionJournal {
   checkpoint(t: Thread, kind: string, payload: unknown): void {
     this.checkpointEvents(t, [{ kind, payload }]);
   }
+  queueHostUpdate(t: Thread, kind: HostStateUpdate["kind"], inputDigest: string, payload: Json): void {
+    const { runId, fence, task } = t.capsule;
+    const id = digest([runId, task.id, fence, kind, inputDigest, payload]);
+    if (t.state.publishedHostUpdates?.includes(id) || t.state.hostUpdates?.some(update => update.id === id)) return;
+    (t.state.hostUpdates ??= []).push({ schema: 1, id, kind, fence, inputDigest, payload });
+    this.checkpoint(t, "host.update.queued", { id, kind, fence, inputDigest });
+  }
+  flushHostUpdates(t: Thread): void {
+    if (!t.state.hostUpdates?.length || t.state.pending || t.state.pendingBatch?.length) return;
+    const latest = t.state.history.findLastIndex(message => message.role === "assistant");
+    const expected = t.state.history[latest]?.calls ?? [];
+    const delivered = new Set(t.state.history.slice(latest + 1).filter(message => message.role === "tool")
+      .map(message => message.callId));
+    if (expected.some(call => !delivered.has(call.id))) return;
+    const updates = t.state.hostUpdates.filter(update => update.fence === t.capsule.fence);
+    delete t.state.hostUpdates;
+    for (const update of updates) {
+      t.state.history.push({ role: "user", content: canonical({ hostStateUpdate: update }) });
+      (t.state.publishedHostUpdates ??= []).push(update.id);
+    }
+    this.checkpoint(t, "host.update.flushed", { ids: updates.map(update => update.id) });
+  }
+
   /** Publish ordered events at a single pre- or post-effect boundary. The durable
    * cursor and thread state advance together only after all records commit. */
   checkpointEvents(t: Thread, events: { kind: string; payload: unknown }[]): void {
@@ -212,9 +314,9 @@ export class SessionJournal {
     t.seq += events.length;
   }
   receipt(c: Capsule, value: Json): string {
-    this.assertLease(c); const hash = this.store.artifact(value);
+    this.assertWorkerOpen(c); const hash = this.store.artifact(value);
     this.store.transaction(() => {
-      this.assertLease(c);
+      this.assertWorkerOpen(c);
       this.store.db.prepare("INSERT OR IGNORE INTO agent_receipts VALUES(?,?,?)").run(c.runId, c.task.id, hash);
     });
     return hash;
@@ -223,11 +325,14 @@ export class SessionJournal {
     return /^[a-f0-9]{64}$/.test(hash) && !!this.store.db.prepare(
       "SELECT 1 FROM agent_receipts WHERE run=? AND task=? AND hash=?").get(c.runId, c.task.id, hash);
   }
-  recall(c: Capsule, hash: string, offset = 0, length = 4096): Json {
+  recall(c: Capsule, hash: string, offset = 0, length = 4096, sourceLease?: string | null): Json {
     invariant(Number.isSafeInteger(offset) && offset >= 0 && Number.isSafeInteger(length) && length > 0 && length <= 8192, "invalid recall range");
     invariant(this.store.db.prepare("SELECT 1 FROM agent_receipts WHERE run=? AND task=? AND hash=?").get(c.runId, c.task.id, hash), "receipt not owned by this thread");
-    const text = canonical(this.store.readArtifact(hash)); const bytes = Buffer.from(text);
+    const value = this.store.readArtifact(hash), lease = sourceLease === undefined ? null : leasedSource(value);
+    invariant(!lease || sourceLease === lease.id, "source receipt outside active crystallization scope");
+    const text = canonical(lease ? lease.body : value); const bytes = Buffer.from(text);
     return { receipt: hash, offset, bytes: bytes.length, content: bytes.subarray(offset, offset + length).toString("utf8"),
+      ...(lease ? { sourceLease: lease.id } : {}),
       nextOffset: offset + length < bytes.length ? offset + length : null };
   }
   page(run: string, task: string, after = 0, limit = 10): Json[] {
@@ -235,8 +340,9 @@ export class SessionJournal {
     return this.store.db.prepare("SELECT seq,at,kind,payload FROM agent_events WHERE run=? AND task=? AND seq>? ORDER BY seq LIMIT ?")
       .all(run, task, after, limit).map(row => ({ seq: row.seq, at: row.at, kind: row.kind, payloadHash: row.payload }));
   }
-  historyPage(c: Capsule, after = 0, limit = 3): Json {
+  historyPage(c: Capsule, after = 0, limit = 3, metadataOnly = false): Json {
     const events = this.page(c.runId, c.task.id, after, limit) as { seq: number; payloadHash: string; kind: string }[];
+    if (metadataOnly) return { events, nextAfter: events.at(-1)?.seq ?? after };
     const results = events.map(e => {
       // A history page grants access only to this thread's event payloads.
       const value = this.store.readArtifact(e.payloadHash);
@@ -274,7 +380,7 @@ export class SessionJournal {
     for (;;) {
       signal.throwIfAborted();
       const id = this.store.transaction(() => {
-        this.assertLease(c); const now = Date.now();
+        this.assertWorkerOpen(c); const now = Date.now();
         // A lost RPC is unknown spend, never a refund or a known-zero request.
         this.store.db.prepare("UPDATE agent_requests SET status='UNKNOWN' WHERE status='ACTIVE' AND deadline<=?").run(now);
         const used = runRequestTotals(this.store, c.runId);
@@ -377,11 +483,14 @@ export class SessionJournal {
     competing = false): boolean {
     invariant(tokens === null || (Number.isSafeInteger(tokens) && tokens >= 0), "invalid provider usage");
     const hash = response === null ? null : this.store.artifact(response);
+    const billing = providerBilling(response);
     return this.store.transaction(() => {
       const row = this.store.db.prepare("SELECT * FROM agent_requests WHERE id=?").get(id);
       invariant(row && row.status !== "DONE", "unknown/already completed request");
       this.store.db.prepare("UPDATE agent_requests SET status=?,tokens=?,response=?,finished=? WHERE id=?")
         .run(response === null ? "UNKNOWN" : "DONE", tokens, hash, Date.now(), id);
+      if (billing) this.store.db.prepare("INSERT INTO agent_request_billing VALUES(?,?,?,?,?)")
+        .run(id, billing.uncachedInput, billing.hit, billing.write, billing.output);
       this.store.changed();
       notifyPermit(String(row.provider));
       return step !== undefined && hash ? this.recordReply(row, hash, step, competing) : false;
@@ -398,7 +507,8 @@ export class SessionJournal {
   private recordReply(row: Record<string, any>, hash: string, step: number, competing: boolean): boolean {
     const task = this.store.db.prepare("SELECT status,fence,deadline FROM tasks WHERE run=? AND id=?").get(row.run, row.task);
     // Late spend remains recorded, but superseded RPCs cannot publish replies.
-    if (task?.status !== "RUNNING" || task.fence !== row.fence || task.deadline <= Date.now()) return false;
+    if (task?.status !== "RUNNING" || task.fence !== row.fence || task.deadline <= Date.now() ||
+        this.store.db.prepare("SELECT 1 FROM agent_closure_effects WHERE run=? AND task=?").get(row.run, row.task)) return false;
     invariant(Number.isSafeInteger(step) && step >= 0, "invalid model step");
     const replayRequest = row.replay_request ?? row.request;
     const old = this.store.db.prepare("SELECT body,response FROM agent_replies WHERE run=? AND task=? AND step=?").get(row.run, row.task, step);
@@ -428,6 +538,12 @@ export class SessionJournal {
     this.providerRecovery.success(id);
     const provider = String(this.store.db.prepare("SELECT provider FROM agent_requests WHERE id=?").get(id)!.provider);
     notifyPermit(provider);
+  }
+  billing(run: string, task: string): { count: number; uncachedInput: number; hit: number; write: number; output: number } {
+    return this.store.db.prepare(`SELECT COUNT(*) AS count,COALESCE(SUM(b.uncached),0) AS uncachedInput,
+      COALESCE(SUM(b.hit),0) AS hit,COALESCE(SUM(b.write),0) AS write,COALESCE(SUM(b.output),0) AS output
+      FROM agent_requests r JOIN agent_request_billing b ON b.id=r.id WHERE r.run=? AND r.task=?`)
+      .get(run, task) as ReturnType<SessionJournal["billing"]>;
   }
   usage(run: string, task?: string, fence?: number): { requests: number; requestBytes: number; knownTokens: number; unknownRequests: number; tokens: number | null } {
     const where = task === undefined ? "run=? AND task='' AND fence=0" : fence === undefined ? "run=? AND task=?" : "run=? AND task=? AND fence=?";

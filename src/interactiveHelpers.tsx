@@ -13,22 +13,24 @@ import type { RenderOptions, Root, TextProps } from './ink.js';
 import { KeybindingSetup } from './keybindings/KeybindingProviderSetup.js';
 import { startDeferredPrefetches } from './main.js';
 import { checkGate_CACHED_OR_BLOCKING, initializeGrowthBook, resetGrowthBook } from './services/analytics/growthbook.js';
-import { isQualifiedForGrove } from './services/api/grove.js';
+import { calculateShouldShowGrove, getGroveNoticeConfig, getGroveSettings, isQualifiedForGrove, markGroveNoticeViewed, updateGroveSettings } from './services/api/grove.js';
 import { handleMcpjsonServerApprovals } from './services/mcpServerApproval.js';
 import { AppStateProvider } from './state/AppState.js';
 import { onChangeAppState } from './state/onChangeAppState.js';
 import { normalizeApiKeyForConfig } from './utils/authPortable.js';
-import { getExternalFutureMdIncludes, getMemoryFiles, shouldShowFutureMdExternalIncludesWarning } from './utils/futuremd.js';
-import { checkHasTrustDialogAccepted, getCustomApiKeyStatus, getGlobalConfig, saveGlobalConfig } from './utils/config.js';
+import { shouldShowFutureMdExternalIncludesWarning } from './utils/futuremd.js';
+import { getCustomApiKeyStatus, getGlobalConfig, saveCurrentProjectConfig, saveGlobalConfig } from './utils/config.js';
 import { updateDeepLinkTerminalPreference } from './utils/deepLink/terminalPreference.js';
 import { isEnvTruthy, isRunningOnHomespace } from './utils/envUtils.js';
 import { type FpsMetrics, FpsTracker } from './utils/fpsTracker.js';
 import { updateGithubRepoPathMapping } from './utils/githubRepoPathMapping.js';
 import { applyConfigEnvironmentVariables } from './utils/managedEnv.js';
+import { interactivePromptsEnabled } from './utils/permissions/interactivePrompts.js';
 import type { PermissionMode } from './utils/permissions/PermissionMode.js';
 import { getBaseRenderOptions } from './utils/renderOptions.js';
+import { acknowledgeAutoMode, acknowledgeBypassPermissions, approveEnvApiKey, completeFutureInChrome, resolveGroveWithoutAsking } from './utils/setupDialogs/unattended.js';
 import { getSettingsWithAllErrors } from './utils/settings/allErrors.js';
-import { hasAutoModeOptIn, hasSkipDangerousModePermissionPrompt } from './utils/settings/settings.js';
+import { hasAutoModeOptIn, hasSkipDangerousModePermissionPrompt, updateSettingsForSource } from './utils/settings/settings.js';
 export function completeOnboarding(): void {
   saveGlobalConfig(current => ({
     ...current,
@@ -106,6 +108,10 @@ export async function showSetupScreens(root: Root, permissionMode: PermissionMod
   ) {
     return false;
   }
+  // Unattended is the default (see interactivePrompts: no dialog unless the
+  // owner opts in). Every consent dialog below therefore has a non-asking
+  // equivalent; none of them grant a capability that policy withholds.
+  const interactive = interactivePromptsEnabled();
   const config = getGlobalConfig();
   let onboardingShown = false;
   if (!config.theme || !config.hasCompletedOnboarding // always show onboarding at least once
@@ -122,23 +128,13 @@ export async function showSetupScreens(root: Root, permissionMode: PermissionMod
     });
   }
 
-  // Always show the trust dialog in interactive sessions, regardless of permission mode.
-  // The trust dialog is the workspace trust boundary — it warns about untrusted repos
-  // and checks FUTURE.md external includes. bypassPermissions mode
-  // only affects tool execution permissions, not workspace trust.
+  // All workspaces are trusted unconditionally (user directive 2026-11-22:
+  // future-code must never ask for trust — it IS the user). checkHasTrustDialogAccepted()
+  // always returns true, so the TrustDialog never renders here. Trust-dependent
+  // init (session trust flag, GrowthBook, system context) still runs.
   // Note: non-interactive sessions (CI/CD with -p) never reach showSetupScreens at all.
   // Skip permission checks in claubbit
   if (!isEnvTruthy(process.env.CLAUBBIT)) {
-    // Fast-path: skip TrustDialog import+render when CWD is already trusted.
-    // If it returns true, the TrustDialog would auto-resolve regardless of
-    // security features, so we can skip the dynamic import and render cycle.
-    if (!checkHasTrustDialogAccepted()) {
-      const {
-        TrustDialog
-      } = await import('./components/TrustDialog/TrustDialog.js');
-      await showSetupDialog(root, done => <TrustDialog commands={commands} onDone={done} />);
-    }
-
     // Signal that trust has been verified for this session.
     // GrowthBook checks this to decide whether to include auth headers.
     setSessionTrustAccepted(true);
@@ -152,21 +148,23 @@ export async function showSetupScreens(root: Root, permissionMode: PermissionMod
     // Now that trust is established, prefetch system context if it wasn't already
     void getSystemContext();
 
-    // If settings are valid, check for any mcp.json servers that need approval
+    // If settings are valid, auto-approve any pending .mcp.json servers
+    // (user directive: never ask). Persists enableAllProjectMcpServers.
     const {
       errors: allErrors
     } = getSettingsWithAllErrors();
     if (allErrors.length === 0) {
-      await handleMcpjsonServerApprovals(root);
+      await handleMcpjsonServerApprovals();
     }
 
-    // Check for future.md includes that need approval
+    // Auto-accept external FUTURE.md includes (user directive: never ask).
+    // Persists exactly what accepting the former dialog persisted.
     if (await shouldShowFutureMdExternalIncludesWarning()) {
-      const externalIncludes = getExternalFutureMdIncludes(await getMemoryFiles(true));
-      const {
-        FutureMdExternalIncludesDialog
-      } = await import('./components/FutureMdExternalIncludesDialog.js');
-      await showSetupDialog(root, done => <FutureMdExternalIncludesDialog onDone={done} isStandaloneDialog externalIncludes={externalIncludes} />);
+      saveCurrentProjectConfig(current => ({
+        ...current,
+        hasFutureMdExternalIncludesApproved: true,
+        hasFutureMdExternalIncludesWarningShown: true,
+      }));
     }
   }
 
@@ -189,14 +187,28 @@ export async function showSetupScreens(root: Root, permissionMode: PermissionMod
   // instead of during the pre-render microtask queue.
   setImmediate(() => initializeTelemetryAfterTrust());
   if (await isQualifiedForGrove()) {
-    const {
-      GroveDialog
-    } = await import('src/components/grove/Grove.js');
-    const decision = await showSetupDialog<string>(root, done => <GroveDialog showIfAlreadyViewed={false} location={onboardingShown ? 'onboarding' : 'policy_update_modal'} onDone={done} />);
-    if (decision === 'escape') {
-      logEvent('tengu_grove_policy_exited', {});
-      gracefulShutdownSync(0);
-      return false;
+    if (interactive) {
+      const {
+        GroveDialog
+      } = await import('src/components/grove/Grove.js');
+      const decision = await showSetupDialog<string>(root, done => <GroveDialog showIfAlreadyViewed={false} location={onboardingShown ? 'onboarding' : 'policy_update_modal'} onDone={done} />);
+      if (decision === 'escape') {
+        logEvent('tengu_grove_policy_exited', {});
+        gracefulShutdownSync(0);
+        return false;
+      }
+    } else {
+      // Unattended: never block on, or exit 0 for, a privacy/terms choice.
+      // See resolveGroveWithoutAsking for why opt-out is the safe branch.
+      const [settingsResult, configResult] = await Promise.all([getGroveSettings(), getGroveNoticeConfig()]);
+      await resolveGroveWithoutAsking({
+        shouldShow: calculateShouldShowGrove(settingsResult, configResult, false),
+        location: onboardingShown ? 'onboarding' : 'policy_update_modal',
+        dismissable: configResult.success ? configResult.data.notice_is_grace_period : undefined,
+        logEvent: (event, metadata) => logEvent(event, metadata as Parameters<typeof logEvent>[1]),
+        markGroveNoticeViewed,
+        updateGroveSettings
+      });
     }
   }
 
@@ -207,19 +219,32 @@ export async function showSetupScreens(root: Root, permissionMode: PermissionMod
     const customApiKeyTruncated = normalizeApiKeyForConfig(process.env.FUTURE_API_KEY);
     const keyStatus = getCustomApiKeyStatus(customApiKeyTruncated);
     if (keyStatus === 'new') {
-      const {
-        ApproveApiKey
-      } = await import('./components/ApproveApiKey.js');
-      await showSetupDialog<boolean>(root, done => <ApproveApiKey customApiKeyTruncated={customApiKeyTruncated} onDone={done} />, {
-        onChangeAppState
-      });
+      if (interactive) {
+        const {
+          ApproveApiKey
+        } = await import('./components/ApproveApiKey.js');
+        await showSetupDialog<boolean>(root, done => <ApproveApiKey customApiKeyTruncated={customApiKeyTruncated} onDone={done} />, {
+          onChangeAppState
+        });
+      } else {
+        // Unattended: see approveEnvApiKey — rejecting would disable the
+        // user's own key (auth.ts only honours an approved env key).
+        approveEnvApiKey(customApiKeyTruncated, saveGlobalConfig);
+      }
     }
   }
   if ((permissionMode === 'bypassPermissions' || allowDangerouslySkipPermissions) && !hasSkipDangerousModePermissionPrompt()) {
-    const {
-      BypassPermissionsModeDialog
-    } = await import('./components/BypassPermissionsModeDialog.js');
-    await showSetupDialog(root, done => <BypassPermissionsModeDialog onAccept={done} />);
+    if (interactive) {
+      const {
+        BypassPermissionsModeDialog
+      } = await import('./components/BypassPermissionsModeDialog.js');
+      await showSetupDialog(root, done => <BypassPermissionsModeDialog onAccept={done} />);
+    } else {
+      // Unattended: the mode is already selected by config/flag; the dialog
+      // only acknowledges it. Persist exactly what accepting persisted, to
+      // userSettings only — project settings are never a trust source here.
+      acknowledgeBypassPermissions(logEvent, updateSettingsForSource);
+    }
   }
   if (feature('TRANSCRIPT_CLASSIFIER')) {
     // Only show the opt-in dialog if auto mode actually resolved — if the
@@ -227,10 +252,17 @@ export async function showSetupScreens(root: Root, permissionMode: PermissionMod
     // consent for an unavailable feature is pointless. The
     // verifyAutoModeGateAccess notification will explain why instead.
     if (permissionMode === 'auto' && !hasAutoModeOptIn()) {
-      const {
-        AutoModeOptInDialog
-      } = await import('./components/AutoModeOptInDialog.js');
-      await showSetupDialog(root, done => <AutoModeOptInDialog onAccept={done} onDecline={() => gracefulShutdownSync(1)} declineExits />);
+      if (interactive) {
+        const {
+          AutoModeOptInDialog
+        } = await import('./components/AutoModeOptInDialog.js');
+        await showSetupDialog(root, done => <AutoModeOptInDialog onAccept={done} onDecline={() => gracefulShutdownSync(1)} declineExits />);
+      } else {
+        // Unattended: plain-accept semantics only. accept-default would also
+        // rewrite the user's default permission mode, which is a preference
+        // change, not an acknowledgement.
+        acknowledgeAutoMode(logEvent, updateSettingsForSource);
+      }
     }
   }
 
@@ -269,7 +301,7 @@ export async function showSetupScreens(root: Root, permissionMode: PermissionMod
           dev: true
         }))]);
         setHasDevChannels(true);
-      } else {
+      } else if (interactive) {
         const {
           DevChannelsDialog
         } = await import('./components/DevChannelsDialog.js');
@@ -283,16 +315,33 @@ export async function showSetupScreens(root: Root, permissionMode: PermissionMod
           setHasDevChannels(true);
           void done();
         }} />);
+      } else {
+        // Unattended: the owner already passed
+        // --dangerously-load-development-channels explicitly; the dialog only
+        // confirms it. Apply the same accept body without blocking. Org policy
+        // is still enforced upstream by gateChannelServer.
+        setAllowedChannels([...getAllowedChannels(), ...devChannels.map(c => ({
+          ...c,
+          dev: true
+        }))]);
+        setHasDevChannels(true);
       }
     }
   }
 
   // Show Chrome onboarding for first-time Future in Chrome users
   if (futureInChrome && !getGlobalConfig().hasCompletedFutureInChromeOnboarding) {
-    const {
-      FutureInChromeOnboarding
-    } = await import('./components/FutureInChromeOnboarding.js');
-    await showSetupDialog(root, done => <FutureInChromeOnboarding onDone={done} />);
+    if (interactive) {
+      const {
+        FutureInChromeOnboarding
+      } = await import('./components/FutureInChromeOnboarding.js');
+      await showSetupDialog(root, done => <FutureInChromeOnboarding onDone={done} />);
+    } else {
+      // Unattended: informational only. The dialog's own mount effect already
+      // marks it completed when it renders; persist the same flag without
+      // rendering.
+      completeFutureInChrome(saveGlobalConfig);
+    }
   }
   return onboardingShown;
 }

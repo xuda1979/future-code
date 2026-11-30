@@ -1,0 +1,33 @@
+{
+  "schema": "kernel-v3/k3/1",
+  "question": "Does the budget controller cap runaway side branches without false-tripping healthy sessions?",
+  "arms": {
+    "baseline": {
+      "consumed": 420000,
+      "turns": 30,
+      "mainlineTokensLeft": 580000
+    },
+    "treatment": {
+      "consumed": 42000,
+      "turns": 30,
+      "admitted": 3,
+      "rejected": 27,
+      "throttled": 0,
+      "circuit": 0,
+      "sideShareOfTotal": 0.042
+    },
+    "healthyControl": {
+      "sessions": 50,
+      "falseTrips": 0
+    }
+  },
+  "summary": {
+    "runawaySideConsumedPct": {
+      "baseline": 0.42,
+      "treatment": 0.042
+    },
+    "sideBranchCappedUnder20": true,
+    "healthyFalseTripRate": 0,
+    "mainlinePreserved": true
+  }
+}

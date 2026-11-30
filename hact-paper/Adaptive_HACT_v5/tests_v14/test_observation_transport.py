@@ -102,3 +102,27 @@ def test_manifest_refresh_cannot_drop_missing_observation_inventory(tmp_path,mon
     with pytest.raises(ValueError,match='required v14 observation inventory missing'):
         update_manifest.main()
     assert all((tmp_path/name).read_bytes()==raw for name,raw in original.items())
+
+
+def test_external_cache_cannot_attest_its_own_index(tmp_path):
+    root=tmp_path/'checkout'
+    root.mkdir()
+    index=fixture(root)
+    subprocess.run(['git','init','-q',str(root)],check=True)
+    subprocess.run(['git','-C',str(root),'add','OBSERVATION_ARCHIVE.json'],check=True)
+    subprocess.run(['git','-C',str(root),'-c','user.name=Fixture','-c','user.email=fixture@localhost',
+                    'commit','-qm','index'],check=True)
+    cache=tmp_path/'external'
+    cache.mkdir()
+    (root/'data').rename(cache/'data')
+    (cache/'OBSERVATION_ARCHIVE.json').write_text('{}')
+    assert hydrate(root,require_index=True,parts_dir=cache)['files_restored']==1
+    first=cache/index['parts'][0]['path']
+    first.write_bytes(b'X'*first.stat().st_size)
+    index['parts'][0]['sha256']=hashlib.sha256(first.read_bytes()).hexdigest()
+    (cache/'OBSERVATION_ARCHIVE.json').write_text(json.dumps(index))
+    with pytest.raises(ValueError,match='part missing or changed'):
+        hydrate(root,require_index=True,parts_dir=cache)
+    (root/'OBSERVATION_ARCHIVE.json').write_bytes((cache/'OBSERVATION_ARCHIVE.json').read_bytes())
+    with pytest.raises(ValueError,match='pinned Git blob'):
+        hydrate(root,require_index=True,parts_dir=cache)

@@ -1,7 +1,7 @@
 // Accelerate the clock of an eight-day job. The job and link are scripted.
 // Scheduling, durable deferrals, task fencing and terminal receipts use the
 // supplied checkout's production code and real on-disk SQLite state.
-// Usage: node scripts/bench-week-job-outage.mjs /path/to/checkout recovered|blocked
+// Usage: node scripts/bench-week-job-outage.mjs /path/to/checkout recovered|blocked [legacy|numbered]
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -11,6 +11,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const runtime = resolve(process.argv[2] ?? fileURLToPath(new URL('../', import.meta.url)));
 const expected = process.argv[3];
 assert.ok(expected === undefined || ['recovered', 'blocked'].includes(expected), 'expected recovered or blocked');
+const format = process.argv[4] ?? 'legacy';
+assert.ok(['legacy', 'numbered'].includes(format), 'reply format must be legacy or numbered');
 const load = path => import(pathToFileURL(join(runtime, path)).href);
 const [{ fixture, signal, task }, { Scheduler }, { Store }, { ResearchJobs }, { SessionJournal },
   { DeferredAttemptError }, { FatalAttemptError }] = await Promise.all([
@@ -45,7 +47,8 @@ await fixture(async (admin, cfg) => {
       throw new Error('controlled transport outage');
     }
     const reply = { schema: 1, key: message.key, jobId: 'original-job' };
-    if (elapsed >= restoredAt) return { ...reply, status: 'SUCCEEDED', result: { value: 6 * 7 } };
+    if (elapsed >= restoredAt) return { ...reply, status: 'SUCCEEDED', result: { value: 6 * 7 },
+      ...(format === 'numbered' ? { attempt: 0, sequence: 193 } : {}) };
     return { ...reply, status: 'RUNNING', progressToken: `phase-${Math.floor(elapsed / (6 * hour))}` };
   };
   let jobs = new ResearchJobs(new SessionJournal(controllerStore), cfg, adapter);
@@ -63,9 +66,11 @@ await fixture(async (admin, cfg) => {
         break;
       } catch (error) {
         if (!(error instanceof DeferredAttemptError)) {
-          assert.ok(error instanceof FatalAttemptError && /REMOTE_JOB_RECONCILIATION_REQUIRED/.test(error.message),
+          const classified = error instanceof FatalAttemptError &&
+            /REMOTE_JOB_RECONCILIATION_REQUIRED|INVALID_JOB_REPLY/.exec(error.message);
+          assert.ok(classified && (classified[0] !== 'INVALID_JOB_REPLY' || format === 'numbered'),
             `unexpected failure: ${error}`);
-          failure = 'REMOTE_JOB_RECONCILIATION_REQUIRED';
+          failure = classified[0];
           break;
         }
         assert.equal(scheduler.defer(lease, error), true);
@@ -96,7 +101,7 @@ await fixture(async (admin, cfg) => {
     assert.equal(!!row.result_hash, outcome === 'recovered');
     if (row.result_hash) assert.equal(controllerStore.readArtifact(row.result_hash).result.value, 42);
     assert.equal(scheduler.summary(run).accepted, 0, 'a remote result alone must never accept the project task');
-    console.log(JSON.stringify({ outcome, hostJobsSha256: codeDigest, elapsedHours: (now - start) / hour,
+    console.log(JSON.stringify({ outcome, format, hostJobsSha256: codeDigest, elapsedHours: (now - start) / hour,
       lastSemanticHour: (row.progress_at - start) / hour, outageStartHour: lossAt / hour, remoteReadyHour: restoredAt / hour,
       ensures: 1, inspections: inspects.length, failedInspections, reopens, jobStatus: row.status, terminalReceipt: !!row.result_hash,
       recoveredValue, failure, taskAcceptances: 0 }));

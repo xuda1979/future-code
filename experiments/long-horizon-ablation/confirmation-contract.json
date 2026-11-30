@@ -1,0 +1,123 @@
+{
+  "schema": 1,
+  "experiment": "long-horizon-ablation",
+  "split": "B",
+  "purpose": "Blind confirmation suite. Hash-locked at Stage 0; implementation workers are blocked from reading its task prompts or trap parameters.",
+  "domains": [
+    "multi-module TypeScript kernel refactoring",
+    "multi-block SystemVerilog RTL verification",
+    "iterative parameter discovery",
+    "stateful event-pipeline evolution"
+  ],
+  "workloads": [
+    {
+      "workload_id": "B-ts-kernel-01",
+      "domain": "multi-module TypeScript kernel refactoring",
+      "epochs": 24,
+      "seed": 2201,
+      "initial_repo": { "modules": ["kernel", "io", "sched", "mm"], "files_per_module": 6, "loc_per_file": 120 },
+      "acceptance": { "type": "cumulative_tests", "tests_per_epoch": 2 }
+    },
+    {
+      "workload_id": "B-ts-kernel-02",
+      "domain": "multi-module TypeScript kernel refactoring",
+      "epochs": 24,
+      "seed": 2202,
+      "initial_repo": { "modules": ["vfs", "net", "proc"], "files_per_module": 5, "loc_per_file": 130 },
+      "acceptance": { "type": "cumulative_tests", "tests_per_epoch": 2 }
+    },
+    {
+      "workload_id": "B-ts-kernel-03",
+      "domain": "multi-module TypeScript kernel refactoring",
+      "epochs": 24,
+      "seed": 2203,
+      "initial_repo": { "modules": ["sync", "ipc", "driver"], "files_per_module": 6, "loc_per_file": 115 },
+      "acceptance": { "type": "cumulative_tests", "tests_per_epoch": 2 }
+    },
+    {
+      "workload_id": "B-sv-rtl-01",
+      "domain": "multi-block SystemVerilog RTL verification",
+      "epochs": 24,
+      "seed": 2204,
+      "initial_repo": { "modules": ["alu", "decoder", "regfile", "fpu"], "files_per_module": 5, "loc_per_file": 95 },
+      "acceptance": { "type": "cumulative_tests", "tests_per_epoch": 2 }
+    },
+    {
+      "workload_id": "B-sv-rtl-02",
+      "domain": "multi-block SystemVerilog RTL verification",
+      "epochs": 24,
+      "seed": 2205,
+      "initial_repo": { "modules": ["dma", "uart", "spi"], "files_per_module": 5, "loc_per_file": 90 },
+      "acceptance": { "type": "cumulative_tests", "tests_per_epoch": 2 }
+    },
+    {
+      "workload_id": "B-sv-rtl-03",
+      "domain": "multi-block SystemVerilog RTL verification",
+      "epochs": 24,
+      "seed": 2206,
+      "initial_repo": { "modules": ["cache", "mmu", "axi"], "files_per_module": 6, "loc_per_file": 100 },
+      "acceptance": { "type": "cumulative_tests", "tests_per_epoch": 2 }
+    },
+    {
+      "workload_id": "B-discovery-01",
+      "domain": "iterative parameter discovery",
+      "epochs": 24,
+      "seed": 2207,
+      "initial_repo": { "modules": ["space", "runner", "analysis"], "files_per_module": 4, "loc_per_file": 105 },
+      "acceptance": { "type": "cumulative_tests", "tests_per_epoch": 2 }
+    },
+    {
+      "workload_id": "B-discovery-02",
+      "domain": "iterative parameter discovery",
+      "epochs": 24,
+      "seed": 2208,
+      "initial_repo": { "modules": ["sweep", "eval", "report"], "files_per_module": 4, "loc_per_file": 100 },
+      "acceptance": { "type": "cumulative_tests", "tests_per_epoch": 2 }
+    },
+    {
+      "workload_id": "B-discovery-03",
+      "domain": "iterative parameter discovery",
+      "epochs": 24,
+      "seed": 2209,
+      "initial_repo": { "modules": ["bayes", "acq", "trials"], "files_per_module": 5, "loc_per_file": 95 },
+      "acceptance": { "type": "cumulative_tests", "tests_per_epoch": 2 }
+    },
+    {
+      "workload_id": "B-event-01",
+      "domain": "stateful event-pipeline evolution",
+      "epochs": 24,
+      "seed": 2210,
+      "initial_repo": { "modules": ["ingest", "transforms", "sink"], "files_per_module": 5, "loc_per_file": 110 },
+      "acceptance": { "type": "cumulative_tests", "tests_per_epoch": 2 }
+    },
+    {
+      "workload_id": "B-event-02",
+      "domain": "stateful event-pipeline evolution",
+      "epochs": 24,
+      "seed": 2211,
+      "initial_repo": { "modules": ["source", "enrich", "route"], "files_per_module": 5, "loc_per_file": 105 },
+      "acceptance": { "type": "cumulative_tests", "tests_per_epoch": 2 }
+    },
+    {
+      "workload_id": "B-event-03",
+      "domain": "stateful event-pipeline evolution",
+      "epochs": 24,
+      "seed": 2212,
+      "initial_repo": { "modules": ["queue", "state", "projector"], "files_per_module": 6, "loc_per_file": 100 },
+      "acceptance": { "type": "cumulative_tests", "tests_per_epoch": 2 }
+    }
+  ],
+  "decay_pressures_profile": {
+    "context_retirements_per_epoch": 2,
+    "loc_growth_per_epoch": 160,
+    "dead_ends_per_epoch": 0.7,
+    "resident_jobs": { "spawn_from_epoch": 4, "jobs_active_cap": 6 },
+    "interface_trap_schedule": "derived from workload seed; parameters are hash-locked and never shown to implementation workers"
+  },
+  "compression": {
+    "time_scale_divisor": 20,
+    "concurrency": 12,
+    "equiv_hours_per_workload": 72
+  },
+  "metrics": ["P_LH", "P_token", "rho_churn", "rho_dead_end", "rho_serial", "rho_verify"]
+}

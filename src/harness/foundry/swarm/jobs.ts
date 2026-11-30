@@ -17,6 +17,7 @@ import { performance } from "node:perf_hooks";
 import { createHash } from "node:crypto";
 import { theoryPremises } from "./theory.ts";
 import { experimentBinding, experimentPromotion, installExperimentPipelines, recordExperimentInput } from "./experimentPipeline.ts";
+import { assertDeclaredRecipeJob } from "./milestoneRecipes.ts";
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -32,6 +33,10 @@ export interface JobReply {
   status: "QUEUED" | "RUNNING" | "SUCCEEDED" | "FAILED" | "CANCELLED" | "UNKNOWN";
   /** Stable semantic milestone, e.g. training step, NOT current time/heartbeat. */
   progressToken?: string;
+  /** Optional adapter cursor, supplied as a pair. The sequence increases
+   * within an attempt. Older adapters can omit the cursor. */
+  attempt?: number;
+  sequence?: number;
   result?: Json;
 }
 
@@ -44,7 +49,7 @@ function jobObservation(reply: JobReply): string {
 }
 export type JobRPC = (command: NonNullable<PinnedSwarm["jobAdapters"]>[string], cfg: PinnedSwarm,
   request: Json, signal: AbortSignal) => Promise<unknown>;
-const defaultRPC: JobRPC = async (command, cfg, request, signal) => {
+export const defaultRPC: JobRPC = async (command, cfg, request, signal) => {
   const result = await runProcess(command, cfg.spec.project, [], signal,
     cfg.spec.budget.toolTimeoutMs, cfg.spec.budget.maxToolOutputBytes, canonical(request));
   if (result.code === 64) throw new FatalAttemptError("JOB_ADAPTER_REQUIRES_RECONCILIATION");
@@ -186,10 +191,24 @@ export class ResearchJobs {
       journal.store.db.exec("ALTER TABLE research_jobs ADD COLUMN observation_at REAL");
     if (!columns.has("observation_summary"))
       journal.store.db.exec("ALTER TABLE research_jobs ADD COLUMN observation_summary TEXT");
+    // Owner generation: the scheduler claim fence that last wrote this row. A
+    // restarted controller re-claims with a higher fence; a superseded
+    // controller must not overwrite a newer owner's receipt or progress.
+    if (!columns.has("owner_generation"))
+      journal.store.db.exec("ALTER TABLE research_jobs ADD COLUMN owner_generation INTEGER NOT NULL DEFAULT 0");
+    if (!columns.has("observation_seq"))
+      journal.store.db.exec("ALTER TABLE research_jobs ADD COLUMN observation_seq INTEGER NOT NULL DEFAULT 0");
     journal.store.db.exec(`CREATE INDEX IF NOT EXISTS research_jobs_run_template ON research_jobs(run,template);
       CREATE INDEX IF NOT EXISTS research_jobs_live_template ON research_jobs(template) WHERE result_hash IS NULL;
       CREATE INDEX IF NOT EXISTS research_jobs_receipt ON research_jobs(run,task,result_hash);
-      CREATE INDEX IF NOT EXISTS research_jobs_template_history ON research_jobs(template,updated);`);
+      CREATE INDEX IF NOT EXISTS research_jobs_template_history ON research_jobs(template,updated);
+      -- Reconnect replay is idempotent per (job ID, attempt, sequence): a
+      -- controller that re-reads an acknowledged observation inserts nothing.
+      CREATE TABLE IF NOT EXISTS research_job_observations(
+        key TEXT NOT NULL, job_id TEXT NOT NULL, attempt INTEGER NOT NULL,
+        sequence INTEGER NOT NULL, reply_hash TEXT NOT NULL, observed REAL NOT NULL,
+        PRIMARY KEY(key,job_id,attempt,sequence));
+      CREATE INDEX IF NOT EXISTS research_job_observations_cursor ON research_job_observations(observed,sequence);`);
   }
   /** Read-only RPC on an existing terminal job. An artifact reference never
    * grants another thread's data, changes acceptance, or calls ensure again. */
@@ -258,6 +277,8 @@ export class ResearchJobs {
     if (template.research) invariant(digest(input) === digest(template.research.spec.input), "experiment input differs from frozen research protocol");
     const experiment = experimentBinding(store, this.cfg, c, call);
     const { key, binding } = experiment;
+    if (c.task.recipeVariant && !store.db.prepare("SELECT 1 FROM research_jobs WHERE key=?").get(key))
+      assertDeclaredRecipeJob(store, this.cfg, c.task, name, input);
     if (this.cfg.spec.researchStrategy?.frontier && template.research &&
       !store.db.prepare("SELECT 1 FROM research_jobs WHERE key=?").get(key)) {
       invariant(c.task.research?.includes(name), "frontier experiment requires an admitted task assignment");
@@ -331,12 +352,13 @@ export class ResearchJobs {
         `Remote capacity busy for ${name}; no new job submitted`, [{ kind: "capacity", template: name, maxConcurrent: template.maxConcurrent }]);
       const now = Date.now();
       store.db.prepare(`INSERT INTO research_jobs
-        (key,run,task,template,input_hash,created,progress_at,progress_token,poll_at,failures,job_id,status,result_hash,updated,reconciliation_hash,progress_rank,stale_at,idle_polls)
-        VALUES(?,?,?,?,?,?,?,NULL,0,0,NULL,'UNKNOWN',NULL,?,NULL,0,?,0)`)
-        .run(key, c.runId, c.task.id, name, binding, now, now, now, now + template.staleMs);
+        (key,run,task,template,input_hash,created,progress_at,progress_token,poll_at,failures,job_id,status,result_hash,updated,reconciliation_hash,progress_rank,stale_at,idle_polls,owner_generation,observation_seq)
+        VALUES(?,?,?,?,?,?,?,NULL,0,0,NULL,'UNKNOWN',NULL,?,NULL,0,?,0,?,0)`)
+        .run(key, c.runId, c.task.id, name, binding, now, now, now, now + template.staleMs, c.fence);
       recordExperimentInput(store, this.cfg, c, call, experiment);
       const promotionReceipt = promotion ? store.artifact(promotion) : null;
-      const preflightReceipt = preflight ? store.artifact({ ...preflight as object, key, inputHash: binding } as Json) : null;
+      const preflightReceipt = preflight ? store.artifact({ ...preflight as object, key, inputHash: binding,
+        ...(c.task.recipeVariant ? { recipeVariant: c.task.recipeVariant } : {}) } as Json) : null;
       if (preflightReceipt) store.db.prepare("INSERT OR IGNORE INTO agent_receipts VALUES(?,?,?)")
         .run(c.runId, c.task.id, preflightReceipt);
       store.event("job.intent", { key, template: name, inputHash: binding, objective,
@@ -395,6 +417,9 @@ export class ResearchJobs {
         // Another controller or an operator may have reconciled this job while
         // the RPC was pending. A late transport error cannot undo that receipt.
         const current = store.db.prepare("SELECT * FROM research_jobs WHERE key=?").get(key)!;
+        // A superseded owner generation may not write progress or status. A late
+        // failure from an old controller must not clobber the new owner's row.
+        if (Number(current.owner_generation ?? 0) > c.fence) return;
         if (current.result_hash || (pending && (this.observedRPCs.has(pending) || this.failedRPCs.has(pending)))) return;
         // A fast healthy polling ceiling must still let persistent transport
         // failures back off to at least the historical one-minute ceiling.
@@ -414,12 +439,19 @@ export class ResearchJobs {
     }
     signal.throwIfAborted(); this.journal.assertLease(c);
     const v = raw as JobReply;
+    let cursor: { attempt: number; sequence: number } | undefined;
     // Invalid schema or identity is not success, and is never silently retried.
     try {
-      keys(v, ["schema", "key", "jobId", "status"], ["progressToken", "result"]);
+      keys(v, ["schema", "key", "jobId", "status"], ["progressToken", "attempt", "sequence", "result"]);
       invariant(v.schema === 1 && v.key === key && typeof v.jobId === "string" && v.jobId.length > 0 && v.jobId.length <= 512, "invalid job identity");
       invariant(["QUEUED", "RUNNING", "SUCCEEDED", "FAILED", "CANCELLED", "UNKNOWN"].includes(v.status), "invalid job status");
       invariant(v.progressToken === undefined || (typeof v.progressToken === "string" && v.progressToken.length > 0 && v.progressToken.length <= 256), "invalid remote progress");
+      if (Object.hasOwn(v, "attempt") || Object.hasOwn(v, "sequence")) {
+        const { attempt, sequence } = v;
+        invariant(typeof attempt === "number" && Number.isSafeInteger(attempt) && attempt >= 0 &&
+          typeof sequence === "number" && Number.isSafeInteger(sequence) && sequence >= 0, "invalid job observation cursor");
+        cursor = { attempt, sequence };
+      }
       invariant(v.status !== "SUCCEEDED" || Object.hasOwn(v, "result"), "successful job needs a result");
       invariant(Buffer.byteLength(canonical(v)) <= this.cfg.spec.budget.maxToolOutputBytes, "job response too large");
     } catch { throw new FatalAttemptError("INVALID_JOB_REPLY: check adapter schema and immutable identity"); }
@@ -434,6 +466,10 @@ export class ResearchJobs {
       // The pre-RPC snapshot is not authoritative after an await. Serialize
       // identity, terminality and progress checks against the latest job row.
       const current = store.db.prepare("SELECT * FROM research_jobs WHERE key=?").get(key)!;
+      // A higher owner generation has already claimed this row. This controller
+      // was superseded mid-flight (restart, re-claim, owner change); its reply
+      // is stale authority and may not replace the new owner's state.
+      if (Number(current.owner_generation ?? 0) > c.fence) return current;
       if (current.job_id && current.job_id !== v.jobId)
         throw new FatalAttemptError("INVALID_JOB_REPLY: remote job identity changed");
       if (current.result_hash) {
@@ -441,6 +477,24 @@ export class ResearchJobs {
         return current;
       }
       if (pending && this.observedRPCs.has(pending)) return current;
+      const nextIdlePolls = Math.min(1_000_000, Number(current.idle_polls ?? 0) + 1);
+      if (cursor) {
+        const seen = store.db.prepare(
+          "SELECT reply_hash FROM research_job_observations WHERE key=? AND job_id=? AND attempt=? AND sequence=?"
+        ).get(key, v.jobId, cursor.attempt, cursor.sequence);
+        invariant(!seen || seen.reply_hash === receipt, "remote job sequence replay drift");
+        const newer = !seen && store.db.prepare(`SELECT 1 FROM research_job_observations
+          WHERE key=? AND job_id=? AND (attempt,sequence)>(?,?) LIMIT 1`)
+          .get(key, v.jobId, cursor.attempt, cursor.sequence);
+        if (seen || newer) {
+          // A replay or late page changes only polling advice. Preserve the
+          // last observation and avoid a hot polling loop on an expired poll.
+          if (current.poll_at > now) return current;
+          const pollAt = now + nextRemotePollMs(template, nextIdlePolls);
+          store.db.prepare("UPDATE research_jobs SET poll_at=?,idle_polls=? WHERE key=?").run(pollAt, nextIdlePolls, key);
+          return { ...current, poll_at: pollAt, idle_polls: nextIdlePolls };
+        }
+      }
       const rank = v.status === "QUEUED" ? 1 : v.status === "RUNNING" ? 2 : terminal ? 3 : 0;
       let changed = rank > Number(current.progress_rank ?? 0);
       // UNKNOWN can carry old spool data from a worker that lost ownership.
@@ -454,23 +508,32 @@ export class ResearchJobs {
         ).run(key, progressToken, now);
         changed = changed || (progressToken !== current.progress_token && inserted.changes > 0);
       }
-      const idlePolls = changed || terminal ? 0 : Math.min(1_000_000, Number(current.idle_polls ?? 0) + 1);
+      const idlePolls = changed || terminal ? 0 : nextIdlePolls;
       const pollMs = nextRemotePollMs(template, idlePolls);
       // Keep the last good advisory observation across host restarts and link
       // outages, separately from terminal evidence. A late unchanged reply may
       // not overwrite an observation committed by a concurrent controller.
       const observe = terminal || changed || current.observation_hash === row.observation_hash;
+      const observationSeq = Math.min(Number.MAX_SAFE_INTEGER, Number(current.observation_seq ?? 0) + 1);
+      // Record the acknowledged observation so a reconnect replay of the same
+      // page is a no-op. The row is written before the job row update commits.
+      if (cursor) store.db.prepare(`INSERT OR IGNORE INTO research_job_observations
+        (key,job_id,attempt,sequence,reply_hash,observed) VALUES(?,?,?,?,?,?)`)
+        .run(key, v.jobId, cursor.attempt, cursor.sequence, receipt, now);
       store.db.prepare(`UPDATE research_jobs SET job_id=?,status=?,progress_at=?,progress_token=?,poll_at=?,failures=0,
-        result_hash=?,updated=?,reconciliation_hash=?,progress_rank=?,stale_at=?,idle_polls=?,observation_hash=?,observation_at=?,observation_summary=? WHERE key=?`)
+        result_hash=?,updated=?,reconciliation_hash=?,progress_rank=?,stale_at=?,idle_polls=?,observation_hash=?,observation_at=?,observation_summary=?,
+        owner_generation=?,observation_seq=? WHERE key=?`)
         .run(v.jobId, v.status, changed ? now : current.progress_at, progressToken ?? current.progress_token,
           now + pollMs, terminal ? receipt : null, now, reconciliationHash,
           Math.max(Number(current.progress_rank ?? 0), rank), changed ? now + template.staleMs : current.stale_at, idlePolls,
           observe ? receipt : current.observation_hash, observe ? now : current.observation_at,
-          observe ? jobObservation(v) : current.observation_summary, key);
+          observe ? jobObservation(v) : current.observation_summary,
+          Math.max(Number(current.owner_generation ?? 0), c.fence), cursor ? observationSeq : Number(current.observation_seq ?? 0), key);
       // Store only meaningful changes; polling/replayed milestones do not
       // manufacture progress.
       if (changed || current.status !== v.status || current.job_id !== v.jobId) store.event("job.observed",
-        { key, jobId: v.jobId, status: v.status, progress: changed, receipt }, c.runId, c.task.id);
+        { key, jobId: v.jobId, status: v.status, progress: changed, receipt,
+          ...cursor }, c.runId, c.task.id);
       if (terminal) wakeRemoteJobWaiters(store, { key, run: current.run, task: current.task, template: name }, now);
       return store.db.prepare("SELECT * FROM research_jobs WHERE key=?").get(key)!;
     });
@@ -509,10 +572,12 @@ export class ResearchJobs {
     const store = this.journal.store;
     const row = store.db.prepare("SELECT * FROM research_jobs WHERE run=? AND key=?").get(run, key);
     invariant(row, "unknown research job");
-    keys(reply, ["schema", "key", "jobId", "status"], ["progressToken", "result"]);
+    keys(reply, ["schema", "key", "jobId", "status"], ["progressToken", "attempt", "sequence", "result"]);
     invariant(reply.schema === 1 && reply.key === key && typeof reply.jobId === "string" && reply.jobId.length > 0 && reply.jobId.length <= 512, "invalid job identity");
     invariant(!row.job_id || reply.jobId === row.job_id, "remote job identity changed");
     invariant(["SUCCEEDED", "FAILED", "CANCELLED"].includes(reply.status), "reconciliation must provide a terminal remote status");
+    invariant(reply.attempt === undefined || (Number.isSafeInteger(reply.attempt) && reply.attempt >= 0), "invalid job attempt");
+    invariant(reply.sequence === undefined || (Number.isSafeInteger(reply.sequence) && reply.sequence >= 0), "invalid job sequence");
     invariant(reply.status !== "SUCCEEDED" || Object.hasOwn(reply, "result"), "successful job needs a result");
     invariant(Buffer.byteLength(canonical(reply)) <= this.cfg.spec.budget.maxToolOutputBytes, "job response too large");
     const receipt = store.artifact(reply as unknown as Json);

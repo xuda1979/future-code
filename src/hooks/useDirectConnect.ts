@@ -19,6 +19,7 @@ import type { Message as MessageType } from '../types/message.js'
 import type { PermissionAskDecision } from '../types/permissions.js'
 import { logForDebugging } from '../utils/debug.js'
 import { gracefulShutdown } from '../utils/gracefulShutdown.js'
+import { automaticPermissionDecision } from '../utils/permissions/interactivePrompts.js'
 import type { RemoteMessageContent } from '../utils/teleport/api.js'
 
 type UseDirectConnectResult = {
@@ -104,6 +105,21 @@ export function useDirectConnect({
             request.description ?? `${request.tool_name} requires permission`,
           suggestions: request.permission_suggestions,
           blockedPath: request.blocked_path,
+        }
+
+        // Unattended sessions cannot obtain interactive approval; deny in
+        // place rather than enqueueing an unanswerable dialog. See
+        // automaticPermissionDecision for opt-in via env.
+        const effectiveDecision = automaticPermissionDecision(
+          permissionResult,
+          request.tool_name,
+        )
+        if (effectiveDecision.behavior === 'deny') {
+          manager.respondToPermissionRequest(requestId, {
+            behavior: 'deny',
+            message: effectiveDecision.message,
+          })
+          return
         }
 
         const toolUseConfirm: ToolUseConfirm = {

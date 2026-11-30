@@ -5,7 +5,9 @@ import { surfaceObservation, surfacePreview } from "../../surface/projection.ts"
 export interface Call { id: string; name: string; arguments: Record<string, Json> }
 export interface Message { role: "user" | "assistant" | "tool"; content: string; calls?: Call[]; callId?: string;
   /** Host-owned receipt; never accepted from an external model response. */
-  receipt?: string }
+  receipt?: string;
+  /** Host provenance for a source result from a temporary attention lease. */
+  sourceLease?: string }
 export const bytes = (value: unknown): number => Buffer.byteLength(canonical(value), "utf8");
 
 /** Explicit, agent-authored notes are hints, never verified claims. Receipts are

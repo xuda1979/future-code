@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { resolve } from "node:path";
 import { digest } from "../../src/harness/foundry/kernel.ts";
 import { Scheduler } from "../../src/harness/foundry/scheduler.ts";
 import { DeferredAttemptError } from "../../src/harness/foundry/continuation.ts";
@@ -8,6 +9,7 @@ import { SwarmDriver } from "../../src/harness/foundry/swarm/driver.ts";
 import { SessionJournal } from "../../src/harness/foundry/swarm/session.ts";
 import { validateSwarmSpec, type SwarmSpec } from "../../src/harness/foundry/swarm/config.ts";
 import { fixture, reply, scripted, signal, spec, task } from "./swarm-fixtures.ts";
+import { fixtureResult, tableFixtureSpec } from "../../adapters/research/table-fixture.mjs";
 
 const configure = (s: SwarmSpec) => {
   const stage = () => ({ adapter: { argv: [process.execPath, "-e", "process.exit(0)"] },
@@ -237,5 +239,116 @@ test("pipeline policies reject missing stages, cycles, missing capabilities, and
     (s: SwarmSpec) => { s.jobs!.full.experiment!.promotion!.matchInput = []; },
     (s: SwarmSpec) => { s.jobs!.full.experiment!.reuseIdentical = "yes" as any; },
     (s: SwarmSpec) => { s.jobs!.full.experiment = null as any; },
+    (s: SwarmSpec) => { s.jobs!.full.experiment!.promotion!.bind = ["candidate"]; },
+    (s: SwarmSpec) => { s.jobs!.full.experiment!.promotion!.bind = []; },
+    (s: SwarmSpec) => { s.jobs!.full.experiment!.promotion!.artifacts = Array.from({ length: 17 }, (_, i) => `a${i}`); },
+    (s: SwarmSpec) => { s.jobs!.full.experiment!.promotion!.requireAssessment = true; },
+    (s: SwarmSpec) => { s.jobs!.full.experiment!.promotion!.requireAssessment = "yes" as any; },
+    (s: SwarmSpec) => { s.jobs!.full.experiment!.linkResearch = "yes" as any; },
+    (s: SwarmSpec) => { s.jobs!.full.experiment!.promotion!.bind = ["evaluator", "evaluator"]; },
   ]) { const s = valid(); change(s); assert.throws(() => validateSwarmSpec(s)); }
 });
+
+const bindConfigure = (s: SwarmSpec) => {
+  configure(s);
+  s.jobs!.full.experiment!.promotion = { ...s.jobs!.full.experiment!.promotion!,
+    bind: ["evaluator"], artifacts: ["dataset"] };
+};
+const bound = { ...input, evaluator: "evaluator-rev-7", dataset: "a".repeat(64) };
+const boundCall = (id: string, name = "pilot", change = {}) => ({ id, name: "run_job", arguments: { name, input: { ...bound, ...change } } });
+
+test("declared receipt bindings and input artifact digests enter the promotion receipt", async () => fixture(async (s, cfg) => {
+  const t = open(s, cfg, async (_cmd, _cfg, r: any) => success(r));
+  const pilot: any = await t.submit(boundCall("pilot"));
+  await t.submit(boundCall("full", "full"));
+  assert.equal(count(s), 2);
+  const intents = s.db.prepare("SELECT payload FROM events WHERE kind='job.intent' AND run=?").all(t.run)
+    .map(r => JSON.parse(String(r.payload)));
+  const proof: any = s.readArtifact(intents[1].promotionReceipt);
+  assert.equal(proof.bindings.evaluator, digest("evaluator-rev-7"));
+  assert.equal(proof.artifacts.dataset, "a".repeat(64));
+  assert.ok(/^[a-f0-9]{64}$/.test(proof.identityHash));
+  assert.equal(proof.jobKey, pilot.key);
+}, bindConfigure));
+
+test("changed input artifact bytes revalidate the promotion instead of reusing it", async () => fixture(async (s, cfg) => {
+  const t = open(s, cfg, async (_cmd, _cfg, r: any) => success(r));
+  await t.submit(boundCall("pilot"));
+  await assert.rejects(t.submit(boundCall("full", "full", { dataset: "b".repeat(64) })), /EXPERIMENT_PROMOTION_REQUIRED/);
+  await assert.rejects(t.submit(boundCall("full2", "full", { evaluator: "evaluator-rev-8" })), /EXPERIMENT_PROMOTION_REQUIRED/);
+  assert.equal(count(s), 1, "changed declared identity cannot borrow the earlier receipt");
+  await t.submit(boundCall("full3", "full")); assert.equal(count(s), 2);
+}, bindConfigure));
+
+test("missing and malformed declared bindings reject substitution at submission", async () => fixture(async (s, cfg) => {
+  const t = open(s, cfg, async (_cmd, _cfg, r: any) => success(r));
+  const drop = (name: string) => { const v = { ...bound } as Record<string, unknown>; delete v[name]; return v; };
+  const cases: [Record<string, unknown>, RegExp][] = [
+    [drop("evaluator"), /experiment identity missing 'evaluator'/],
+    [drop("dataset"), /experiment artifact missing 'dataset'/],
+    [{ ...bound, dataset: "not-a-digest" }, /must be a content digest or a bounded list of digests/],
+    [{ ...bound, dataset: [] }, /must be a content digest or a bounded list of digests/],
+    [{ ...bound, dataset: Array.from({ length: 65 }, () => "a".repeat(64)) }, /must be a content digest or a bounded list of digests/],
+  ];
+  for (const [index, [input, pattern]] of cases.entries())
+    await assert.rejects(t.submit({ id: `pilot-${index}`, name: "run_job", arguments: { name: "pilot", input } } as any), pattern);
+  assert.equal(count(s), 0);
+}, bindConfigure));
+
+test("a bounded list of artifact digests records its exact ordered contents", async () => fixture(async (s, cfg) => {
+  const t = open(s, cfg, async (_cmd, _cfg, r: any) => success(r));
+  const list = ["a".repeat(64), "b".repeat(64)];
+  await t.submit(boundCall("pilot", "pilot", { dataset: list }));
+  await t.submit(boundCall("full", "full", { dataset: list }));
+  const intents = s.db.prepare("SELECT payload FROM events WHERE kind='job.intent' AND run=?").all(t.run)
+    .map(r => JSON.parse(String(r.payload)));
+  const proof: any = s.readArtifact(intents[1].promotionReceipt);
+  assert.deepEqual([...proof.artifacts.dataset], list);
+}, bindConfigure));
+
+const researchConfigure = (s: SwarmSpec) => {
+  const protocol = tableFixtureSpec("long-project-pilot");
+  const analysis = resolve("adapters/research/paired-table-validator.mjs");
+  const stage = () => ({ adapter: { argv: [process.execPath, "-e", "process.exit(0)"] },
+    idempotentEnsure: true as const, pollMs: 100, staleMs: 10000, maxJobs: 32, maxConcurrent: 8 });
+  s.jobs = {
+    pilot: { ...stage(), experiment: { reuseIdentical: true, linkResearch: true },
+      research: { spec: protocol, validators: { analysis: {
+        command: { argv: [process.execPath, "--experimental-strip-types", analysis],
+          files: [resolve("src/harness/foundry/kernel.ts"), resolve("src/harness/foundry/research.ts")] },
+        readOnly: true as const, timeoutMs: 2000, maxOutputBytes: 16384 } } } },
+    full: { ...stage(), experiment: { reuseIdentical: true, promotion: { from: "pilot",
+      matchInput: ["observations"], metric: ["exitCode"], direction: "min", threshold: 0,
+      requireAssessment: true } } },
+  };
+  s.agents.coder.jobs = ["pilot", "full"]; s.agents.coder.tools.push("run_job");
+};
+const researchCall = (id: string, cfg: any, name = "pilot") =>
+  ({ id, name: "run_job", arguments: { name, input: { observations: cfg.spec.jobs.pilot.research.spec.input.observations } } });
+const researchRpc: JobRPC = async (_cmd, cfg, r: any) => {
+  const protocol = cfg.spec.jobs.pilot.research.spec;
+  return { schema: 1, key: r.key, jobId: r.jobId ?? r.key, status: "SUCCEEDED",
+    result: { exitCode: 0, data: fixtureResult(protocol, { key: r.key, jobId: r.jobId ?? r.key }) } };
+};
+
+test("a research-linked promotion requires a frozen independent assessment and records it in the receipt", async () => fixture(async (s, cfg) => {
+  const t = open(s, cfg, researchRpc);
+  const pilot: any = await t.submit(researchCall("pilot", cfg));
+  const assessmentHash = s.artifact({ schema: 1, outcome: "SUPPORTED" });
+  const jobRow: any = s.db.prepare("SELECT result_hash FROM research_jobs WHERE key=?").get(pilot.key);
+  s.db.prepare("INSERT INTO research_assessments VALUES(?,?,?,?,?,?,?,?)").run(t.c.runId, t.c.task.id, "pilot",
+    pilot.key, digest(cfg.spec.jobs.pilot.research!.spec), jobRow.result_hash, assessmentHash, "SUPPORTED");
+  await t.submit(researchCall("full", cfg, "full"));
+  const intents = s.db.prepare("SELECT payload FROM events WHERE kind='job.intent' AND run=?").all(t.run)
+    .map(r => JSON.parse(String(r.payload)));
+  const proof: any = s.readArtifact(intents[1].promotionReceipt);
+  assert.deepEqual({ ...proof.assessment }, { template: "pilot", assessmentHash, outcome: "SUPPORTED" });
+  assert.equal(proof.from, "pilot"); assert.equal(count(s), 2);
+}, researchConfigure));
+
+test("a research-linked promotion rejects a stage without a frozen assessment", async () => fixture(async (s, cfg) => {
+  const t = open(s, cfg, researchRpc);
+  await t.submit(researchCall("pilot", cfg));
+  await assert.rejects(t.submit(researchCall("full", cfg, "full")), /EXPERIMENT_ASSESSMENT_REQUIRED/);
+  assert.equal(count(s), 1, "compute is not allocated without an independent assessment");
+}, researchConfigure));

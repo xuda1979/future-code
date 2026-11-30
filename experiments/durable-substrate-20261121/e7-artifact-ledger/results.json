@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "question": "After a compaction that trims 80% of transcript turns, does the artifact ledger recall 100% of created artifacts at O(1) latency where the transcript scan finds 0%?",
+  "arms": {
+    "A": "retained-transcript full scan",
+    "B": "ArtifactLedger get() at creation-time record"
+  },
+  "rows": [
+    {
+      "id": "docs/report-000.md",
+      "aFound": false,
+      "bFound": true
+    },
+    {
+      "id": "docs/report-001.md",
+      "aFound": false,
+      "bFound": true
+    },
+    {
+      "id": "docs/report-002.md",
+      "aFound": false,
+      "bFound": true
+    },
+    {
+      "id": "docs/report-003.md",
+      "aFound": false,
+      "bFound": true
+    },
+    {
+      "id": "docs/report-004.md",
+      "aFound": false,
+      "bFound": true
+    }
+  ],
+  "summary": {
+    "artifacts": 100,
+    "transcriptTurns": 4000,
+    "retainedAfterCompaction": "20%",
+    "recallA": "20/100",
+    "recallB": "100/100",
+    "medianLookupMsA": 0.0172,
+    "medianLookupMsB": 0.001,
+    "ledgerBytesPerArtifact": 368,
+    "transcriptBytes": 610128,
+    "ledgerBytes": 36753
+  }
+}

@@ -20,4 +20,7 @@ if (result.error) throw result.error;
 if (result.status !== 0) process.exit(result.status ?? 1);
 const remote = spawnSync('python3', ['-m', 'unittest', 'discover', '-s', 'tests/research-jobs', '-v'], { cwd: root, stdio: 'inherit' });
 if (remote.error) throw remote.error;
-process.exitCode = remote.status ?? 1;
+if (remote.status !== 0) process.exit(remote.status ?? 1);
+const adapter = spawnSync('python3', ['-m', 'unittest', 'discover', '-s', 'tests/llm-post-training', '-p', 'test_*.py', '-v'], { cwd: root, stdio: 'inherit' });
+if (adapter.error) throw adapter.error;
+process.exitCode = adapter.status ?? 1;

@@ -2,6 +2,10 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 const cwd = fileURLToPath(new URL("../", import.meta.url));
 const result = spawnSync(process.execPath, ["--experimental-strip-types", "--test",
+  "tests/foundry/closure-episode.test.ts", "tests/foundry/crystallization.test.ts", "tests/foundry/mac-writer.test.ts",
+  "tests/foundry/shared-pins.test.ts", "tests/foundry/trace-evidence.test.ts", "tests/foundry/v2-11-rollout.test.ts",
+  "tests/foundry/fail-to-pass.test.ts", "tests/foundry/host-updates.test.ts",
+  "tests/foundry/job-availability.test.ts", "tests/foundry/verified-completion.test.ts",
   "tests/foundry/productivity.test.ts", "tests/foundry/swarm.test.ts", "tests/foundry/swarm-http.test.ts",
   "tests/foundry/multihost.test.ts", "tests/foundry/remote-tool-batching.test.ts", "tests/foundry/provider-recovery.test.ts",
   "tests/foundry/cohort-coordination.test.ts", "tests/foundry/execution-loop.test.ts",
@@ -31,6 +35,14 @@ const result = spawnSync(process.execPath, ["--experimental-strip-types", "--tes
   "tests/foundry/job-evidence.test.ts", "tests/foundry/job-races.test.ts", "tests/foundry/episodic-memory.test.ts",
   "tests/foundry/project-knowledge.test.ts", "tests/foundry/project-knowledge-selection.test.ts", "tests/foundry/human-knowledge.test.ts",
   "tests/foundry/project-pack.test.ts", "tests/foundry/operations.test.ts",
-  "tests/foundry/operation-events.test.ts", "tests/foundry/operations-swarm.test.ts", "tests/foundry/surface.test.ts"], { cwd, stdio: "inherit" });
+  "tests/foundry/operation-events.test.ts", "tests/foundry/operations-swarm.test.ts", "tests/foundry/surface.test.ts",
+  "tests/foundry/lesson-ledger.test.ts",
+  "tests/foundry/durable-transfer.test.ts", "tests/foundry/durable-state-store.test.ts",
+  "tests/foundry/durable-workers.test.ts", "tests/foundry/durable-watches.test.ts",
+  "tests/foundry/durable-cost-gate.test.ts", "tests/foundry/durable-queue.test.ts",
+  "tests/foundry/durable-artifacts.test.ts",
+  "tests/foundry/kernel-v3-epistemic.test.ts", "tests/foundry/kernel-v3-context.test.ts",
+  "tests/foundry/kernel-v3-budget.test.ts", "tests/foundry/kernel-v3-progress.test.ts",
+  "tests/foundry/kernel-v3-falsification.test.ts"], { cwd, stdio: "inherit" });
 if (result.error) throw result.error;
 process.exitCode = result.status ?? 1;

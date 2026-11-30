@@ -474,7 +474,10 @@ async function runPermissionRequestHooksForHeadlessAgent(
 
 export const hasPermissionsToUseTool: CanUseToolFn = async (
   ...args
-): Promise<PermissionDecision> => automaticPermissionDecision(await resolveToolPermissions(...args), args[0].name)
+): Promise<PermissionDecision> =>
+  automaticPermissionDecision(await resolveToolPermissions(...args), args[0].name, undefined, {
+    externalDecider: args[2]?.options?.externalPermissionDecider === true,
+  })
 
 const resolveToolPermissions: CanUseToolFn = async (
   tool,

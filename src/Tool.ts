@@ -10,6 +10,7 @@ import type { UUID } from 'crypto'
 import type { z } from 'zod/v4'
 import type { Command } from './commands.js'
 import type { CanUseToolFn } from './hooks/useCanUseTool.js'
+import type { FalsificationLedger } from './query/falsificationLedger.js'
 import type { ThinkingConfig } from './utils/thinking.js'
 
 export type ToolInputJSONSchema = {
@@ -176,6 +177,12 @@ export type ToolUseContext = {
     querySource?: QuerySource
     /** Optional callback to get the latest tools (e.g., after MCP servers connect mid-query) */
     refreshTools?: () => Tools
+    /**
+     * Set when the owner supplied an explicit machine-resident permission
+     * decider (--permission-prompt-tool). Asks are then delegated to that
+     * decider instead of being closed by the unattended boundary.
+     */
+    externalPermissionDecider?: boolean
   }
   abortController: AbortController
   readFileState: FileStateCache
@@ -297,6 +304,13 @@ export type ToolUseContext = {
    * and bust the cache. See forkSubagent.ts.
    */
   renderedSystemPrompt?: SystemPrompt
+  /**
+   * Host-managed falsification ledger (R3): intercepts byte-identical
+   * re-emissions of failed Bash attempts before execution. Main thread
+   * only — createSubagentContext deliberately does not propagate it.
+   * See query/falsificationLedger.ts.
+   */
+  falsificationLedger?: FalsificationLedger
 }
 
 // Re-export ToolProgressData from centralized location

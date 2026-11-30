@@ -1,8 +1,21 @@
 import type { KnowledgeRef } from "./researchProgramme.ts";
+import type { CrystallizationBinding } from "../long-project/crystallization/policy.ts";
 /** A bounded, single-host harness lifecycle. The contract is not optimizer state. */
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type Verdict = "PASS" | "FAIL" | "UNKNOWN" | "INVALID";
 export type Metric = "durationMs" | "tokens" | "costUsd" | "progressDensity";
+/** Hardware classes a DAG node may declare. Shared with the promotion ladder:
+ *  a rung and a task describe the same physical resource. */
+export type ResourceClass = "CPU_LIGHT" | "CPU_HEAVY" | "ACCELERATOR_SHARED" | "ACCELERATOR_EXCLUSIVE";
+export const RESOURCE_CLASSES: ResourceClass[] = ["CPU_LIGHT", "CPU_HEAVY", "ACCELERATOR_SHARED", "ACCELERATOR_EXCLUSIVE"];
+/** Limit kinds a node may declare. Omitted kinds mean zero, not unlimited. */
+export const RESOURCE_LIMITS = ["cpuMs", "memoryBytes", "ioOps", "acceleratorSlots", "modelCalls"] as const;
+export type ResourceLimit = (typeof RESOURCE_LIMITS)[number];
+/** Advisory per-node resource declaration for the shadow DAG. These are
+ *  reservations and predictions, never acceptance criteria or hard caps. */
+export interface TaskResources extends Partial<Record<ResourceLimit, number>> {
+  class: ResourceClass;
+}
 export interface Contract {
   schema: 1;
   /** Set only by a host that guarantees private pinned read snapshots. */
@@ -31,8 +44,12 @@ export interface Recipe {
    *  0 means equal allocation; 0.7 means top-priority tasks get 70% of
    *  the context budget. Defaults to 0 (equal allocation). */
   priorityContextShare?: number;
-  /** Explicit opt-in: old recipe hashes retain priority-first scheduling. */
-  scheduling?: "priority" | "critical-path" | "adaptive-critical-path";
+  /** Explicit opt-in: old recipe hashes retain priority-first scheduling.
+   *  "speculative-race" admits write-scope-conflicting tasks concurrently
+   *  (each in its own isolated worktree) and, on the first accepted PASS,
+   *  atomically cancels the leases of its conflicting peers — their patches
+   *  never integrate. Use only for mutually exclusive hypotheses. */
+  scheduling?: "priority" | "critical-path" | "adaptive-critical-path" | "speculative-race";
   /** Sum of reserved capsule budgets, not provider token usage or RAM. */
   maxInFlightContextBytes?: number;
   /** Idle deadline for adapters that report distinct progress fingerprints. */
@@ -47,6 +64,7 @@ export interface SpawnPolicy {
   maxSpawnedTasks: number;
 }
 export interface Task {
+  recipeVariant?: string;
   id: string;
   /** Optional pinned swarm roster member; ignored by generic command drivers. */
   agent?: string;
@@ -71,6 +89,24 @@ export interface Task {
   /** Explicit RFC 6901 projections of direct, verified dependency artifacts.
    *  Omitted dependencies retain their full output. No automatic truncation. */
   dependencyViews?: Record<string, string[]>;
+  /** Declared resource class and limits. Scheduling and shadow admission only;
+   *  never a correctness claim and never a hard execution cap. */
+  resources?: TaskResources;
+  /** Optional contract-closure envelope (FC-Convergent Layer 1). Absent for
+   *  every legacy task; when present the kernel enforces exclusions before each
+   *  tool call and stops the lease the instant the hard goal passes. */
+  closure?: TaskClosure;
+  /** Optional operator-pinned source scope and incremental check. */
+  crystallization?: CrystallizationBinding;
+}
+/** Additive, host-enforced closure envelope for one task binding. */
+export interface TaskClosure {
+  /** Boolean DoD check id; a clean PASS terminates the lease immediately. */
+  hardGoalPredicateId?: string;
+  /** Forbidden globs, tool classes and task kinds, checked before every call. */
+  scopeExclusions?: string[];
+  /** Total deferred optimizations a worker may file (kernel caps, never the model). */
+  maxDeferredOptimizations?: number;
 }
 export interface Capsule {
   schema: 1;
@@ -119,6 +155,8 @@ export interface FailureOptions {
   fingerprint?: string;
 }
 export interface Driver {
+  /** Optional guard for profiles that can revoke running leases during graph revision. */
+  leaseActive?: (lease: Lease) => boolean;
   verifierId: string;
   workerId: string;
   /** Honor cancellation. The command adapter kills the child's process group. */
@@ -179,6 +217,76 @@ export interface Evaluation {
   reasons: string[];
   relativeGain: number | null;
 }
+/** Convergence phase driven by remaining normalized budget τ in [0,1].
+ *  EXPLORE (>0.60) → CONVERGE (0.25–0.60) → ENDGAME_LOCK (≤0.25). */
+export type AnnealingPhase = "EXPLORE" | "CONVERGE" | "ENDGAME_LOCK";
+/** Epistemic class of a mission's unknowns; decides how many probes it gets.
+ *  KNOWN_FROZEN is served from the FactLeaseStore (zero probing);
+ *  KNOWN_UNKNOWN gets one bounded falsifiable probe; UNKNOWN_ESCALATE gets
+ *  zero speculative LLM debugging and escalates to the operator. */
+export type EpistemicClass = "KNOWN_FROZEN" | "KNOWN_UNKNOWN" | "UNKNOWN_ESCALATE";
+
+/** The objective envelope, extended for contract-closure enforcement. The hard
+ *  goal is a host-executed boolean predicate: the instant it passes in clean
+ *  verification the kernel commits the receipt and terminates the lease. */
+export interface ObjectiveFrameV2 {
+  rootId: string;
+  rootRevision: number;
+  originalInstructionHash: string;
+  /** Boolean DoD checkRef; PASS in clean verification => immediate stop. */
+  hardGoalPredicateId: string;
+  /** Forbidden globs, tool classes and task types, checked before every call. */
+  scopeExclusions: string[];
+  /** τ in [0,1]; drives AnnealingPhase. */
+  budgetRatioRemaining: number;
+  phase: AnnealingPhase;
+  /** Digest reference to the append-only falsified ledger projection. */
+  falsifiedLedgerRef: string;
+}
+
+/** One mission binding. `relation` records whether the mission is on the direct
+ *  path to the hard goal or a counterfactual-verified prerequisite repair. */
+export interface MissionBindingV2 {
+  frameHash: string;
+  taskId: string;
+  relation:
+    | { kind: "direct"; assertionId: string; computeRung: 0 | 1 | 2 }
+    | {
+        kind: "prerequisite";
+        blockedReceiptHash: string;
+        consumerTaskId: string;
+        /** Kernel-checked: bypass/stub still fails the Hard Goal. */
+        counterfactualVerified: true;
+      };
+  epistemicClass: EpistemicClass;
+  falsifierSpec?: { hypothesisId: string; probeCmdId: string; falsifyCondition: string };
+  readScope: string[];
+  /** Seed + 1-hop import closure (≤12 direct, ≤5 prerequisite). */
+  writeScope: string[];
+  scopeExclusions: string[];
+  /** Served from FactLeaseStore; repeat probes of these keys are blocked. */
+  frozenFactKeys: string[];
+  hardLimits: {
+    maxTurns: number;
+    maxActiveWallSec: number;
+    maxDiagnosticProbes: number;
+    maxUnverifiedEdits: number;
+  };
+}
+
+/** Worker receipt with an explicit deferred-optimization sink. Anything a
+ *  worker wants to improve but is non-blocking goes here (max 3) and is routed
+ *  by the deterministic Steward to the Tier-2 backlog, never executed inline. */
+export interface WorkerReceiptV2 {
+  taskId: string;
+  fence: number;
+  outcome: "PASS" | "FAIL_FALSIFIED" | "PARTIAL_RETIRED" | "BLOCKED_COUNTERFACTUAL" | "BLOCKED_EXTERNAL";
+  artifactRef?: string;
+  checkReceiptHash?: string;
+  deferredOptimizations: Array<{ summary: string; path: string; witnessHash?: string }>;
+  blockerWitness?: { file: string; reproCmdId: string; errorSignature: string };
+}
+
 export interface CommandSpec {
   argv: string[];
   /** Explicit environment capabilities; all others are withheld. */

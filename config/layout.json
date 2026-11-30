@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "directoryRules": [
+    {"prefix": "src/", "role": "source", "extensions": [".ts", ".tsx", ".js", ".json", ".md", ".sh", ".css", ".svg", ".html"], "maxBytes": 1048576},
+    {"prefix": "adapters/", "role": "adapter", "extensions": [".py", ".ts", ".json", ".md", ".sh", ".toml", ".yml", ".yaml", ".txt"], "maxBytes": 1048576},
+    {"prefix": "tests/", "role": "test", "extensions": ["*"], "maxBytes": 2097152},
+    {"prefix": "experiments/", "role": "evidence", "extensions": ["*"], "maxBytes": 5242880},
+    {"prefix": "docs/", "role": "documentation", "extensions": [".md", ".pdf", ".png", ".jpeg", ".jpg", ".svg", ".json", ".yaml", ".yml", ".txt"], "maxBytes": 10485760},
+    {"prefix": "examples/", "role": "fixture", "extensions": ["*"], "maxBytes": 2097152},
+    {"prefix": "hact-paper/", "role": "release-evidence", "extensions": ["*"], "maxBytes": 5242880},
+    {"prefix": ".github/", "role": "ci", "extensions": ["*"], "maxBytes": 262144},
+    {"prefix": "config/", "role": "configuration", "extensions": [".json", ".toml", ".yml", ".yaml"], "maxBytes": 262144},
+    {"prefix": "scripts/", "role": "tool", "extensions": ["*"], "maxBytes": 1048576},
+    {"prefix": "vendor/", "role": "dependency", "extensions": ["*"], "maxBytes": 10485760},
+    {"prefix": "", "role": "unassigned", "extensions": [], "maxBytes": 0}
+  ],
+  "allowedImports": [
+    {"from": "src/harness/", "to": "adapters/", "allow": false},
+    {"from": "src/harness/", "to": "experiments/", "allow": false}
+  ],
+  "rootAllowlist": [
+    ".gitignore", ".rgignore", "AGENTS.md", "DEPLOY-LINUX.md", "ONBOARDING.md",
+    "README.md", "README.zh.md", "bootstrap.sh", "build.sh", "bun.lock", "bunfig.toml",
+    "future-code.sh", "install.sh", "package.json", "tsconfig.json"
+  ],
+  "exceptions": [
+    {"path": "future_huanxin_future_proxy.py", "rule": "root_path", "reason": "Historical deployment entry point", "owner": "project maintainers"},
+    {"path": "rnd_plan.md", "rule": "root_path", "reason": "Historical plan referenced by archived evaluations", "owner": "project maintainers"},
+    {"path": "write_paper_sections.py", "rule": "root_path", "reason": "Historical evidence generator", "owner": "project maintainers"}
+  ]
+}

@@ -1,0 +1,43 @@
+{
+  "schema": "kernel-v3/k4/1",
+  "question": "Does the progress evaluator halt idle polishing and completed-task overrun that the tokenBudget rule misses, without premature halts?",
+  "arms": {
+    "idlePolish": {
+      "baseline": {
+        "extraTurns": 20,
+        "halted": false
+      },
+      "treatment": {
+        "extraTurns": 0,
+        "halted": true
+      }
+    },
+    "genuineSlowProgress": {
+      "baseline": {
+        "haltedEarly": 0
+      },
+      "treatment": {
+        "haltedEarly": 0
+      }
+    },
+    "completedTask": {
+      "action": "TERMINATE_VERIFIED_COMPLETE",
+      "extraPolishTurns": 0
+    }
+  },
+  "summary": {
+    "idlePolishExtraTurns": {
+      "baseline": 20,
+      "treatment": 0
+    },
+    "idlePolishHalted": {
+      "baseline": false,
+      "treatment": true
+    },
+    "genuineProgressPrematureHalts": {
+      "baseline": 0,
+      "treatment": 0
+    },
+    "completedExtraPolishTurns": 0
+  }
+}

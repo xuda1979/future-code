@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Capsule, Contract, Json, Measurement, Recipe, Task, Verification, Verdict } from "./types.ts";
+import { RESOURCE_CLASSES, RESOURCE_LIMITS } from "./types.ts";
 
 /** Stable JSON: reject non-finite values and objects with surprising semantics. */
 export function canonical(value: unknown): string {
@@ -62,7 +63,7 @@ export function validateRecipe(c: Contract, p: Recipe): void {
   if (p.priorityContextShare !== undefined) {
     invariant(typeof p.priorityContextShare === "number" && Number.isFinite(p.priorityContextShare) && p.priorityContextShare >= 0 && p.priorityContextShare <= 1, "invalid priorityContextShare");
   }
-  invariant(p.scheduling === undefined || ["priority", "critical-path", "adaptive-critical-path"].includes(p.scheduling), "invalid scheduling");
+  invariant(p.scheduling === undefined || ["priority", "critical-path", "adaptive-critical-path", "speculative-race"].includes(p.scheduling), "invalid scheduling");
   if (p.maxInFlightContextBytes !== undefined) positive(p.maxInFlightContextBytes,
     c.limits.parallelism * c.limits.contextBytes, "in-flight context ceiling");
   if (p.noProgressMs !== undefined) positive(p.noProgressMs, p.timeoutMs, "no-progress deadline");
@@ -96,6 +97,35 @@ export function validateTasks(c: Contract, tasks: Task[]): void {
     invariant(t.priority === undefined || Number.isFinite(t.priority), "invalid priority");
     if (t.contextBudget !== undefined) positive(t.contextBudget, c.limits.contextBytes, "task context budget");
     if (t.estimatedDurationMs !== undefined) positive(t.estimatedDurationMs, c.limits.timeoutMs, "duration estimate");
+    if (t.resources !== undefined) {
+      invariant(t.resources !== null && typeof t.resources === "object" && !Array.isArray(t.resources), "invalid task resources");
+      invariant(RESOURCE_CLASSES.includes(t.resources.class), "invalid task resource class");
+      for (const key of Object.keys(t.resources)) {
+        invariant(key === "class" || (RESOURCE_LIMITS as readonly string[]).includes(key), `unexpected task resource field ${key}`);
+      }
+      for (const kind of RESOURCE_LIMITS) {
+        const value = t.resources[kind];
+        if (value !== undefined) invariant(Number.isSafeInteger(value) && value > 0, `invalid task ${kind} limit`);
+      }
+    }
+    if (t.recipeVariant !== undefined) invariant(/^[a-f0-9]{64}$/.test(t.recipeVariant), "invalid recipe variant binding");
+    if (t.closure !== undefined) {
+      // Additive contract-closure envelope (FC-Convergent Layer 1). Optional;
+      // absent for every legacy task. Bounded so a malformed envelope fails at
+      // admission rather than mid-run.
+      invariant(t.closure !== null && typeof t.closure === "object" && !Array.isArray(t.closure), "invalid task closure");
+      if (t.closure.hardGoalPredicateId !== undefined) identifier(t.closure.hardGoalPredicateId);
+      if (t.closure.scopeExclusions !== undefined) {
+        invariant(Array.isArray(t.closure.scopeExclusions) && t.closure.scopeExclusions.length <= 64 &&
+          t.closure.scopeExclusions.every(s => typeof s === "string" && s.length > 0 && s.length <= 256 && !s.includes("\0")),
+          "invalid closure exclusions");
+      }
+      if (t.closure.maxDeferredOptimizations !== undefined) {
+        invariant(Number.isSafeInteger(t.closure.maxDeferredOptimizations) &&
+          t.closure.maxDeferredOptimizations >= 0 && t.closure.maxDeferredOptimizations <= 3,
+          "invalid deferred-optimization cap");
+      }
+    }
     if (t.dependencyViews !== undefined) {
       invariant(t.dependencyViews !== null && !Array.isArray(t.dependencyViews) && typeof t.dependencyViews === "object", "invalid dependency views");
       for (const [id, pointers] of Object.entries(t.dependencyViews)) {
