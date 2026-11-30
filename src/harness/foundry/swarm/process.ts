@@ -6,14 +6,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkPins } from "../commands.ts";
 import { invariant } from "../kernel.ts";
-import { FatalAttemptError } from "../errors.ts";
 import type { PinnedCommand } from "../types.ts";
+import { assertMacAccountIdle, drainMacWriters, serialMacWriter, WriterClosureError, type MacWriterContainment } from "./macWriter.ts";
 export interface ProcessResult { code: number; stdout: string; stderr: string }
 export const writerNamespaceArgs = ["--user", "--map-root-user", "--mount", "--pid", "--fork",
   "--kill-child", "--propagation", "private", "--mount-proc", "--"];
 export type WriterContainment =
   | { kind: "pid_namespace"; launcher: PinnedCommand }
-  | { kind: "cgroup_v2"; launcher: PinnedCommand; root: string };
+  | { kind: "cgroup_v2"; launcher: PinnedCommand; root: string }
+  | MacWriterContainment;
 
 function createWriterCgroup(root: string): string {
   invariant(statfsSync(root).type === 0x63677270, "writer cgroup root is not on cgroup v2");
@@ -32,15 +33,22 @@ async function closeWriterCgroup(group: string): Promise<void> {
     }
     rmdirSync(group);
   } catch {
-    throw new FatalAttemptError("CLOSURE_WRITER_CGROUP_NOT_DRAINED");
+    throw new WriterClosureError("CLOSURE_WRITER_CGROUP_NOT_DRAINED");
   }
 }
 
 /** Local process lifetime containment for trusted commands. */
 export async function runProcess(command: PinnedCommand, cwd: string, args: string[], signal: AbortSignal,
   timeoutMs: number, maxBytes: number, input?: string, containment?: WriterContainment): Promise<ProcessResult> {
+  const invoke = () => runContainedProcess(command, cwd, args, signal, timeoutMs, maxBytes, input, containment);
+  return containment?.kind === "macos_exclusive" ? serialMacWriter(invoke) : invoke();
+}
+
+async function runContainedProcess(command: PinnedCommand, cwd: string, args: string[], signal: AbortSignal,
+  timeoutMs: number, maxBytes: number, input?: string, containment?: WriterContainment): Promise<ProcessResult> {
   checkPins(command); signal.throwIfAborted();
-  if (containment) checkPins(containment.launcher);
+  if (containment?.kind === "macos_exclusive") assertMacAccountIdle(containment);
+  else if (containment) checkPins(containment.launcher);
   if (process.platform === "win32") throw new Error("Local worktree backend currently requires POSIX process groups");
   const home = mkdtempSync(join(tmpdir(), "future-swarm-home-"));
   const env: Record<string, string> = { PATH: process.env.PATH ?? "", HOME: home, TMPDIR: home, TMP: home, TEMP: home,
@@ -81,7 +89,21 @@ export async function runProcess(command: PinnedCommand, cwd: string, args: stri
     signal.addEventListener("abort", abort, { once: true }); if (signal.aborted) abort();
     child.on("error", e => { error = e; });
     child.stdin.on("error", e => { if ((e as NodeJS.ErrnoException).code !== "EPIPE") { error = e; kill(); } });
-    child.on("exit", drain);
+    child.on("exit", () => {
+      if (containment?.kind !== "macos_exclusive" || !child.pid) {
+        drain();
+        return;
+      }
+      closure = drainMacWriters(containment, child.pid);
+      void closure.catch(failure => {
+        // A detached writer can hold an inherited pipe open after its leader
+        // exits. Reject even when Node has not delivered the close event.
+        clearTimeout(timer);
+        signal.removeEventListener("abort", abort);
+        child.stdin.destroy(); child.stdout.destroy(); child.stderr.destroy();
+        reject(failure);
+      });
+    });
     child.on("close", code => {
       clearTimeout(timer); signal.removeEventListener("abort", abort);
       if (error) return reject(error);
@@ -95,7 +117,7 @@ export async function runProcess(command: PinnedCommand, cwd: string, args: stri
     child.stdin.end(input);
     });
   } finally {
-    try { await drain(); }
+    try { await (closure ?? drain()); }
     finally { rmSync(home, { recursive: true, force: true }); }
   }
 }

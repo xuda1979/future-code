@@ -8,6 +8,7 @@ import json
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from urllib.parse import quote
 from urllib.request import Request, urlopen
@@ -73,8 +74,8 @@ def build(root: Path, asset: Path) -> dict:
             "index_sha256": sha256(index).hexdigest(), "parts": len(parts)}
 
 
-def release_metadata(root: Path, index: bytes) -> dict:
-    release = json.loads(git_blob(root, RELEASE))
+def release_metadata(raw: bytes, index: bytes) -> dict:
+    release = json.loads(raw)
     if (release.get("schema") != 1 or release.get("index_sha256") != sha256(index).hexdigest()
             or not re.fullmatch(r"[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+", release.get("repository", ""))
             or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", release.get("tag", ""))
@@ -128,25 +129,73 @@ def unpack(asset: Path, cache: Path, parts: dict, release: dict) -> None:
             target.write_bytes(data)
 
 
+def fetch_parts(cache: Path, parts: dict, release: dict) -> None:
+    verify_release(release)
+    with TemporaryDirectory(prefix="hact-release-") as scratch:
+        local = Path(scratch) / "archive.zip"
+        url = API + release["repository"] + "/releases/assets/" + str(release["asset_id"])
+        with request(url, "application/octet-stream") as response, local.open("xb") as out:
+            remaining = release["bytes"] + 1
+            while remaining and (data := response.read(min(1024**2, remaining))):
+                out.write(data)
+                remaining -= len(data)
+        unpack(local, cache, parts, release)
+
+
 def stage(root: Path, cache: Path, archive: Path | None = None) -> dict:
     if cache.resolve().is_relative_to(root) or ".." in cache.parts or any(p.is_symlink() for p in [cache, *cache.parents]):
         raise ValueError("cache must be an external regular directory")
     index = git_blob(root, INDEX)
-    release = release_metadata(root, index)
+    release = release_metadata(git_blob(root, RELEASE), index)
     if archive is not None:
         unpack(archive, cache, files(index), release)
     else:
-        verify_release(release)
-        with TemporaryDirectory(prefix="hact-release-") as scratch:
-            local = Path(scratch) / "archive.zip"
-            url = API + release["repository"] + "/releases/assets/" + str(release["asset_id"])
-            with request(url, "application/octet-stream") as response, local.open("xb") as out:
-                remaining = release["bytes"] + 1
-                while remaining and (data := response.read(min(1024**2, remaining))):
-                    out.write(data)
-                    remaining -= len(data)
-            unpack(local, cache, files(index), release)
+        fetch_parts(cache, files(index), release)
     return {"status": "PASS", "asset_id": release["asset_id"], "bytes": release["bytes"]}
+
+
+def prepare_migration(root: Path, destination: Path, record: bytes) -> dict:
+    """Stage one exact migration tree in a fresh, detached checkout."""
+    index = git_blob(root, INDEX)
+    release = release_metadata(record, index)
+    parts = files(index)
+    repo = Path(subprocess.check_output(
+        ["git", "-C", root, "rev-parse", "--show-toplevel"], text=True).rstrip("\n")).resolve()
+    paper_path = root.relative_to(repo)
+    destination = destination.absolute()
+    if destination.exists() or destination.is_symlink() or destination.resolve().is_relative_to(repo):
+        raise ValueError("migration requires a new external worktree")
+    base = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip()
+    workflow = ".github/workflows/hact-journal-evidence.yml"
+    workflow_blob = subprocess.check_output(["git", "-C", repo, "show", base + ":" + workflow])
+    if RELEASE.encode() not in workflow_blob or b"--require-index --parts-dir" not in workflow_blob:
+        raise ValueError("pinned evidence workflow cannot restore an external release")
+    part_paths = [str(paper_path / name) for name in parts]
+    new_paths = [str(paper_path / name) for name in (RELEASE, "RELEASE_FILES.txt", "RELEASE_MANIFEST.json")]
+    with TemporaryDirectory(prefix="hact-migration-parts-") as temporary:
+        cache = Path(temporary).resolve()
+        fetch_parts(cache, parts, release)
+        subprocess.run(["git", "-C", repo, "worktree", "add", "--detach", destination, base], check=True, stdout=sys.stderr)
+        try:
+            paper = destination / paper_path
+            with (paper / RELEASE).open("x") as output:
+                output.write(json.dumps(release, indent=2, sort_keys=True) + "\n")
+            subprocess.run(["git", "-C", destination, "--literal-pathspecs", "rm", "--quiet", "--", *part_paths], check=True)
+            hydrated = subprocess.check_output([sys.executable, "tools/hydrate_observations.py",
+                "--require-index", "--parts-dir", cache], cwd=paper)
+            subprocess.run([sys.executable, "tools/update_manifest.py"], cwd=paper, check=True, stdout=sys.stderr)
+            subprocess.run([sys.executable, "tools/verify_manifest.py"], cwd=paper, check=True, stdout=sys.stderr)
+            subprocess.run(["git", "-C", destination, "--literal-pathspecs", "add", "--", *new_paths], check=True)
+            diff = subprocess.check_output(["git", "-C", destination, "diff", "--cached", "--name-only", "-z"])
+            if {name.decode() for name in diff.split(b"\0") if name} != set(part_paths + new_paths):
+                raise ValueError("migration delta differs from its pinned archive and release inventories")
+            tree = subprocess.check_output(["git", "-C", destination, "write-tree"], text=True).strip()
+            return {"status": "PASS", "base": base, "tree": tree, "worktree": str(destination),
+                    "parts_removed": len(parts), "files_restored": json.loads(hydrated)["files_restored"],
+                    "asset_id": release["asset_id"]}
+        except BaseException:
+            subprocess.run(["git", "-C", repo, "worktree", "remove", "--force", destination], check=False)
+            raise
 
 
 if __name__ == "__main__":
@@ -155,8 +204,17 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--build", type=Path)
     mode.add_argument("--cache", type=Path)
+    mode.add_argument("--prepare-migration", type=Path)
+    parser.add_argument("--release-record", type=Path)
     parser.add_argument("--offline-asset", type=Path)
     args = parser.parse_args()
     root = args.root.resolve()
-    result = build(root, args.build) if args.build else stage(root, args.cache.absolute(), args.offline_asset)
+    if args.prepare_migration:
+        if not args.release_record or args.offline_asset:
+            parser.error("--prepare-migration requires --release-record and fetches the actual immutable asset")
+        result = prepare_migration(root, args.prepare_migration, args.release_record.read_bytes())
+    else:
+        if args.release_record or (args.offline_asset and not args.cache):
+            parser.error("--release-record is for migration and --offline-asset is for cache rehearsal")
+        result = build(root, args.build) if args.build else stage(root, args.cache.absolute(), args.offline_asset)
     print(json.dumps(result, indent=2))

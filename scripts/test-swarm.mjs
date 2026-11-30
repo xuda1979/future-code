@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 const cwd = fileURLToPath(new URL("../", import.meta.url));
 const result = spawnSync(process.execPath, ["--experimental-strip-types", "--test",
-  "tests/foundry/closure-episode.test.ts", "tests/foundry/crystallization.test.ts",
+  "tests/foundry/closure-episode.test.ts", "tests/foundry/crystallization.test.ts", "tests/foundry/mac-writer.test.ts",
   "tests/foundry/shared-pins.test.ts", "tests/foundry/trace-evidence.test.ts", "tests/foundry/v2-11-rollout.test.ts",
   "tests/foundry/fail-to-pass.test.ts", "tests/foundry/host-updates.test.ts",
   "tests/foundry/job-availability.test.ts", "tests/foundry/verified-completion.test.ts",

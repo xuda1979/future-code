@@ -3,13 +3,14 @@ import { dirname, join, relative } from "node:path";
 import { tmpdir } from "node:os";
 import { canonical, digest, invariant, validateEvidence } from "../kernel.ts";
 import { FatalAttemptError } from "../errors.ts";
-import type { Capsule, Json, Task, Verification } from "../types.ts";
+import type { Capsule, Json, PinnedCommand, Task, Verification } from "../types.ts";
 import type { Store } from "../store.ts";
 import { inScope, isProtectedWorkspacePath, keys, workerChecks, safePath, type AgentProfile, type PinnedSwarm, type VerifierNegativeControl } from "./config.ts";
 import type { Call } from "./context.ts";
 import type { PatchArtifact } from "./session.ts";
 import { provesGreen, redDiagnostic, sealsRed, witnessInput, type RedWitness } from "./failToPass.ts";
 import { runProcess, type ProcessResult } from "./process.ts";
+import { assertMacWorkspaceClosed, serialMacWriter, WriterClosureError } from "./macWriter.ts";
 import { classifyTrace, incompleteTrace, parseCheckTrace, traceArgs, traceBudget } from "./traceEvidence.ts";
 import { boundedChecks, checkPassed, type CheckReport } from "./verification.ts";
 import { performance } from "node:perf_hooks";
@@ -118,6 +119,7 @@ export class LocalGitHands implements Hands {
   private temp: string | null = null;
   private path: string | null = null;
   private baseTree: string | null = null;
+  private writerUncertain = false;
   private readonly ownedPin?: string;
   readonly store: Store; readonly cfg: PinnedSwarm; readonly c: Capsule; readonly profile: AgentProfile;
   readonly signal: AbortSignal; readonly restore: string | null; readonly roots: string[];
@@ -139,6 +141,18 @@ export class LocalGitHands implements Hands {
         this.profile.completionPolicy === "hard-goal-handoff") {
       invariant(this.cfg.writerContainment, "writer containment capability unavailable");
       return this.cfg.writerContainment;
+    }
+  }
+  private recordQuarantine(path: string): void {
+    this.store.event("swarm.writer.quarantine", { path, fence: this.c.fence }, this.c.runId, this.c.task.id);
+  }
+  private async executeInWorktree(command: PinnedCommand, timeout: number): Promise<ProcessResult> {
+    try {
+      return await runProcess(command, await this.ready(), [], this.signal, timeout,
+        this.cfg.spec.budget.maxToolOutputBytes, undefined, this.writerContainment);
+    } catch (error) {
+      if (error instanceof WriterClosureError) this.writerUncertain = true;
+      throw error;
     }
   }
   private async prepare(): Promise<string> {
@@ -285,8 +299,7 @@ export class LocalGitHands implements Hands {
         invariant(typeof a.name === "string" && this.profile.probes?.includes(a.name), "probe not permitted");
         const timeout = this.cfg.spec.checks[a.name]?.probeTimeoutMs;
         invariant(timeout !== undefined && timeout <= 2000, "probe deadline missing");
-        return JSON.parse(canonical(await runProcess(this.cfg.checks[a.name], await this.ready(), [], this.signal,
-          Math.min(timeout, this.cfg.spec.budget.toolTimeoutMs), this.cfg.spec.budget.maxToolOutputBytes, undefined, this.writerContainment)));
+        return JSON.parse(canonical(await this.executeInWorktree(this.cfg.checks[a.name], Math.min(timeout, this.cfg.spec.budget.toolTimeoutMs))));
       }
       default: throw new Error("unknown filesystem tool");
     }
@@ -299,8 +312,7 @@ export class LocalGitHands implements Hands {
       return { code: report.code, stdout: report.stdout, stderr: report.stderr };
     }
     const command = this.cfg.checks[name]; invariant(command, "unknown check");
-    return runProcess(command, await this.ready(), [], this.signal, this.cfg.spec.budget.toolTimeoutMs,
-      this.cfg.spec.budget.maxToolOutputBytes, undefined, this.writerContainment);
+    return this.executeInWorktree(command, this.cfg.spec.budget.toolTimeoutMs);
   }
   /** Verification only: exploratory run_check remains an ordered tool barrier. */
   async verificationChecks(names: string[], failFast = false): Promise<CheckReport[]> {
@@ -329,9 +341,23 @@ export class LocalGitHands implements Hands {
     return reports;
   }
   async certify(): Promise<{ patchHash: string; tree: string }> {
-    invariant(this.writerContainment, "candidate writer closure was not established");
-    const patchHash = await this.snapshot();
-    return { patchHash, tree: await this.tree() };
+    const containment = this.writerContainment;
+    invariant(containment && !this.writerUncertain, "candidate writer closure was not established");
+    try {
+      if (containment.kind === "macos_exclusive") {
+        const path = await this.ready();
+        await serialMacWriter(() => assertMacWorkspaceClosed(containment, path));
+      }
+      const patchHash = await this.snapshot(), tree = await this.tree();
+      if (containment.kind === "macos_exclusive") {
+        this.store.event("swarm.writer.closed", { tree, patchHash, fence: this.c.fence, policy: digest(containment) },
+          this.c.runId, this.c.task.id);
+      }
+      return { patchHash, tree };
+    } catch (error) {
+      if (error instanceof WriterClosureError) this.writerUncertain = true;
+      throw error;
+    }
   }
   async certifiedChecks(tree: string, names: string[]): Promise<CheckReport[]> {
     invariant(await this.tree() === tree, "certified candidate tree changed");
@@ -401,6 +427,7 @@ export class LocalGitHands implements Hands {
   private async isolatedCheck(name: string, commit: string, tree: string, control?: VerifierNegativeControl): Promise<CheckReport> {
     const started = performance.now(), temp = mkdtempSync(join(tmpdir(), "future-swarm-verifier-")), path = join(temp, "tree");
     const report: CheckReport = { name, code: null, stdout: "", stderr: "", isolation: "worktree", tree };
+    let writerUncertain = false;
     try {
       await git(this.cfg, this.cfg.spec.project, ["worktree", "add", "--detach", path, commit], this.signal);
       const command = this.cfg.checks[name]; invariant(command, "unknown check");
@@ -451,14 +478,19 @@ export class LocalGitHands implements Hands {
       }
       await git(this.cfg, path, ["add", "-A", "--", "."], this.signal);
       report.sourceUnchanged = (await git(this.cfg, path, ["write-tree"], this.signal)).trim() === expectedTree;
+      const containment = this.writerContainment;
+      if (containment?.kind === "macos_exclusive")
+        await serialMacWriter(() => assertMacWorkspaceClosed(containment, path));
       if (!report.sourceUnchanged) report.error = "verifier mutated tracked source";
     } catch (e) {
+      if (e instanceof WriterClosureError) writerUncertain = true;
       if (e instanceof FatalAttemptError) throw e;
       report.error = e instanceof Error ? e.message.slice(0, 2000) : "verification worker error";
     } finally {
       // A check has settled (and its process group has been killed on abort)
       // before cleanup. Use an independent deadline even after parent abort.
-      try {
+      if (writerUncertain) this.recordQuarantine(path);
+      else try {
         await git(this.cfg, this.cfg.spec.project, ["worktree", "remove", "--force", path], AbortSignal.timeout(10000));
         rmSync(temp, { recursive: true, force: true });
       } catch {
@@ -532,6 +564,10 @@ export class LocalGitHands implements Hands {
     if (this.opening) try { await this.opening; } catch { /* Clean a failed preparation too. */ }
     if (!this.temp) return;
     const temp = this.temp; const path = this.path; this.temp = null; this.path = null;
+    if (this.writerUncertain) {
+      this.recordQuarantine(path ?? temp);
+      return;
+    }
     if (path) try { await git(this.cfg, this.cfg.spec.project, ["worktree", "remove", "--force", path], AbortSignal.timeout(10000)); }
     catch { /* Preserve an orphan for inspection; never clean the user's checkout. */ return; }
     rmSync(temp, { recursive: true, force: true });

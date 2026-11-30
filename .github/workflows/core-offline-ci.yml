@@ -71,6 +71,36 @@ jobs:
             sudo apt-get install -y --no-install-recommends strace
           fi
           FUTURE_CODE_TEST_STRACE="$(command -v strace)" node --experimental-strip-types --test tests/foundry/trace-evidence.test.ts
+  macos-containment:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.16.0"
+      - name: Verify closure on a dedicated local account
+        run: |
+          set -euo pipefail
+          account=fcv211writer
+          id -u "$account" >/dev/null 2>&1 && exit 1
+          probe="$(mktemp -d /tmp/fc-mac-writer.XXXXX)"
+          trap 'sudo dscl . -delete "/Users/$account"; sudo rm -rf "$probe"' EXIT
+          sudo dscl . -create "/Users/$account"
+          sudo dscl . -create "/Users/$account" UniqueID 53571
+          sudo dscl . -create "/Users/$account" PrimaryGroupID 20
+          sudo dscl . -create "/Users/$account" UserShell /usr/bin/false
+          sudo dscl . -create "/Users/$account" NFSHomeDirectory "$probe/state"
+          chmod 0755 "$probe"
+          mkdir "$probe/checkout" "$probe/state"
+          git archive HEAD src tests package.json | tar -xf - -C "$probe/checkout"
+          cp "$(command -v node)" "$probe/node"
+          sudo chown "$account" "$probe/state"
+          chmod 0700 "$probe/state"
+          cd "$probe/checkout"
+          sudo -n -u "$account" /usr/bin/env HOME="$probe/state" TMPDIR="$probe/state" \
+            FUTURE_CODE_TEST_MACOS_WRITER=1 "$probe/node" --experimental-strip-types \
+            --test tests/foundry/mac-writer.test.ts
   api-retry:
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -32,6 +32,7 @@ import { pinOperations } from "../operations/contracts.ts";
 import { Operations, actionEvidenceGate } from "../operations/actions.ts";
 import { discoverPinFloor, installPinTables, knownPinOwners, recordPinFloor } from "./sharedPins.ts";
 import { traceArgs } from "./traceEvidence.ts";
+import { assertMacAccountIdle } from "./macWriter.ts";
 import { runProcess, writerNamespaceArgs, type WriterContainment } from "./process.ts";
 const json = (value: unknown): Json => JSON.parse(canonical(value));
 const KEY = "extension.swarm";
@@ -43,8 +44,13 @@ export async function initializeSwarm(store: Store, input: SwarmSpec, signal: Ab
   if (spec.sharedContractPins) installPinTables(store);
   const witnessChecks = Object.keys(spec.checks).filter(name => spec.checks[name].failToPass);
   if (spec.sharedContractPins || witnessChecks.length || Object.values(spec.agents).some(agent => agent.completionPolicy === "hard-goal-handoff")) {
-    invariant(process.platform === "linux", "profile requires a contained Linux verifier");
-    if (spec.verification?.writerCgroupDir) {
+    if (process.platform === "darwin" && spec.verification?.writerMacOSUid !== undefined) {
+      const policy: WriterContainment = { kind: "macos_exclusive", uid: spec.verification.writerMacOSUid,
+        ps: pinCommand({ argv: ["/bin/ps"] }, spec.project), lsof: pinCommand({ argv: ["/usr/sbin/lsof"] }, spec.project) };
+      assertMacAccountIdle(policy);
+      cfg.writerContainment = policy;
+    } else invariant(process.platform === "linux", "profile requires a Linux containment backend or a dedicated macOS writer account");
+    if (!cfg.writerContainment && spec.verification?.writerCgroupDir) {
       try {
         const cgroup: WriterContainment = { kind: "cgroup_v2", root: realpathSync(spec.verification.writerCgroupDir),
           launcher: pinCommand({ argv: ["/bin/sh"] }, spec.project) };

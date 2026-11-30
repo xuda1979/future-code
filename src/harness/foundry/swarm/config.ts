@@ -191,7 +191,7 @@ export interface SwarmSpec {
   };
   /** Optional per-verifier cap, including worktree preparation and cleanup.
    * Only adjacent, explicitly parallelSafe checks may use it. Defaults to 1. */
-  verification?: { parallelism: number; writerCgroupDir?: string };
+  verification?: { parallelism: number; writerCgroupDir?: string; writerMacOSUid?: number };
   /** Explicit authority to share bounded notes, never private thread transcripts. */
   coordination?: {
     cohorts: Record<string, { maxConcurrent: number }>;
@@ -395,9 +395,13 @@ export function validateSwarmSpec(s: SwarmSpec): void {
     invariant(new Set(provided).size === provided.length, "duplicate programme finding names");
   }
   if (s.verification !== undefined) {
-    keys(s.verification, ["parallelism"], ["writerCgroupDir"]);
+    keys(s.verification, ["parallelism"], ["writerCgroupDir", "writerMacOSUid"]);
     if (s.verification.writerCgroupDir !== undefined) invariant(typeof s.verification.writerCgroupDir === "string" &&
       s.verification.writerCgroupDir.startsWith("/"), "delegated writer cgroup requires an absolute path");
+    if (s.verification.writerMacOSUid !== undefined) {
+      positive(s.verification.writerMacOSUid, 0x7fffffff, "dedicated macOS writer UID");
+      invariant(!s.workers, "the macOS writer fallback is local only");
+    }
     positive(s.verification.parallelism, 8, "verification parallelism");
   }
   invariant(s.agents && typeof s.agents === "object" && !Array.isArray(s.agents), "invalid agents");
