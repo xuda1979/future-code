@@ -93,7 +93,7 @@ jobs:
           sudo dscl . -create "/Users/$account" NFSHomeDirectory "$probe/state"
           chmod 0755 "$probe"
           mkdir "$probe/checkout" "$probe/state"
-          git archive HEAD src tests package.json | tar -xf - -C "$probe/checkout"
+          git archive HEAD src tests adapters package.json | tar -xf - -C "$probe/checkout"
           cp "$(command -v node)" "$probe/node"
           chmod 0700 "$probe/state"
           sudo chown "$account" "$probe/state"
