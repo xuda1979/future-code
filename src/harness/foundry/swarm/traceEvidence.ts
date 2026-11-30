@@ -18,7 +18,7 @@ export const traceArgs = ["-f", "-qq", "-yy", "-s", "4096", "-e",
   "trace=%file,getdents64,clone,clone3,fork,vfork,exit,exit_group,fchdir,io_uring_setup,io_uring_enter,io_uring_register,unshare,setns,chroot,mount,recvmsg,recvmmsg"];
 export const traceBudget = 4 * 1024 * 1024;
 const hasPath = new Set(["open", "openat", "openat2", "access", "faccessat", "faccessat2", "stat", "stat64",
-  "lstat", "lstat64", "newfstatat", "statx", "readlink", "readlinkat", "execve", "execveat"]);
+  "lstat", "lstat64", "newfstatat", "fstatat64", "statx", "statfs", "statfs64", "readlink", "readlinkat", "execve", "execveat"]);
 const lifecycle = new Set(["clone", "clone3", "fork", "vfork", "exit", "exit_group", "getcwd"]);
 const quoted = /"(?:[^"\\]|\\.)*"/;
 
@@ -79,7 +79,7 @@ export function parseCheckTrace(text: string, worktree: string): CheckTrace {
       if (path) lookup.add(path);
       continue;
     }
-    if (!hasPath.has(name)) { reasons.add("unsupported file syscall"); continue; }
+    if (!hasPath.has(name)) { reasons.add("unsupported file syscall: " + name); continue; }
     const raw = quoted.exec(args);
     if (!raw || args.slice(raw.index + raw[0].length).startsWith("...")) {
       reasons.add("missing or clipped path"); continue;
