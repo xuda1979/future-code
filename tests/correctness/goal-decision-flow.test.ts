@@ -8,6 +8,7 @@ import { decideAutoGoalContinuation, enableAutoGoal, pauseAutoGoal, readAutoGoal
 import { hasAutonomyQuestionRejection } from '../../src/query/autonomyQuestions.ts';
 import { GoalFailureEvidence } from '../../src/query/goalFailureEvidence.ts';
 import { AUTONOMY_QUESTION_REDIRECT_MARKER } from '../../src/harness/autonomyPolicy.ts';
+import { unattendedContinuationForHandoff } from '../../src/harness/unattendedContinuation.ts';
 import { isConnectorTextBlock } from '../../src/types/connectorText.ts';
 
 // Exercise the actual signature cleanup used by provider recovery without
@@ -37,13 +38,14 @@ const compiled = stripTypeScriptTypes([
   ' maxOutputTokensRecoveryCount, silentResponseRecoveryCount, hasAttemptedReactiveCompact, turnCount,',
   ' feature, readAutoGoal, checkTokenBudget, getCurrentTurnTokenBudget, getTurnOutputTokens,',
   ' incrementBudgetContinuationCount, logForDebugging, logEvent, budgetTracker, queryChainIdForAnalytics,',
-  ' fallbackModel,currentModel,stripSignatureBlocks,createAssistantAPIErrorMessage,goalFailureEvidence} = ctx;',
-  'let {goalToolActivity,autonomyRecoveryModelChanged} = ctx;',
+  ' fallbackModel,currentModel,stripSignatureBlocks,createAssistantAPIErrorMessage,goalFailureEvidence,',
+  ' permissionMode,unattendedContinuationForHandoff,hasMainThreadQueuedCommand,getCommandQueueSnapshot} = ctx;',
+  'let {goalToolActivity,autonomyRecoveryModelChanged,unattendedHandoffCorrections} = ctx;',
   'let state;',
   'for (let iteration=0; iteration<1; iteration++) {',
   body,
   '}',
-  'return {reason:"test-observed-continuation",state,goalToolActivity,autonomyRecoveryModelChanged};',
+  'return {reason:"test-observed-continuation",state,goalToolActivity,autonomyRecoveryModelChanged,unattendedHandoffCorrections};',
   '}',
 ].join('\n'), { mode: 'strip' });
 const execute = new Function(compiled + '\nreturn execute;')();
@@ -69,7 +71,9 @@ async function flow(assistantText: string, extra: Record<string, unknown> = {}) 
     incrementBudgetContinuationCount: () => {}, logForDebugging: () => {}, logEvent: () => {},
     budgetTracker: {}, queryChainIdForAnalytics: 'test-chain', goalToolActivity: false,
     autonomyRecoveryModelChanged: false, currentModel: 'primary-model', fallbackModel: undefined, stripSignatureBlocks,
-    goalFailureEvidence: new GoalFailureEvidence(),
+    goalFailureEvidence: new GoalFailureEvidence(), permissionMode: 'default',
+    unattendedContinuationForHandoff, unattendedHandoffCorrections: 0,
+    hasMainThreadQueuedCommand: () => false, getCommandQueueSnapshot: () => [],
     createAssistantAPIErrorMessage: (value: any) => ({ type: 'assistant', isApiErrorMessage: true, ...value }), ...extra,
   };
   const generator = execute(ctx), emitted: any[] = [];

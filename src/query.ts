@@ -125,6 +125,7 @@ import { shouldRecoverSilentResponse, hasVisibleAssistantText, modelApiFailureRe
 import { decideAutoGoalContinuation, parkActiveAutoGoal, isAutoGoalMainThread, readAutoGoal, shouldPauseGoalAfterTerminal, autoGoalTerminalDiagnostic, classifyGoalHorizon } from './commands/goal/auto.js'
 import { appendGoalRequestAnchor, goalExecutionPolicy } from './commands/goal/context.js'
 import { hasAutonomyQuestionRejection } from './query/autonomyQuestions.js'
+import { unattendedContinuationForHandoff } from './harness/unattendedContinuation.js'
 import { GoalFailureEvidence } from './query/goalFailureEvidence.js'
 import { FalsificationLedger } from './query/falsificationLedger.js'
 import { getAutoGoalSessionId } from './utils/autoGoalSession.js'
@@ -369,6 +370,7 @@ async function* queryLoop(
   let goalToolActivity = false
   let rejectedAutonomyQuestions = 0
   let autonomyRecoveryModelChanged = false
+  let unattendedHandoffCorrections = 0
   const goalFailureEvidence = new GoalFailureEvidence()
   const falsificationLedger = mainGoalThread
     ? new FalsificationLedger(process.cwd(), getAutoGoalSessionId())
@@ -1314,8 +1316,11 @@ async function* queryLoop(
           toolUse: false,
         })
       }
-      const blocked = toolUseContext.abortController.signal.reason === 'interrupt' ? null :
-        parkGoal('User or caller interrupted the active goal.')
+      // A user-originated abort steers the turn; it must not pause the durable
+      // goal (the user may be answering a question or adding instructions).
+      const abortReason = toolUseContext.abortController.signal.reason
+      const interactive = abortReason === 'interrupt' || abortReason === 'user-cancel' || abortReason === 'background'
+      const blocked = interactive ? null : parkGoal('User or caller interrupted the active goal.')
       if (blocked) yield createSystemMessage('Autonomous goal paused: ' + blocked, 'warning')
       return { reason: 'aborted_streaming' }
     }
@@ -1705,16 +1710,18 @@ async function* queryLoop(
       // Never override stop hooks, tool permission gates, API errors, or a
       // caller's explicit maxTurns boundary. Explicit continuation limits and
       // durable accounting remain in force across CLI restarts.
+      const assistantTurnText = assistantMessages.filter(message => !message.isApiErrorMessage)
+        .flatMap(message => message.message.content.flatMap(block => block.type === 'text' ? [block.text] : []))
+        .join('\n')
+      const durableGoal = mainGoalThread ? readAutoGoal() : null
       const goalDecision = decideAutoGoalContinuation({
         mainThread: mainGoalThread,
         withinTurnBudget: maxTurns === undefined || turnCount < maxTurns,
         promptFormat: autoGoalPolicy ? 'delta' : 'full',
-        assistantText: assistantMessages.filter(message => !message.isApiErrorMessage)
-          .flatMap(message => message.message.content.flatMap(block => block.type === 'text' ? [block.text] : []))
-          .join('\n'),
+        assistantText: assistantTurnText,
         toolActivity: goalToolActivity,
         recoveryModelChanged: autonomyRecoveryModelChanged,
-        failureReceipts: mainGoalThread ? goalFailureEvidence.forGoal(readAutoGoal()) : [],
+        failureReceipts: mainGoalThread ? goalFailureEvidence.forGoal(durableGoal) : [],
       })
       goalToolActivity = false
       autonomyRecoveryModelChanged = false
@@ -1756,6 +1763,44 @@ async function* queryLoop(
           transition: { reason: 'goal_auto_continuation' } as Continue,
         }
         continue
+      }
+
+      // Ordinary interactive turns have no durable goal, so the decision above
+      // can only SKIP. Correct a routine authorization handoff there too, once
+      // per turn, under the same existing authority: never a fabricated answer,
+      // never in plan mode, never past a caller ceiling or queued host command.
+      if (goalDecision.kind === 'SKIP' && !durableGoal) {
+        const correction = unattendedContinuationForHandoff({
+          mainThread: mainGoalThread,
+          hasDurableGoal: false,
+          permissionMode,
+          withinTurnBudget: maxTurns === undefined || turnCount < maxTurns,
+          assistantText: assistantTurnText,
+          corrections: unattendedHandoffCorrections,
+        })
+        if (correction !== null && !hasMainThreadQueuedCommand(getCommandQueueSnapshot())) {
+          unattendedHandoffCorrections++
+          yield createSystemMessage('The model asked for another "go"; continuing the already authorized work automatically.', 'warning')
+          activity({ kind: 'phase', phase: 'continuing' })
+          state = {
+            messages: [
+              ...messagesForQuery,
+              ...assistantMessages,
+              createUserMessage({ content: correction, isMeta: true }),
+            ],
+            toolUseContext,
+            autoCompactTracking: tracking,
+            maxOutputTokensRecoveryCount: 0,
+            silentResponseRecoveryCount: 0,
+            hasAttemptedReactiveCompact: false,
+            maxOutputTokensOverride: undefined,
+            pendingToolUseSummary: undefined,
+            stopHookActive: undefined,
+            turnCount: turnCount + 1,
+            transition: { reason: 'unattended_handoff_correction' } as Continue,
+          }
+          continue
+        }
       }
 
       // Durable goal authority decides completion before any optional

@@ -62,14 +62,28 @@ def tmux(path, *args, check=True):
     return result
 
 
+def read_status(path):
+    """Parse status.json, tolerating a truncated write so one bad session never
+    aborts a whole --sessions listing. A malformed/unreadable registry becomes a
+    terminal UNKNOWN receipt rather than raising."""
+    try:
+        data = json.loads((path / 'status.json').read_text())
+        if not isinstance(data, dict) or 'state' not in data:
+            raise ValueError('status.json missing state')
+        return data
+    except (OSError, ValueError, TypeError) as error:
+        return {'id': path.name, 'state': 'UNKNOWN', 'exitCode': None,
+                'error': f'unreadable session status: {error}'}
+
+
 def status(path):
-    data = json.loads((path / 'status.json').read_text())
+    data = read_status(path)
     if data['state'] not in TERMINAL:
         live = tmux(path, 'has-session', '-t', SESSION_NAME, check=False)
         if live.returncode:
             # The child may have committed its exit receipt while has-session
             # was in flight. Prefer that receipt over a stale RUNNING snapshot.
-            data = json.loads((path / 'status.json').read_text())
+            data = read_status(path)
             if data['state'] in TERMINAL:
                 return data
             # A lost PTY/server cannot tell us whether detached external effects

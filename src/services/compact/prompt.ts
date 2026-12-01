@@ -1,6 +1,7 @@
 import { feature } from 'bun:bundle'
 import type { PartialCompactDirection } from '../../types/message.js'
-import { formatActiveGoalCompactionAnchor, readAutoGoal } from '../../commands/goal/auto.js'
+import { formatActiveGoalCompactionAnchor, formatGoalCompactionAnchor, readAutoGoal } from '../../commands/goal/auto.js'
+import { parseLongProjectFeatures } from '../../harness/long-project/types.js'
 
 // Dead code elimination: conditional import for proactive mode
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -372,6 +373,11 @@ You are running in autonomous/proactive mode. This is NOT a first wake-up — yo
       const anchor = formatActiveGoalCompactionAnchor(readAutoGoal())
       if (anchor) {
         continuation += `\n\n${anchor}`
+      } else {
+        const unfinished = formatGoalCompactionAnchor(readAutoGoal(), process.cwd(), {
+          includeUnfinishedPaused: parseLongProjectFeatures(process.env.FUTURE_CODE_LONG_PROJECT).has('objective_handoff'),
+        })
+        if (unfinished) continuation += `\n\n${unfinished}`
       }
     } catch {
       // Ignore state read errors during summary formatting; main loop surfaces diagnostics.
@@ -381,7 +387,9 @@ You are running in autonomous/proactive mode. This is NOT a first wake-up — yo
   }
 
   try {
-    const anchor = formatActiveGoalCompactionAnchor(readAutoGoal())
+    const anchor = formatGoalCompactionAnchor(readAutoGoal(), process.cwd(), {
+      includeUnfinishedPaused: parseLongProjectFeatures(process.env.FUTURE_CODE_LONG_PROJECT).has('objective_handoff'),
+    })
     if (anchor) {
       return `${baseSummary}\n\n${anchor}`
     }

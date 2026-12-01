@@ -14,6 +14,8 @@ import {
   recordGoalSteering,
   classifyGoalHorizon,
   formatActiveGoalCompactionAnchor,
+  formatGoalCompactionAnchor,
+  autoGoalReportPath,
   extractExplicitNewObjective,
   parseMilestoneLedger,
   readMilestoneLedger,
@@ -35,11 +37,15 @@ test("goal continuations ask for decision-relevant evidence within the existing 
   assert.equal(readAutoGoal(dir)?.totalContinuations, 1);
 }));
 
-test('urgent user questions preserve the goal; explicit cancellation and errors pause it', () => {
+test('user steering preserves the goal; host failures and caller limits pause it', () => {
   assert.equal(shouldPauseGoalAfterTerminal('completed'), false);
   assert.equal(shouldPauseGoalAfterTerminal('aborted_streaming', 'interrupt'), false);
   assert.equal(shouldPauseGoalAfterTerminal('aborted_tools', 'interrupt'), false);
-  assert.equal(shouldPauseGoalAfterTerminal('aborted_streaming', 'user-cancel'), true);
+  // Esc / new instructions / backgrounding steer the turn; they do not cancel
+  // the durable goal (the user is adding information, not abandoning it).
+  assert.equal(shouldPauseGoalAfterTerminal('aborted_streaming', 'user-cancel'), false);
+  assert.equal(shouldPauseGoalAfterTerminal('aborted_tools', 'user-cancel'), false);
+  assert.equal(shouldPauseGoalAfterTerminal('aborted_streaming', 'background'), false);
   assert.equal(shouldPauseGoalAfterTerminal('model_error', 'interrupt'), true);
   assert.equal(shouldPauseGoalAfterTerminal('max_turns'), true);
 });
@@ -460,4 +466,64 @@ test("compaction anchor omits ledger line when no milestones exist", () => fixtu
   enableAutoGoal("Plain short goal", dir);
   const anchor = formatActiveGoalCompactionAnchor(readAutoGoal(dir))!;
   assert.ok(!/MILESTONE LEDGER/.test(anchor));
+}));
+
+// ─── Unfinished-pause compaction anchor (context-compaction drift fix) ──────
+
+test("unfinished-pause compaction anchor keeps the objective after an interrupt", () => fixture(dir => {
+  enableAutoGoal("Ship v2.11 Step 1A", dir);
+  recordGoalSteering("fix compaction goal forgetting", dir);
+  parkActiveAutoGoal("User or caller interrupted the active goal.", dir);
+  const paused = readAutoGoal(dir)!;
+  assert.equal(paused.state, "PAUSED");
+
+  // Default (feature off): paused goals contribute no anchor.
+  assert.equal(formatGoalCompactionAnchor(paused, dir), null);
+  assert.equal(formatGoalCompactionAnchor(paused, dir, {}), null);
+  assert.equal(formatGoalCompactionAnchor(paused, dir, { includeUnfinishedPaused: false }), null);
+
+  const anchor = formatGoalCompactionAnchor(paused, dir, { includeUnfinishedPaused: true })!;
+  assert.match(anchor, /Host Unfinished Objective Anchor/);
+  assert.match(anchor, /PAUSED/);
+  assert.match(anchor, /UNFINISHED ROOT OBJECTIVE \(automatic work is paused, NOT completed\): Ship v2\.11 Step 1A/);
+  assert.match(anchor, /ACTIVE USER CONSTRAINTS \/ STEERING: fix compaction goal forgetting/);
+  assert.match(anchor, /do not resume without user authorization/);
+  assert.match(anchor, new RegExp(JSON.stringify(autoGoalReportPath(dir)).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+}));
+
+test("unfinished-pause anchor stays null for operator pauses, review, and active goals", () => fixture(dir => {
+  enableAutoGoal("Keep operator intent quiet", dir);
+  pauseAutoGoal(dir); // operator pause → no anchor even when enabled
+  assert.equal(formatGoalCompactionAnchor(readAutoGoal(dir), dir, { includeUnfinishedPaused: true }), null);
+
+  enableAutoGoal("Finish reviewed work", dir);
+  const reviewState = { ...readAutoGoal(dir)!, state: "REVIEW" as const, reason: "completed" };
+  assert.equal(formatGoalCompactionAnchor(reviewState, dir, { includeUnfinishedPaused: true }), null);
+
+  enableAutoGoal("Active goal delegates to the active anchor", dir);
+  const active = readAutoGoal(dir)!;
+  assert.equal(
+    formatGoalCompactionAnchor(active, dir, { includeUnfinishedPaused: true }),
+    formatActiveGoalCompactionAnchor(active, dir),
+  );
+  assert.equal(formatGoalCompactionAnchor(null, dir, { includeUnfinishedPaused: true }), null);
+}));
+
+test("unfinished-pause anchor preserves superseded objectives and milestone frontier", () => fixture(dir => {
+  enableAutoGoal("Old objective that must not return", dir);
+  supersedeAutoGoal("Ship v2.11 Step 1A", dir);
+  recordGoalSteering("no permission asks", dir);
+  parkActiveAutoGoal("External blocker (provider): upstream 503", dir);
+  mkdirSync(join(dir, ".future-code"), { recursive: true });
+  writeFileSync(join(dir, ".future-code", "goal.md"), [
+    "# Ship v2.11 Step 1A",
+    "Status: in_progress",
+    "## Milestones",
+    "- [x] first",
+    "- [ ] second",
+  ].join("\n") + "\n");
+  const anchor = formatGoalCompactionAnchor(readAutoGoal(dir), dir, { includeUnfinishedPaused: true })!;
+  assert.match(anchor, /SUPERSEDED HISTORICAL OBJECTIVES \(DO NOT DRIFT BACK TO THESE\): Old objective that must not return/);
+  assert.match(anchor, /MILESTONE LEDGER: 1\/2 complete\./);
+  assert.match(anchor, /NEXT MILESTONE \(#2\): second/);
 }));

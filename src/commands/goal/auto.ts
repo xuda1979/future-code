@@ -1011,6 +1011,64 @@ export function formatActiveGoalCompactionAnchor(state: AutoGoalState | null, cw
   return lines.join("\n");
 }
 
+/** Pauses that mean the goal was interrupted, not ended: an interrupt during
+ *  streaming, an external blocker, or an auto-recovery stop. Operator pauses
+ *  remain excluded because the operator asked for quiet. */
+function isUnfinishedPause(state: AutoGoalState): boolean {
+  if (state.state !== "PAUSED") return false;
+  if (state.reason === null || state.reason === undefined) return false;
+  return state.reason !== "Paused by operator";
+}
+
+/**
+ * Post-compaction anchor used by the summary builder. Active goals keep the
+ * authoritative anchor. With `includeUnfinishedPaused` (feature-gated,
+ * default off) an unfinished paused goal keeps its objective, steering and
+ * superseded list in the compacted summary, labelled as paused so the anchor
+ * orients without granting resume authority. This closes the drift bug where
+ * a compaction after an interrupt dropped the objective entirely.
+ */
+export function formatGoalCompactionAnchor(
+  state: AutoGoalState | null,
+  cwd = process.cwd(),
+  options?: { includeUnfinishedPaused?: boolean },
+): string | null {
+  if (!state) return null;
+  if (state.state === "ACTIVE") return formatActiveGoalCompactionAnchor(state, cwd);
+  if (!options?.includeUnfinishedPaused || !isUnfinishedPause(state)) return null;
+  const superseded = [
+    ...(state.previousGoal ? [state.previousGoal] : []),
+    ...(state.supersededGoals ?? []),
+  ].filter((item, idx, arr) => arr.indexOf(item) === idx);
+  const horizon = classifyGoalHorizon(state.goal, state.horizon);
+  const lines = [
+    `[Host Unfinished Objective Anchor — Revision ${state.revision ?? 1} (${horizon}-horizon project; PAUSED)]`,
+    `UNFINISHED ROOT OBJECTIVE (automatic work is paused, NOT completed): ${state.goal}`,
+    `Goal report for this session: ${JSON.stringify(autoGoalReportPath(cwd))}`,
+  ];
+  if (superseded.length > 0) {
+    lines.push(
+      `SUPERSEDED HISTORICAL OBJECTIVES (DO NOT DRIFT BACK TO THESE): ${superseded.join(" | ")}`,
+    );
+  }
+  if (state.activeSteering && state.activeSteering.length > 0) {
+    lines.push(`ACTIVE USER CONSTRAINTS / STEERING: ${state.activeSteering.join(" | ")}`);
+  }
+  const ledger = milestoneLedgerForGoal(state.goal, cwd);
+  if (ledger.length > 0) {
+    const open = ledger.filter(m => !m.done);
+    const next = nextOpenMilestone(ledger);
+    lines.push(
+      `MILESTONE LEDGER: ${ledger.length - open.length}/${ledger.length} complete. ` +
+      (next ? `NEXT MILESTONE (#${next.index}): ${next.text}` : "All milestones checked; verify completion evidence."),
+    );
+  }
+  lines.push(
+    `Automatic work was paused by an interruption, not by objective completion. Preserve this objective and its steering across compaction; do not claim completion and do not resume without user authorization.`,
+  );
+  return lines.join("\n");
+}
+
 /** Fresh request projection, including pause/review state. Never stored as a
  * growing transcript or injected into child/SDK/background task authority. */
 export function formatGoalRequestAnchor(state: AutoGoalState, cwd = process.cwd()): string {
@@ -1270,11 +1328,19 @@ export function isAutoGoalMainThread(querySource: string, agentId?: string, nonI
     (querySource === "repl_main_thread" || querySource.startsWith("repl_main_thread:outputStyle:"));
 }
 
-/** An urgent user message hands off the turn; it does not cancel the goal. */
+/** Interactive user action hands off the current turn; it never cancels the
+ * durable goal. Esc / "cancel this turn" ('user-cancel'), a barge-in or queued
+ * follow-up ('interrupt'), and backgrounding the session ('background') all
+ * mean the user is steering, supplying more information, or moving the work —
+ * not that the objective is abandoned. Only host/caller failures (API errors,
+ * stop hooks, caller turn limits, sibling tool errors) stay stopping
+ * boundaries. An explicit goal cancellation still pauses via pauseAutoGoal and
+ * never travels through an abort reason. */
 export function shouldPauseGoalAfterTerminal(reason: string, abortReason?: unknown): boolean {
-  return reason !== 'completed' && reason !== 'model_contract_failure' && !(
-    abortReason === 'interrupt' && (reason === 'aborted_streaming' || reason === 'aborted_tools')
-  );
+  if (reason === 'completed' || reason === 'model_contract_failure') return false;
+  const interactiveHandoff =
+    abortReason === 'interrupt' || abortReason === 'user-cancel' || abortReason === 'background';
+  return !(interactiveHandoff && (reason === 'aborted_streaming' || reason === 'aborted_tools'));
 }
 
 /** Compatibility adapter for callers that only need the continuation text. */

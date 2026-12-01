@@ -51,15 +51,24 @@ fi
 
 # Session control runs before model configuration: reconnect/inspect/stop still
 # work if credentials expire. The session owns this wrapper AND its API proxy.
-if [[ "${FUTURE_CODE_SESSION_CHILD:-}" != 1 ]]; then
-  case "${1:-}" in
-    --persist|--detach|--sessions|--attach|--session-status|--session-log|--stop-session)
-      exec python3 "$SCRIPT_DIR/src/terminal/sessions.py" "$SOURCE_FILE" "$@"
-      ;;
-    --foreground)
+#
+# Explicit session subcommands always dispatch to the session driver — even from
+# inside a persistent session (FUTURE_CODE_SESSION_CHILD=1). Only the *implicit*
+# auto-persist below is child-gated, because a child must not recurse into a new
+# session. Gating every subcommand on the marker made `future-code --detach` /
+# `--sessions` / `--attach` inside a session fall through to the binary, which
+# rejects the flag ("unknown option '--detach'").
+case "${1:-}" in
+  --persist|--detach|--sessions|--attach|--session-status|--session-log|--stop-session)
+    exec python3 "$SCRIPT_DIR/src/terminal/sessions.py" "$SOURCE_FILE" "$@"
+    ;;
+  --foreground)
+    if [[ "${FUTURE_CODE_SESSION_CHILD:-}" != 1 ]]; then
       shift
-      ;;
-    *)
+    fi
+    ;;
+  *)
+    if [[ "${FUTURE_CODE_SESSION_CHILD:-}" != 1 ]]; then
       PERSIST_SESSION=1
       for arg in "$@"; do
         case "$arg" in
@@ -74,9 +83,9 @@ if [[ "${FUTURE_CODE_SESSION_CHILD:-}" != 1 ]]; then
             -t 0 && -t 1 && -z "${TMUX:-}" && -z "${STY:-}" ]]; then
         exec python3 "$SCRIPT_DIR/src/terminal/sessions.py" "$SOURCE_FILE" --persist "$@"
       fi
-      ;;
-  esac
-fi
+    fi
+    ;;
+esac
 
 # ─── 1. Load config (URL + API key live in this folder) ──────────────────── #
 CONFIG_FILE="${FUTURE_CODE_CONFIG_FILE:-${SCRIPT_DIR}/deepseek.env}"
@@ -143,6 +152,44 @@ fi
 if [[ -z "$BASE_URL" ]]; then
   echo "error: Base URL is not set in $CONFIG_FILE" >&2
   exit 2
+fi
+
+# ─── 1c. Never route the upstream gateways through a system proxy ───────── #
+# Python's urllib (the local proxy's HTTP client) and Bun honor
+# http_proxy/https_proxy from the environment, but unlike curl they do not
+# understand CIDR entries in no_proxy (e.g. 192.168.0.0/16). A configured
+# system proxy therefore intercepts — and when it is down, breaks — the hop
+# to the LAN gateway with 502s ("upstream_connection_error"). Pin the
+# endpoint's exact host into no_proxy/NO_PROXY so both the local proxy
+# (proxied mode) and the binary (direct mode) always reach the upstream
+# directly. Side-route upstreams (HUANXIN_*_BASE_URL, e.g. the aihuanxin dp4
+# host) are pinned too: those requests are made by the same Python urllib and
+# were otherwise sent through the system proxy, which produced the same 502s
+# even though the host is directly reachable.
+if command -v python3 >/dev/null 2>&1; then
+  NO_PROXY_ADD="$(python3 - "$BASE_URL" <<'PY'
+import os
+import sys
+import urllib.parse
+
+values = [sys.argv[1]]
+values.extend(
+    value
+    for key, value in os.environ.items()
+    if key.startswith("HUANXIN_") and key.endswith("_BASE_URL")
+)
+hosts = []
+for value in values:
+    host = urllib.parse.urlparse(value).hostname or ""
+    if host and host not in hosts:
+        hosts.append(host)
+print(",".join(hosts))
+PY
+)"
+  if [[ -n "$NO_PROXY_ADD" ]]; then
+    export no_proxy="${no_proxy:+${no_proxy},}${NO_PROXY_ADD}"
+    export NO_PROXY="${NO_PROXY:+${NO_PROXY},}${NO_PROXY_ADD}"
+  fi
 fi
 
 # ─── 2. Find the source-built binary + proxy script ──────────────────────── #

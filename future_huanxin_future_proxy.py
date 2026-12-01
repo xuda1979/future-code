@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import ipaddress
 import json
 import os
 import queue
@@ -879,8 +880,87 @@ def _is_expired_cert_error(exc: BaseException) -> bool:
     return "certificate has expired" in str(exc).lower()
 
 
+def _should_bypass_env_proxy(host: str) -> bool:
+    """Decide whether an upstream host must bypass $http_proxy/$https_proxy.
+
+    urllib's own no_proxy handling only understands exact hosts and domain
+    suffixes. Operators routinely write CIDR ranges in no_proxy (e.g.
+    "192.168.0.0/16") and curl honors them, so a LAN inference gateway gets
+    silently routed through the interactive proxy whenever one is exported.
+    If that proxy is down (or refuses LAN targets) every upstream attempt
+    fails with ConnectionRefusedError and Future Code surfaces
+    "Huanxin inference gateway unavailable after bounded streaming retries".
+    Match curl instead: exact hosts, domain suffixes and IP/CIDR entries.
+    """
+    host = (host or "").strip().strip("[]").lower()
+    if not host:
+        return False
+    if urllib.request.proxy_bypass(host):
+        return True
+    raw = os.environ.get("no_proxy") or os.environ.get("NO_PROXY") or ""
+    if raw.strip() == "*":
+        return True
+    try:
+        host_ip = ipaddress.ip_address(host)
+    except ValueError:
+        host_ip = None
+    for entry in raw.split(","):
+        entry = entry.strip().lower()
+        if not entry:
+            continue
+        # CIDR (and bare-IP) entries: only meaningful for IP-literal hosts.
+        try:
+            network = ipaddress.ip_network(entry, strict=False)
+        except ValueError:
+            network = None
+        if network is not None:
+            if host_ip is not None and host_ip in network:
+                return True
+            continue
+        if entry.startswith("."):
+            entry = entry[1:]
+        if host == entry or host.endswith("." + entry):
+            return True
+    return False
+
+
+# Opener construction is cheap but not free; upstream SSL contexts live for
+# the whole process, so cache one opener per (bypass, context) pair.
+_OPENER_CACHE: dict[tuple[bool, int], tuple[ssl.SSLContext, urllib.request.OpenerDirector]] = {}
+_OPENER_CACHE_LOCK = threading.Lock()
+
+
+def _upstream_urlopen(request: urllib.request.Request, timeout: float, context: ssl.SSLContext):
+    """Open an upstream request with curl-compatible no_proxy semantics.
+
+    When the request host is covered by no_proxy (including the CIDR ranges
+    urllib cannot evaluate by itself), connect directly instead of through
+    $http_proxy/$https_proxy. Otherwise keep urllib's default environment
+    proxy behavior so proxies that are genuinely required keep working.
+    """
+    host = urlparse(request.full_url).hostname or ""
+    bypass = _should_bypass_env_proxy(host)
+    key = (bypass, id(context))
+    with _OPENER_CACHE_LOCK:
+        cached = _OPENER_CACHE.get(key)
+        if cached is not None and cached[0] is context:
+            opener = cached[1]
+        else:
+            # ProxyHandler({}) disables proxies; ProxyHandler() reads the
+            # environment/system defaults, which is urllib's normal behavior.
+            proxy_handler = urllib.request.ProxyHandler({}) if bypass else urllib.request.ProxyHandler()
+            opener = urllib.request.build_opener(
+                proxy_handler,
+                urllib.request.HTTPSHandler(context=context),
+            )
+            _OPENER_CACHE[key] = (context, opener)
+    if bypass:
+        debug_log("upstream %s bypasses env http_proxy per no_proxy" % host)
+    return opener.open(request, timeout=timeout)
+
+
 def _perform_upstream(request: urllib.request.Request, context: ssl.SSLContext) -> tuple[int, dict[str, Any]]:
-    with urllib.request.urlopen(request, timeout=int(os.environ.get("HUANXIN_GLM52_UPSTREAM_TIMEOUT", "60")), context=context) as response:
+    with _upstream_urlopen(request, int(os.environ.get("HUANXIN_GLM52_UPSTREAM_TIMEOUT", "60")), context) as response:
         response_body = response.read().decode("utf-8")
         content_type = response.headers.get("Content-Type", "")
         if "text/event-stream" in content_type or response_body.lstrip().startswith("data:"):
@@ -2027,7 +2107,7 @@ class Handler(BaseHTTPRequestHandler):
             if _client_disconnected(self):
                 return True
             try:
-                resp = urllib.request.urlopen(request, timeout=connect_timeout, context=context)
+                resp = _upstream_urlopen(request, connect_timeout, context)
                 _circuit_record_success()
                 break
             except urllib.error.HTTPError as exc:
@@ -2058,7 +2138,7 @@ class Handler(BaseHTTPRequestHandler):
                     return True
                 if not insecure and not getattr(server, 'profile_route', False) and _is_expired_cert_error(exc):
                     try:
-                        resp = urllib.request.urlopen(request, timeout=connect_timeout, context=server.insecure_context)  # type: ignore[attr-defined]
+                        resp = _upstream_urlopen(request, connect_timeout, server.insecure_context)  # type: ignore[attr-defined]
                         break
                     except Exception:
                         write_json(self, HTTPStatus.BAD_GATEWAY, {

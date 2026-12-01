@@ -36,9 +36,15 @@ test('the original error survives durable parking without altering goal authorit
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('operator cancellation, configured hooks and caller limits remain stopping boundaries', () => {
+test('host/caller boundaries pause; interactive user steering hands off instead', () => {
+  // Host and caller failures remain stopping boundaries.
   assert.equal(shouldPauseGoalAfterTerminal('max_turns'), true);
   assert.equal(shouldPauseGoalAfterTerminal('hook_stopped'), true);
-  assert.equal(shouldPauseGoalAfterTerminal('aborted_tools', 'user-cancel'), true);
+  assert.equal(shouldPauseGoalAfterTerminal('aborted_tools', 'sibling_error'), true);
+  // A user steering the turn (Esc, barge-in, queued instructions, backgrounding)
+  // supplies information; it must never park the durable goal.
+  assert.equal(shouldPauseGoalAfterTerminal('aborted_tools', 'user-cancel'), false);
+  assert.equal(shouldPauseGoalAfterTerminal('aborted_streaming', 'user-cancel'), false);
   assert.equal(shouldPauseGoalAfterTerminal('aborted_tools', 'interrupt'), false);
+  assert.equal(shouldPauseGoalAfterTerminal('aborted_streaming', 'background'), false);
 });

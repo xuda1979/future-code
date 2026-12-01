@@ -180,6 +180,31 @@ class TerminalSessions(unittest.TestCase):
                 return True
         self.wait_for(proxy_stopped, 'proxy survived explicit stop')
 
+    def test_session_subcommands_dispatch_even_inside_a_persistent_session(self):
+        # A process running inside a session exports FUTURE_CODE_SESSION_CHILD=1.
+        # Explicit --sessions/--detach/... must still reach the session driver
+        # (previously they fell through to the binary: "unknown option '--detach'").
+        inside = {**self.env, 'FUTURE_CODE_SESSION_CHILD': '1', 'TMUX': '/tmp/fake,1,0'}
+        listed = subprocess.run(['bash', str(LAUNCHER), '--sessions'], env=inside,
+                                text=True, capture_output=True, timeout=15)
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        self.assertNotIn('unknown option', listed.stderr)
+        detached = subprocess.run(['bash', str(LAUNCHER), '--detach', '--', sys.executable, '-c', 'pass'],
+                                  env=inside, text=True, capture_output=True, timeout=15)
+        self.assertEqual(detached.returncode, 0, detached.stderr)
+        self.assertRegex(detached.stdout.strip(), r'^[0-9a-f]{16}$')
+
+    def test_corrupt_status_json_does_not_abort_listing_or_status(self):
+        base = self.path / 'sessions'
+        base.mkdir(mode=0o700)
+        bad = base / ('0' * 16)
+        bad.mkdir(mode=0o700)
+        (bad / 'status.json').write_text('{not json')
+        (bad / 'status.json').chmod(0o600)
+        listed = self.call('--sessions')
+        self.assertIn('0' * 16, listed.stdout)
+        self.assertEqual(self.status('0' * 16)['state'], 'UNKNOWN')
+
     def test_lost_server_is_unknown_and_status_never_restarts_command(self):
         result = self.call('--detach', '--', sys.executable, '-c', 'import time; time.sleep(60)')
         session_id = result.stdout.strip()

@@ -25,7 +25,7 @@ def load_proxy():
 
 
 class LauncherLatencyPolicyTest(unittest.TestCase):
-    def run_launcher(self, extra_env=None):
+    def run_launcher(self, extra_env=None, huanxin_env=None):
         with tempfile.TemporaryDirectory() as td:
             td = Path(td)
             config = td / "test.env"
@@ -42,6 +42,8 @@ class LauncherLatencyPolicyTest(unittest.TestCase):
                 "printf 'RETRY=%s\\n' \"$FUTURE_CODE_UNATTENDED_RETRY\"\n"
                 "printf 'SMALL=%s\\n' \"$FUTURE_SMALL_FAST_MODEL\"\n"
                 "printf 'SUBAGENT=%s\\n' \"$FUTURE_CODE_SUBAGENT_MODEL\"\n"
+                "printf 'NOPROXY=%s\\n' \"$no_proxy\"\n"
+                "printf 'NOPROXY_UPPER=%s\\n' \"$NO_PROXY\"\n"
                 "printf 'ARGS='\n"
                 "printf '%s|' \"$@\"\n"
                 "printf '\\n'\n",
@@ -57,8 +59,19 @@ class LauncherLatencyPolicyTest(unittest.TestCase):
                 "FUTURE_CODE_SUBAGENT_MODEL",
                 "DEEPSEEK_EFFORT_LEVEL",
                 "DEEPSEEK_SMALL_MODEL_NAME",
+                "HUANXIN_DP4_BASE_URL",
+                "HUANXIN_DP4_API_KEY",
+                "HUANXIN_DP4_UPSTREAM_MODEL",
             ):
                 env.pop(key, None)
+            # Isolate the launcher from the operator's real side-route secrets.
+            home = td / "home"
+            home.mkdir()
+            if huanxin_env is not None:
+                secrets = home / ".codex" / "secrets"
+                secrets.mkdir(parents=True)
+                (secrets / "huanxin.env").write_text(huanxin_env, encoding="utf-8")
+            env["HOME"] = str(home)
             env.update({
                 "FUTURE_CODE_CONFIG_FILE": str(config),
                 "FUTURE_CODE_BIN": str(fake),
@@ -96,6 +109,22 @@ class LauncherLatencyPolicyTest(unittest.TestCase):
         self.assertIn("SMALL=fast-helper", result.stdout)
         self.assertIn("SUBAGENT=deep-subagent", result.stdout)
         self.assertIn("ARGS=--model|GLM-5.3|--effort|max|--print|hello|", result.stdout)
+
+    def test_side_route_hosts_bypass_the_system_proxy(self):
+        result = self.run_launcher(
+            {"no_proxy": "localhost", "NO_PROXY": "localhost"},
+            huanxin_env=(
+                'export HUANXIN_DP4_BASE_URL="https://dp4.example.test/v1/chat/completions"\n'
+                'export HUANXIN_DP4_API_KEY="test-key"\n'
+            ),
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # Both the main gateway and the external dp4 side-route host must be
+        # pinned so a broken system proxy cannot turn them into 502s.
+        for line in result.stdout.splitlines():
+            if line.startswith(("NOPROXY=", "NOPROXY_UPPER=")):
+                self.assertIn("example.invalid", line)
+                self.assertIn("dp4.example.test", line)
 
 
 class ProxyLatencyPolicyTest(unittest.TestCase):
@@ -178,12 +207,12 @@ class ProxyLatencyPolicyTest(unittest.TestCase):
             io.BytesIO(b'{"error":{"message":"busy","type":"upstream_http_error"}}'),
         )
         with mock.patch.object(proxy, "_retry_config", return_value=(1, 0.0)), \
-             mock.patch.object(proxy.urllib.request, "urlopen", side_effect=error) as urlopen:
+             mock.patch.object(proxy, "_upstream_urlopen", side_effect=error) as upstream_open:
             handled = proxy.Handler.stream_live(handler, server, body)
 
         self.assertTrue(handled)
         self.assertEqual(handler.status, 503)
-        self.assertEqual(urlopen.call_count, 1)
+        self.assertEqual(upstream_open.call_count, 1)
         payload = json.loads(handler.wfile.getvalue().decode("utf-8"))
         self.assertEqual(payload["error"]["message"], "busy")
 
