@@ -37,15 +37,16 @@ test("goal continuations ask for decision-relevant evidence within the existing 
   assert.equal(readAutoGoal(dir)?.totalContinuations, 1);
 }));
 
-test('user steering preserves the goal; host failures and caller limits pause it', () => {
+test('urgent user questions preserve the goal; explicit cancellation and errors pause it', () => {
   assert.equal(shouldPauseGoalAfterTerminal('completed'), false);
   assert.equal(shouldPauseGoalAfterTerminal('aborted_streaming', 'interrupt'), false);
   assert.equal(shouldPauseGoalAfterTerminal('aborted_tools', 'interrupt'), false);
-  // Esc / new instructions / backgrounding steer the turn; they do not cancel
-  // the durable goal (the user is adding information, not abandoning it).
-  assert.equal(shouldPauseGoalAfterTerminal('aborted_streaming', 'user-cancel'), false);
-  assert.equal(shouldPauseGoalAfterTerminal('aborted_tools', 'user-cancel'), false);
-  assert.equal(shouldPauseGoalAfterTerminal('aborted_streaming', 'background'), false);
+  // Esc / stop and backgrounding are explicit operator stops: they pause the
+  // durable goal so it is never auto-resumed against the user's wishes. Only a
+  // barge-in / queued follow-up ('interrupt') steers without pausing.
+  assert.equal(shouldPauseGoalAfterTerminal('aborted_streaming', 'user-cancel'), true);
+  assert.equal(shouldPauseGoalAfterTerminal('aborted_tools', 'user-cancel'), true);
+  assert.equal(shouldPauseGoalAfterTerminal('aborted_streaming', 'background'), true);
   assert.equal(shouldPauseGoalAfterTerminal('model_error', 'interrupt'), true);
   assert.equal(shouldPauseGoalAfterTerminal('max_turns'), true);
 });

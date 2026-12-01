@@ -14,6 +14,11 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[2]
 ADAPTER = REPO / "adapters/llm-post-training"
+# Several adapter directories ship same-named modules (evidence/plan/runner/...).
+# Under a single `pytest tests/` process the first one imported would otherwise be
+# cached in sys.modules and shadow this adapter's own modules.
+for _shared in ("evidence", "plan", "runner", "gates", "verify"):
+    sys.modules.pop(_shared, None)
 sys.path.insert(0, str(ADAPTER))
 from evidence import deduplicate_ranks, health_receipt, parse_step_line, summarize_metrics
 from plan import check_unique_output, flatten, load_yaml, read_json, validate

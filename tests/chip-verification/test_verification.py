@@ -12,6 +12,11 @@ import unittest
 
 REPO = Path(__file__).resolve().parents[2]
 ADAPTER = REPO / "adapters/chip-verification"
+# Several adapter directories ship same-named modules (evidence/plan/runner/...).
+# Under a single `pytest tests/` process the first one imported would otherwise be
+# cached in sys.modules and shadow this adapter's own modules.
+for _shared in ("evidence", "plan", "runner", "gates", "verify"):
+    sys.modules.pop(_shared, None)
 sys.path.insert(0, str(ADAPTER))
 from evidence import parse
 from plan import read_json, validate, validate_formal_configs

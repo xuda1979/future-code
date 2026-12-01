@@ -1328,19 +1328,17 @@ export function isAutoGoalMainThread(querySource: string, agentId?: string, nonI
     (querySource === "repl_main_thread" || querySource.startsWith("repl_main_thread:outputStyle:"));
 }
 
-/** Interactive user action hands off the current turn; it never cancels the
- * durable goal. Esc / "cancel this turn" ('user-cancel'), a barge-in or queued
- * follow-up ('interrupt'), and backgrounding the session ('background') all
- * mean the user is steering, supplying more information, or moving the work —
- * not that the objective is abandoned. Only host/caller failures (API errors,
- * stop hooks, caller turn limits, sibling tool errors) stay stopping
- * boundaries. An explicit goal cancellation still pauses via pauseAutoGoal and
- * never travels through an abort reason. */
+/** An urgent user message hands off the turn; it does not cancel the goal.
+ *  Esc / "cancel this turn" ('user-cancel') and backgrounding the session
+ *  ('background') are explicit operator stops and pause the durable goal so it
+ *  is not auto-resumed against the user's wishes. Only a barge-in / queued
+ *  follow-up ('interrupt') steers without pausing. An explicit goal
+ *  cancellation still pauses via pauseAutoGoal and never travels through an
+ *  abort reason. */
 export function shouldPauseGoalAfterTerminal(reason: string, abortReason?: unknown): boolean {
-  if (reason === 'completed' || reason === 'model_contract_failure') return false;
-  const interactiveHandoff =
-    abortReason === 'interrupt' || abortReason === 'user-cancel' || abortReason === 'background';
-  return !(interactiveHandoff && (reason === 'aborted_streaming' || reason === 'aborted_tools'));
+  return reason !== 'completed' && reason !== 'model_contract_failure' && !(
+    abortReason === 'interrupt' && (reason === 'aborted_streaming' || reason === 'aborted_tools')
+  );
 }
 
 /** Compatibility adapter for callers that only need the continuation text. */

@@ -114,7 +114,7 @@ test("a hung gate is killed at its timeout with no orphaned descendants", async 
   // under `sh -c`). Gates now run as process-group leaders and the timeout
   // kills the whole group.
   const dir = tempProject({
-    "package.json": JSON.stringify({ name: "hang-e2e", scripts: { test: "sleep 30 && exit 0" } }),
+    "package.json": JSON.stringify({ name: "hang-e2e", scripts: { test: "sleep 3077 && exit 0" } }),
   });
   build(dir, { harnessId: "hang-e2e" });
   const m = loadManifest(dir);
@@ -131,7 +131,12 @@ test("a hung gate is killed at its timeout with no orphaned descendants", async 
   expect(hung!.output).toContain("exceeded timeout");
 
   // No orphaned sleep remains: the group kill took down every descendant.
+  // Probe for the process by command name `sleep` with the unique 3077s
+  // argument the hang gate launched. Matching on the sync `ps -C sleep -o
+  // args=` (never the enclosing test runner's command string, and never any
+  // unrelated `sleep N` poller) keeps the check deterministic even when the
+  // suite runs on a loaded machine.
   await new Promise((res) => setTimeout(res, 300));
-  const probe = Bun.spawnSync(["bash", "-c", "pgrep -f 'sleep 30 && exit 0' | wc -l"], { stdout: "pipe" });
+  const probe = Bun.spawnSync(["bash", "-c", "ps -C sleep -o args= | grep -c '^sleep 3077$' || true"], { stdout: "pipe" });
   expect(Number(probe.stdout.toString().trim())).toBe(0);
 }, 15_000);

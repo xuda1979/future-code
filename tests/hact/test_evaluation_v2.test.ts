@@ -191,5 +191,13 @@ describe('HACT v2 Comprehensive Evaluation', () => {
     console.log('========================================');
     console.table(results);
     console.log('========================================\n');
-  }, 60000); // n=512 with 3 workload families is compute-intensive
+    // Adaptive must never be worse than the balanced baseline. (At n=512 the
+    // random-workload expectation is parity; the exact-DP threshold caps the
+    // explored subtree so a worse-than-balanced cost is a regression.)
+    for (const family of ['clustered', 'mixed', 'global'] as const) {
+      expect(results[family].adaptive).toBeLessThanOrEqual(results[family].balanced);
+    }
+    // ~71s for the three families on a quiet machine; keep a generous ceiling
+    // so heavily-loaded CI still passes without making the window huge.
+  }, 180000); // n=512 with 3 workload families is compute-intensive
 });

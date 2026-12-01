@@ -28,6 +28,14 @@ from plan import read_json, relative, require, validate
 
 CORE = Path(__file__).resolve().parents[2] / "src/harness/foundry/prepared_commands.py"
 _spec = importlib.util.spec_from_file_location("future_prepared_commands", CORE)
+
+# Load this adapter's own `evidence` sibling by path. A bare `import evidence`
+# can resolve to another adapter's same-named module when several adapters are
+# imported in one process (e.g. a single `pytest tests/` run).
+_evidence_spec = importlib.util.spec_from_file_location(
+    "llm_post_training_evidence", Path(__file__).resolve().parent / "evidence.py")
+evidence_module = importlib.util.module_from_spec(_evidence_spec)
+_evidence_spec.loader.exec_module(evidence_module)
 _commands = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_commands)
 
@@ -80,8 +88,7 @@ def run_tier(tier, name, project, deadline, log_root):
         if result["steps"]:
             diagnostic = (Path(log_root) / name.lower() / result["steps"][0]["log"]).read_text(errors="replace")
             # Keep the rank-deduplicated root cause, not megabytes of progress bars.
-            from evidence import deduplicate_ranks
-            row["diagnostic"] = deduplicate_ranks(diagnostic, max_bytes=2048)["rootCause"][-2048:]
+            row["diagnostic"] = evidence_module.deduplicate_ranks(diagnostic, max_bytes=2048)["rootCause"][-2048:]
         else:
             row["diagnostic"] = "tier never started (deadline or setup failure)"
     return row

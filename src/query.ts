@@ -1316,11 +1316,11 @@ async function* queryLoop(
           toolUse: false,
         })
       }
-      // A user-originated abort steers the turn; it must not pause the durable
-      // goal (the user may be answering a question or adding instructions).
-      const abortReason = toolUseContext.abortController.signal.reason
-      const interactive = abortReason === 'interrupt' || abortReason === 'user-cancel' || abortReason === 'background'
-      const blocked = interactive ? null : parkGoal('User or caller interrupted the active goal.')
+      // A barge-in / queued follow-up steers the turn without pausing the
+      // durable goal. Esc / stop and backgrounding are explicit operator stops
+      // and pause the goal so it is not auto-resumed against the user's wishes.
+      const blocked = toolUseContext.abortController.signal.reason === 'interrupt' ? null :
+        parkGoal('User or caller interrupted the active goal.')
       if (blocked) yield createSystemMessage('Autonomous goal paused: ' + blocked, 'warning')
       return { reason: 'aborted_streaming' }
     }
