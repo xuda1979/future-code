@@ -5,6 +5,36 @@
  * and experiments/crystallization/compare.py.
  */
 import type { CompactionPolicy } from "@fc/config";
+import { assertMinKeepRecentTurns } from "./compactor.ts";
+
+export {
+  FatalConfigError,
+  assertMinKeepRecentTurns,
+  planCompaction,
+  compactionMode,
+  casUriForResult,
+  digestLines,
+  buildCheckpoint,
+  compactionMarker,
+} from "./compactor.ts";
+export type {
+  TurnFootprint,
+  CompactionPlan,
+  CompactionScope,
+} from "./compactor.ts";
+
+export {
+  digestWal,
+  topicOf,
+  consolidateNotes,
+  renderTier2,
+  renderTier3,
+  enforceDocCaps,
+  atomicSwapWiki,
+  stageWikiTree,
+  verifyWikiTree,
+} from "./dreamer.ts";
+export type { WalDigest } from "./dreamer.ts";
 
 export interface ThreadCheckpoint {
   threadId: string;
@@ -34,8 +64,6 @@ export interface CompactRequest {
 
 /** True only when tokens >= high watermark; sawtooth hysteresis then targets low. */
 export function shouldCompact(req: CompactRequest): boolean {
-  if (req.policy.minKeepRecentTurns < 4) {
-    throw new Error("FatalConfigError: minKeepRecentTurns must be >= 4");
-  }
+  assertMinKeepRecentTurns(req.policy);
   return req.currentTokens / req.windowTokens >= req.policy.highWatermarkRatio;
 }

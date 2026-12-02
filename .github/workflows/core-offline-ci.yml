@@ -75,6 +75,14 @@ jobs:
         run: node --experimental-strip-types --test tests/startup/m2-polymorphic-gate.test.ts
       - name: M3 sandbox gate (100% tamper/SSRF/exfil block; Stage-2 FPR < 0.5%; Stage-0/1 p99 < 20 ms)
         run: node --experimental-strip-types --test --test-concurrency=1 tests/startup/m3-sandbox-gate.test.ts
+      - name: M4 offline @fc workspace symlinks for 06-memory + 03-ledger (no package install)
+        run: |
+          mkdir -p packages/06-memory/node_modules/@fc
+          ln -s ../../../01-protocol packages/06-memory/node_modules/@fc/protocol
+          ln -s ../../../02-config packages/06-memory/node_modules/@fc/config
+          ln -s ../../../03-ledger packages/06-memory/node_modules/@fc/ledger
+      - name: M4 sawtooth compaction gate (100+ turns no context-limit, >= 4 recent kept, symmetric wiki, atomic swap)
+        run: node --experimental-strip-types --test --test-concurrency=1 tests/startup/m4-compaction-gate.test.ts
   linux-containment:
     runs-on: ubuntu-latest
     timeout-minutes: 10
