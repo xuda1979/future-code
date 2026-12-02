@@ -26,7 +26,7 @@ binary is built from this source — never downloaded.
 | `src/harness/foundry/` | Foundry kernel + swarm (scheduler, runtime, supervisor) |
 | `tests/` | All test suites (foundry, swarm, hact, api, harness, retirement, research-jobs) |
 | `scripts/test-*.mjs` | Test launchers — **the way tests are run** |
-| `docs/agent-platform/` | Design docs: FOUNDRY, SWARM, PRODUCTIVITY, RESILIENT_RND |
+| `docs/wiki/` | Consolidated design docs (FOUNDRY, SWARM, PRODUCTIVITY, RESILIENT_RND → FOUNDRY, FOUNDRY, PRODUCTIVITY, RECOVERY pages) |
 | `docs/protocols/` | Context-retirement protocol versions |
 | `paper/` | The research paper (LaTeX) |
 | `build.sh` | Builds the `future-code` binary |
@@ -88,7 +88,7 @@ Claude reads TAP output well — just say "run the foundry suite and fix failure
 
 ### 6. Work in Plan → Execute → Verify loops
 The workflow that works on this repo:
-1. Describe the goal; let Claude explore (`src/`, `docs/agent-platform/`) and plan.
+1. Describe the goal; let Claude explore (`src/`, `docs/wiki/`) and plan.
 2. Approve or amend the plan.
 3. Claude edits; you review the diff (`git diff`).
 4. Claude runs the matching test launcher + rebuilds if `src/` changed.
@@ -102,9 +102,10 @@ This repo pushes straight to `main` on `origin` (`github.com-future-code:xuda197
 - `__pycache__/` is gitignored; never commit `.pyc` files.
 
 ### 8. Asking Claude about the architecture
-The design docs in `docs/agent-platform/` (FOUNDRY.md, SWARM.md, RESILIENT_RND.md) are the
+The design docs in `docs/wiki/` (FOUNDRY.md, SWARM.md, RESILIENT_RND.md are consolidated into
+FOUNDRY.md / FOUNDRY.md / RECOVERY.md respectively) are the
 source of truth for system behavior. Ask Claude things like:
-- "Explain how the swarm supervisor handles crash recovery, citing RESILIENT_RND.md"
+- "Explain how the swarm supervisor handles crash recovery, citing RECOVERY.md"
 - "What does `runHealth` report and who consumes it?"
 - "Which test launcher covers the file I just changed?"
 
@@ -118,7 +119,7 @@ before push, especially in `src/` and `paper/`. The team's own supervisor design
 ## First team task for a new teammate (good starter)
 
 **Create the missing `CLAUDE.md`** for this repo. Concretely: ask Claude Code to
-"read ONBOARDING.md and docs/agent-platform/, then draft a CLAUDE.md with the build/test
+"read ONBOARDING.md and docs/wiki/, then draft a CLAUDE.md with the build/test
 commands, the two-runtime test rule, and the commit-message convention." Review the draft,
 adjust, and commit it. It's a perfect first contribution: useful, low-risk, and it teaches
 you Plan Mode, file edits, and the commit flow end-to-end.
@@ -145,7 +146,7 @@ hands-on tour, one step at a time, waiting for my confirmation between steps:
 
 1. Show me the repo layout: list the top-level directories and explain what each is for
    (this is a research mirror of the Future Code source, plus Foundry/Swarm/HACT work,
-   tests, and a paper). Point me at `docs/agent-platform/` and `docs/protocols/`.
+   tests, and a paper). Point me at `docs/wiki/` and `docs/protocols/`.
 2. Demonstrate read-only exploration: show me `git log --oneline -10`, then explain the
    commit-message convention (type(scope): description).
 3. Introduce Plan Mode (Shift+Tab): explain what it's for and when to use it on this repo.

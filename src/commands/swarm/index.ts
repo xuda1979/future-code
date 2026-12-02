@@ -16,7 +16,7 @@ rather than modifying or weakening trusted checks to get a PASS. Do not put cred
 Save the proposed plan in a user-approved JSON file. Do not silently initialize, call paid models,
 run code, or integrate a branch: these require the user's explicit /swarm ... --allow-exec action.
 Use /swarm status/events for evidence. Task PASS is not integration PASS. Never merge into main
-or claim a live-model speedup without a matched measurement. Read docs/agent-platform/SWARM.md
+or claim a live-model speedup without a matched measurement. Read docs/wiki/FOUNDRY.md
 for the contract, commands, limits and recovery behavior.
 For unattended work use /swarm supervise with a stable objective ID and final integration checks.
 Use named run_job capabilities for long remote work instead of blocking shell sessions. Independent

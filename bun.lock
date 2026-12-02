@@ -99,6 +99,96 @@
         "zod": "*",
       },
     },
+    "adapters/chip-verification": {
+      "name": "@fc/adapter-chip-verification",
+      "version": "0.1.0",
+      "dependencies": {
+        "@fc/fleet": "*",
+      },
+    },
+    "adapters/llm-post-training": {
+      "name": "@fc/adapter-llm-post-training",
+      "version": "0.1.0",
+      "dependencies": {
+        "@fc/fleet": "*",
+      },
+    },
+    "adapters/scientific-research": {
+      "name": "@fc/adapter-scientific-research",
+      "version": "0.1.0",
+      "dependencies": {
+        "@fc/fleet": "*",
+      },
+    },
+    "packages/01-protocol": {
+      "name": "@fc/protocol",
+      "version": "0.1.0",
+    },
+    "packages/02-config": {
+      "name": "@fc/config",
+      "version": "0.1.0",
+    },
+    "packages/03-ledger": {
+      "name": "@fc/ledger",
+      "version": "0.1.0",
+      "dependencies": {
+        "@fc/protocol": "*",
+      },
+    },
+    "packages/04-sandbox": {
+      "name": "@fc/sandbox",
+      "version": "0.1.0",
+      "dependencies": {
+        "@fc/config": "*",
+        "@fc/protocol": "*",
+      },
+    },
+    "packages/05-tools": {
+      "name": "@fc/tools",
+      "version": "0.1.0",
+      "dependencies": {
+        "@fc/config": "*",
+        "@fc/ledger": "*",
+        "@fc/protocol": "*",
+        "@fc/sandbox": "*",
+      },
+    },
+    "packages/06-memory": {
+      "name": "@fc/memory",
+      "version": "0.1.0",
+      "dependencies": {
+        "@fc/config": "*",
+        "@fc/ledger": "*",
+        "@fc/protocol": "*",
+        "@fc/sandbox": "*",
+        "@fc/tools": "*",
+      },
+    },
+    "packages/07-brain": {
+      "name": "@fc/brain",
+      "version": "0.1.0",
+      "dependencies": {
+        "@fc/config": "*",
+        "@fc/ledger": "*",
+        "@fc/memory": "*",
+        "@fc/protocol": "*",
+        "@fc/sandbox": "*",
+        "@fc/tools": "*",
+      },
+    },
+    "packages/08-fleet": {
+      "name": "@fc/fleet",
+      "version": "0.1.0",
+      "dependencies": {
+        "@fc/brain": "*",
+        "@fc/config": "*",
+        "@fc/ledger": "*",
+        "@fc/memory": "*",
+        "@fc/protocol": "*",
+        "@fc/sandbox": "*",
+        "@fc/tools": "*",
+      },
+    },
   },
   "packages": {
     "@alcalzone/ansi-tokenize": ["@alcalzone/ansi-tokenize@0.3.0", "", { "dependencies": { "ansi-styles": "^6.2.1", "is-fullwidth-code-point": "^5.0.0" } }, "sha512-p+CMKJ93HFmLkjXKlXiVGlMQEuRb6H0MokBSwUsX+S6BRX8eV5naFZpQJFfJHjRZY0Hmnqy1/r6UWl3x+19zYA=="],
@@ -204,6 +294,28 @@
     "@commander-js/extra-typings": ["@commander-js/extra-typings@15.0.0", "", { "peerDependencies": { "commander": "~15.0.0" } }, "sha512-yeJlba62xqmkgELUsn7356MEnzLLu/fw2x4lofFqGnXh6YysRdEs2BaLeLtg1+KU0AXvMeqQvTTp+3hBEBK+EA=="],
 
     "@emnapi/runtime": ["@emnapi/runtime@1.11.3", "", { "dependencies": { "tslib": "^2.4.0" } }, "sha512-Xz4Tpyki7XyrpbUK1jR1AhdAdaXyhhY4lZ3neLodmhpuWfy2PAQN5B46sAiU4liOXGLkHypn/qU+jvfWSCYYLA=="],
+
+    "@fc/adapter-chip-verification": ["@fc/adapter-chip-verification@workspace:adapters/chip-verification"],
+
+    "@fc/adapter-llm-post-training": ["@fc/adapter-llm-post-training@workspace:adapters/llm-post-training"],
+
+    "@fc/adapter-scientific-research": ["@fc/adapter-scientific-research@workspace:adapters/scientific-research"],
+
+    "@fc/brain": ["@fc/brain@workspace:packages/07-brain"],
+
+    "@fc/config": ["@fc/config@workspace:packages/02-config"],
+
+    "@fc/fleet": ["@fc/fleet@workspace:packages/08-fleet"],
+
+    "@fc/ledger": ["@fc/ledger@workspace:packages/03-ledger"],
+
+    "@fc/memory": ["@fc/memory@workspace:packages/06-memory"],
+
+    "@fc/protocol": ["@fc/protocol@workspace:packages/01-protocol"],
+
+    "@fc/sandbox": ["@fc/sandbox@workspace:packages/04-sandbox"],
+
+    "@fc/tools": ["@fc/tools@workspace:packages/05-tools"],
 
     "@future/agent-sdk": ["@anthropic-ai/claude-agent-sdk@0.3.229", "", { "optionalDependencies": { "@anthropic-ai/claude-agent-sdk-darwin-arm64": "0.3.229", "@anthropic-ai/claude-agent-sdk-darwin-x64": "0.3.229", "@anthropic-ai/claude-agent-sdk-linux-arm64": "0.3.229", "@anthropic-ai/claude-agent-sdk-linux-arm64-musl": "0.3.229", "@anthropic-ai/claude-agent-sdk-linux-x64": "0.3.229", "@anthropic-ai/claude-agent-sdk-linux-x64-musl": "0.3.229", "@anthropic-ai/claude-agent-sdk-win32-arm64": "0.3.229", "@anthropic-ai/claude-agent-sdk-win32-x64": "0.3.229" }, "peerDependencies": { "@anthropic-ai/sdk": ">=0.93.0", "@modelcontextprotocol/sdk": "^1.29.0", "zod": "^4.0.0" } }, "sha512-ZxSFO7cNSz7jqsOmoGkBtvMT4JGWb2a8PUe6doAydZXH6mm6FsoUf+duSUm2rDrbv7OMoD8HDGwNZv5P3woE3w=="],
 
