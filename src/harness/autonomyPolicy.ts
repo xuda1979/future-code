@@ -75,11 +75,14 @@ export function isRoutineDecisionHandoff(text: string): boolean {
     /请(?:你|您)?(?:确认|批准|授权)(?!的)/,
     /(?:待|等)(?:您|你)(?:来)?(?:决定|确认|回复|授权)/,
     /(?:等待|等)(?:您|你).{0,12}?(?:决定|确认|回复|授权)/,
-    /(?:是否|需不需要)(?:要我|需要我|让我)(?:继续|执行|开始|做)/,
+    /(?:是否|需不需要)(?:要|需要|让)我/,
     /(?:你|您)(?:要|想|希望)我(?:继续|执行|开始|做|处理)/,
-    /(?:do|would)\s+you\s+(?:want|like|prefer)\s+me\s+to\s+(?:start|begin|continue|proceed|run|do|handle|push|commit|apply)\b/i,
+    /(?:do|would)\s+you\s+(?:want|like|prefer)\s+me\s+to\s+\w+/i,
+    /\bhow\s+should\s+I\s+(?:proceed|continue|start|handle)\b/i,
     /I\s+(?:need|require|want)\s+you\s+to\b.{0,120}?\b(?:before\s+I|so\s+(?:that\s+)?I\s+can)\b/i,
     /let\s+me\s+know\s+(?:once|when|if|whether|which)\b.{0,160}?\b(?:I(?:'ll|\s+will|\s+can|'m)|ready|done|finished)\b/i,
+    /let\s+me\s+know\s+if\s+you\s+(?:want|need|would\s+like)\b/i,
+    /\b(?:the\s+moment|as\s+soon\s+as|once)\s+you\s+(?:say|give)\s+(?:the\s+)?go\b/i,
     /before\s+I\s+(?:proceed|continue|start|run|begin)\b.{0,50}?\b(?:please|make\s+sure|confirm|verify|ensure|you\s+(?:are|have|register))/i,
   ];
   return executionProse(text).replace(/[\x60*_]/g, "").split(/(?:\n|(?<=[.!?;])\s+)/u)
