@@ -150,6 +150,7 @@ export function analyzeFile(
   const violations: LintViolation[] = [];
   const importerLayer = layerOfPackageDir(rootDir, fileAbs, layerMap);
   if (importerLayer === null) return violations;
+  const importerPkgDir = packageDirOf(rootDir, fileAbs);
   const ownPkgName = importerPackageName(rootDir, fileAbs);
   const fileRel = relative(rootDir, fileAbs);
   const dir = dirname(fileAbs);
@@ -171,6 +172,9 @@ export function analyzeFile(
         const resolved = resolve(dir, spec);
         const pkgDir = packageDirOf(rootDir, resolved);
         if (pkgDir) {
+          // Intra-package relative import (e.g. ./wal.ts inside 03-ledger):
+          // same package, same layer — never a layering escape.
+          if (pkgDir === importerPkgDir) continue;
           const relPkg = relative(rootDir, pkgDir);
           const top = relPkg.split(sep)[0];
           const key = top === "packages" ? basename(pkgDir) : join(top, basename(pkgDir));

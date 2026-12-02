@@ -15,3 +15,41 @@ export interface ThreadHandle {
   openLlmStream(): Promise<AsyncIterable<TurnItem>>;
   handoff(): void;
 }
+
+export {
+  AGENTS_LINE_CAP,
+  MEMORY_LINE_CAP,
+  INDEX_LINE_CAP,
+  INDEX_BYTE_CAP,
+  assembleImmutablePrefix,
+  assembleRequest,
+  loadRepoIndex,
+  serializeItem,
+  serializeRuntimeDelta,
+  sha256Hex,
+} from "./prefix-assembler.ts";
+export type { AssembledRequest, PrefixBlock, RepoIndex, RuntimeDelta, ToolDefinition } from "./prefix-assembler.ts";
+
+export {
+  ResponseRepair,
+  ProviderRecovery,
+  balanceBrackets,
+  isIdempotent,
+  recoverFragmentedFrame,
+  repairRawArgs,
+  stripFences,
+  tryParse,
+} from "./response-repair.ts";
+export type { RepairOutcome, StreamRecovery } from "./response-repair.ts";
+
+export {
+  FcDaemonSpeculativeBoot,
+  captureManifest,
+  HANDS_LATCH_TIMEOUT_MS,
+} from "./speculative-boot.ts";
+export type { ManifestProbe, SpeculativeBoot } from "./speculative-boot.ts";
+
+export { FcDaemon, FcDaemonServer, ThreadTrajectory, parseRequest, serializeResponse } from "./daemon.ts";
+export type { RpcRequest, RpcResponse, ThreadHandleLike } from "./daemon.ts";
+
+export type { HandsReadyLatch };
