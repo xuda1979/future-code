@@ -91,6 +91,8 @@ jobs:
         run: node --experimental-strip-types --test --test-concurrency=1 tests/startup/m5-clean-room-gate.test.ts
       - name: M5 adapter two-speed gate (chip/llm/surface run_fast_inner_loop <= 10s, 1-10% clip, nonce-echo HMAC)
         run: node --experimental-strip-types --test --test-concurrency=1 tests/startup/m5-adapter-two-speed.test.ts
+      - name: M5 fleet modules gate (WORKFLOW.md DAG supervisor, SLO evaluator, RSI_LOOP, fc-gardener)
+        run: node --experimental-strip-types --test --test-concurrency=1 tests/startup/m5-fleet-modules.test.ts
   linux-containment:
     runs-on: ubuntu-latest
     timeout-minutes: 10
