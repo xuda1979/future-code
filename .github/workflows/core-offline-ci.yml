@@ -46,6 +46,24 @@ jobs:
         run: node scripts/test-swarm.mjs
       - name: Command regression suite
         run: node scripts/test-commands.mjs
+  prefix-canary:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.16.0"
+      - name: M1 offline @fc workspace symlinks (no package install)
+        run: |
+          mkdir -p packages/07-brain/node_modules/@fc
+          ln -s ../../../03-ledger packages/07-brain/node_modules/@fc/ledger
+          ln -s ../../../04-sandbox packages/07-brain/node_modules/@fc/sandbox
+          ln -s ../../../01-protocol packages/07-brain/node_modules/@fc/protocol
+      - name: M1 KV prefix reuse gate (>= 95% byte-identical across 30 turns)
+        run: node --experimental-strip-types observability/prefix-canary.ts
+      - name: M1 startup-latency gate (Turn-1 p50 TTFT >= 50% drop; 100% HEAD SHA drift detection)
+        run: node --experimental-strip-types --test tests/startup/m1-speculative-boot.test.ts
   linux-containment:
     runs-on: ubuntu-latest
     timeout-minutes: 10

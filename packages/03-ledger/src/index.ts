@@ -2,31 +2,20 @@
  * @fc/ledger (Layer 03) — Tier-0 WAL, CAS store, leases, watches, and the HACT
  * certificate DAG. Migrates experiments/durable-substrate e1..e7 and
  * docs/HACT_EVALUATION_REPORT.md (spec §3.3).
+ *
+ * Layer 03 depends only on Layer 01 (@fc/protocol). Domain-free primitives
+ * (StateStore, transfer, watches, cost gate, workers, queues) carry no ledger
+ * semantics; WAL/CAS/leases/HACT layer them on top.
  */
-import type { TurnItem, CasUri } from "@fc/protocol";
-
-export interface WalEvent {
-  seq: number;
-  threadId: string;
-  turn: number;
-  item: TurnItem;
-  writtenAtIso: string;
-}
-
-export interface LeasedResource {
-  leaseId: string;
-  holder: string;
-  expiresAtIso: string;
-}
-
-export interface HactCertificate {
-  certId: string;
-  parentCertIds: string[];
-  claim: string;
-  evidenceRefs: CasUri[];
-  /** Out-of-band nonce salt binding this certificate to one clean-room run (M5). */
-  saltedNonce: string;
-  signedAtIso: string;
-}
-
-export const WAL_SCHEMA_VERSION = 1;
+export * from "./stateStore.ts";
+export * from "./transfer.ts";
+export * from "./watches.ts";
+export * from "./costGate.ts";
+export * from "./artifacts.ts";
+export * from "./workers.ts";
+export * from "./queue.ts";
+export * from "./leases.ts";
+export * from "./cas.ts";
+export * from "./wal.ts";
+export * from "./hact/types.ts";
+export * from "./hact/certificates.ts";
