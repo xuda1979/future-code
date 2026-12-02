@@ -91,6 +91,36 @@ for (const action of ['Say "go" for both, or pick either one.', 'Please confirm 
   }));
 }
 
+// Real handoffs observed in recorded future-session logs. Each asks the operator
+// to decide or confirm before work can continue, so it must classify as a handoff.
+for (const wired of [
+  '在进行60秒的捕获之前，请确认UE依然处于连接状态并已注册。',
+  'Which do you want — and do you want me to start on the oracle?',
+  '我还在等待你对创新方向的决定：方向2，方向1，或方向3，或者你自己的想法',
+  '待您决定：是否继续进行通信关联实验，通过流间交叉调制统计来检测非线性场景。',
+  'I need you to verify the device is online before I proceed.',
+  'Let me know once the hardware is ready and I will run the capture.',
+  'Before I proceed, please make sure the UE is registered.',
+]) {
+  test('real session-log handoff is recognized: ' + wired, () => {
+    assert.equal(isRoutineDecisionHandoff(wired), true, wired);
+  });
+}
+
+// Declarative statements that merely mention a decision word must not be treated
+// as handoffs; an addressed request is required.
+for (const declarative of [
+  '是否继续执行取决于测试结果。',
+  '我在等待你之前提到的配置文件。',
+  '根据日志，请确认的字段在响应体中缺失。',
+  'The report includes a 是否继续 execution flag.',
+  '我还在研究你提出的方案，稍后汇报结果。',
+]) {
+  test('declarative decision mention is not a handoff: ' + declarative, () => {
+    assert.equal(isRoutineDecisionHandoff(declarative), false, declarative);
+  });
+}
+
 for (const kind of ['hardware', 'network', 'provider', 'credentials', 'permissions']) {
   test('actual external dependencies and denied capability remain visible: ' + kind, () => fixture(cwd => {
     enableAutoGoal('Verify the experiment', cwd);
