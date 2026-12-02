@@ -88,10 +88,12 @@ def _execute(argv, cwd, env, timeout, limit, log):
     try:
         with open(log, "xb") as output:
             while selector.get_map():
-                if time.monotonic() - started >= timeout:
-                    reason = "TIMEOUT"
-                    break
-                for key, _ in selector.select(min(0.05, timeout)):
+                # Drain whatever the child has already produced before consulting
+                # the deadline: an overflowing pipe must win over a stale clock
+                # when the host is descheduled (misclassifying OUTPUT_LIMIT as
+                # TIMEOUT under load would hide the real breach). select() still
+                # bounds a silent child to the step deadline.
+                for key, _ in selector.select(min(0.05, max(0, timeout - (time.monotonic() - started)))):
                     chunk = os.read(key.fileobj.fileno(), 65536)
                     if not chunk:
                         selector.unregister(key.fileobj)
@@ -103,6 +105,9 @@ def _execute(argv, cwd, env, timeout, limit, log):
                         reason = "OUTPUT_LIMIT"
                         break
                 if reason:
+                    break
+                if time.monotonic() - started >= timeout:
+                    reason = "TIMEOUT"
                     break
         if reason:
             _kill_tree(child)

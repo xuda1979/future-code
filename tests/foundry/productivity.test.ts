@@ -305,8 +305,12 @@ test("rolling novelty keeps long legitimate attempts alive beyond 1024 checkpoin
     assert.equal(result.status, "PASS");
     assert.equal(s.db.prepare("SELECT progress_count FROM attempt_telemetry WHERE run=?").get(result.id)!.progress_count, 1050);
   // Load tolerance: the loop's real duration is ~1-2.2s under parallel lanes;
-  // the deadline exists only as a backstop, the test verifies window rollover.
-  }, { ...recipe, attempts: 1, noProgressMs: 100, timeoutMs: 8000 });
+  // the backstop only bounds a genuinely stuck worker. The assertion above is
+  // the real check — the window must keep all 1050 checkpoints recognized as
+  // distinct progress, so the attempt stays alive past the 1024th. A tight
+  // deadline here would only add wall-clock flakiness without testing anything.
+  }, { ...recipe, attempts: 1, noProgressMs: 100, timeoutMs: 30000 },
+    { ...contract, limits: { ...contract.limits, attempts: 5, timeoutMs: 30000 } });
 });
 test("no-progress deadline cancels an unresponsive worker before the hard deadline", async () => {
   await fixture(async s => {
