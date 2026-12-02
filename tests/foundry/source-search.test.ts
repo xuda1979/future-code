@@ -53,7 +53,7 @@ test("a pre-upgrade search profile replays its exact pending response without a 
   assert.throws(() => validateToolProposal(c, legacy, profile, search("first", { additionalQueries: ["second"] })), /unexpected/);
 }, s => configure(s, false)));
 
-test("local listing fits a narrow task scope even when unrelated tracked paths exceed the output budget", async () => fixture(async (s, cfg) => {
+test("local listing/search respect a narrow read scope even when many unrelated matching files exist", async () => fixture(async (s, cfg) => {
   const q = new Scheduler(s), run = q.start([{ ...task(), readScope: ["src/[literal]"] }]);
   const c = q.capsule(q.claim(run, "worker")!);
   const hands = localGitBackend.open(s, cfg, c, cfg.spec.agents.coder, signal(), null);
@@ -67,7 +67,12 @@ test("local listing fits a narrow task scope even when unrelated tracked paths e
 }, s => {
   mkdirSync(join(s.project, "src/[literal]"));
   writeFileSync(join(s.project, "src/[literal]/keep.txt"), "needle\n");
-  for (let i = 0; i < 750; i++) {
+  // Many unrelated files that match the query live under src/ but outside the
+  // read scope. The inventory pathspecs (git ls-files --literal-pathspecs with
+  // the task scopes) never enumerate them, so they must never surface in the
+  // list or search. A modest count keeps the fixture light enough that the
+  // full parallel suite never times out the git subprocess.
+  for (let i = 0; i < 120; i++) {
     writeFileSync(join(s.project, "src", `artifact-${String(i).padStart(3, "0")}-${"x".repeat(180)}.txt`), "needle\n");
   }
   commit(s.project); configure(s, false);

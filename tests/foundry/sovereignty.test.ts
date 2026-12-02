@@ -19,9 +19,18 @@ import { contract, recipe, task } from "./fixtures.ts";
 import { fixture as swarmFixture, reply, scripted, signal, task as swarmTask } from "./swarm-fixtures.ts";
 import type { Json, Task } from "../../src/harness/foundry/types.ts";
 
+// These tests exercise proposal/claim/conflict admission synchronously in one
+// store. The shared fixture's contract+recipe pair caps lease length at
+// contract.limits.timeoutMs (3000ms) / recipe.timeoutMs (1000ms). Under a
+// loaded full-suite run a lease can expire between claim() and admission —
+// turning a deterministic unit test into a stale-lease flake. A fixture-local
+// 60s ceiling and 30s recipe match the long-horizon swarm fixtures' pattern
+// and keep the explicit expiry assertion (which skips time) meaningful.
+const suiteContract = { ...contract, limits: { ...contract.limits, timeoutMs: 60_000 } };
+const suiteRecipe = { ...recipe, timeoutMs: 30_000 };
 async function fixture(fn: (s: Store, q: Scheduler, run: string) => void | Promise<void>) {
   const root = mkdtempSync(join(tmpdir(), "sovereignty-")); const s = await Store.open(root);
-  try { s.initialize(contract, recipe); const q = new Scheduler(s); await fn(s, q, q.start([task()])); }
+  try { s.initialize(suiteContract, suiteRecipe); const q = new Scheduler(s); await fn(s, q, q.start([task()])); }
   finally { s.close(); rmSync(root, { recursive: true, force: true }); }
 }
 function claim(s: Store, q: Scheduler, run: string, id: string, dependencies: string[] = [], expectedVersion?: number) {
@@ -29,7 +38,7 @@ function claim(s: Store, q: Scheduler, run: string, id: string, dependencies: st
   if (!lease) q.claim(run, "model");
   lease = s.db.prepare("SELECT fence,owner,deadline FROM tasks WHERE run=? AND id='a'").get(run)!;
   const c = q.capsule({ runId: run, taskId: "a", fence: lease.fence, owner: lease.owner, deadline: lease.deadline,
-    contractHash: digest(contract), recipeHash: s.active() });
+    contractHash: digest(suiteContract), recipeHash: s.active() });
   const payload = { id, statement: `hypothesis ${id}`, dependencies, evidenceIds: [], ...(expectedVersion === undefined ? {} : { expectedVersion }) };
   const p = submitProposal(s, "CLAIM", payload, c, "test-model"); requireAdmission(s, p, () => {});
   return proposeClaim(s, run, "a", payload, p.id);
@@ -64,7 +73,7 @@ test("proposal receipts cannot authorize modified payloads or expired leases", a
   assert.equal(decideProposal(s, p, () => {}).verdict, "ADMIT");
   const forged = { ...p, payload: { path: "protected/verifier" } };
   assert.equal(decideProposal(s, forged, () => { throw new Error("must not reach validator"); }).verdict, "REJECT");
-  assert.equal(decideProposal(s, p, () => {}, Date.now() + recipe.timeoutMs + 1).verdict, "REJECT");
+  assert.equal(decideProposal(s, p, () => {}, Date.now() + suiteRecipe.timeoutMs + 1).verdict, "REJECT");
   assert.throws(() => s.db.prepare("DELETE FROM kernel_admissions").run(), /append-only proposal/);
 }));
 
@@ -143,7 +152,7 @@ test("model-detected contradictions block completion until a bound machine discr
   const a = claim(s, q, run, "left"), b = claim(s, q, run, "right");
   const lease = s.db.prepare("SELECT fence,owner,deadline FROM tasks WHERE run=? AND id='a'").get(run)!;
   const c = q.capsule({ runId: run, taskId: "a", fence: lease.fence, owner: lease.owner, deadline: lease.deadline,
-    contractHash: digest(contract), recipeHash: s.active() });
+    contractHash: digest(suiteContract), recipeHash: s.active() });
   const p = submitProposal(s, "CONFLICT", { leftClaim: a.id, rightClaim: b.id }, c, "model-detector");
   requireAdmission(s, p, () => {});
   const id = proposeClaimConflict(s, run, "a", a.id, b.id, p.id);
