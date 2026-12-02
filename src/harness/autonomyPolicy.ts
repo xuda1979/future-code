@@ -67,6 +67,20 @@ export function isRoutineDecisionHandoff(text: string): boolean {
     /^(?:if|when)\s+you\s+(?:want|would\s+like)\s+me\s+to\s+(?:continue|resume|proceed|keep\s+(?:working|going))\b/i,
     /^(?:请|麻烦)?(?:回复|说|输入|确认|选择|决定).{0,100}(?:继续|开始|执行|两个|二者|方案)/,
     /^(?:需要|等待|请)(?:您|你)(?:再次|重新)?(?:授权|批准|确认).{0,40}(?:继续|恢复|执行)/,
+    // Handoffs that appear mid-sentence rather than at a sentence start. Observed
+    // in real session logs: "…之前，请确认…", "do you want me to start…",
+    // "我还在等待你…的决定", "I need you to verify… before I proceed". Each requires
+    // an addressed request, so declarative mentions ("是否继续执行取决于…",
+    // "请确认的字段缺失", "Before I proceed, I will back up…") stay non-handoffs.
+    /请(?:你|您)?(?:确认|批准|授权)(?!的)/,
+    /(?:待|等)(?:您|你)(?:来)?(?:决定|确认|回复|授权)/,
+    /(?:等待|等)(?:您|你).{0,12}?(?:决定|确认|回复|授权)/,
+    /(?:是否|需不需要)(?:要我|需要我|让我)(?:继续|执行|开始|做)/,
+    /(?:你|您)(?:要|想|希望)我(?:继续|执行|开始|做|处理)/,
+    /(?:do|would)\s+you\s+(?:want|like|prefer)\s+me\s+to\s+(?:start|begin|continue|proceed|run|do|handle|push|commit|apply)\b/i,
+    /I\s+(?:need|require|want)\s+you\s+to\b.{0,120}?\b(?:before\s+I|so\s+(?:that\s+)?I\s+can)\b/i,
+    /let\s+me\s+know\s+(?:once|when|if|whether|which)\b.{0,160}?\b(?:I(?:'ll|\s+will|\s+can|'m)|ready|done|finished)\b/i,
+    /before\s+I\s+(?:proceed|continue|start|run|begin)\b.{0,50}?\b(?:please|make\s+sure|confirm|verify|ensure|you\s+(?:are|have|register))/i,
   ];
   return executionProse(text).replace(/[\x60*_]/g, "").split(/(?:\n|(?<=[.!?;])\s+)/u)
     .some(sentence => patterns.some(pattern => pattern.test(sentence.trim().replace(/^(?:[-+]\s+|\d+[.)]\s+)/, ""))));
