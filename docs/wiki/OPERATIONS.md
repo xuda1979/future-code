@@ -1,0 +1,95 @@
+# Operations
+
+## Scope
+
+Durable R&D operations: the opt-in `--ops` remote-execution MVP and the governed
+`/swarm operations` external-commitment plane, Git delivery latency bounding and
+project memory, the Display/HID interactive-surface subsystem, reusable prepared
+validation, direct-action review guidance, and full-access sensitive-file
+autonomy. Consolidates: OPERATIONS.md, PROJECT_OPERATIONS.md,
+GIT_DELIVERY_AND_EXPERIENCE.md, INTERACTIVE_SURFACES.md, PREPARED_COMMANDS.md,
+DIRECT_ACTION_REVIEW.md, sensitive-file-autonomy-20261112.zh.md.
+
+## Verified Working Patterns
+
+### `--ops` remote execution MVP (source: OPERATIONS.md)
+- Stored state lives at `<project>/.future-code/ops/`; operator config at `.future-code/ops/config.json`; never commit generated state or tokens.
+- Config: `{"schema":1,"executors":{"lab":{"url":"http://127.0.0.1:9000/exec","maxConcurrent":3,"tokenEnv":"LAB_EXEC_TOKEN","idempotencyKeys":false}},"watchers":[{"id":"health","box":"lab","command":"cat /tmp/health.json","pattern":"exception|failed","pollMs":30000}]}`.
+- CLI: `./future-code --ops exec|fanout|task|state|compact|decision|answer|evidence|verify|watch-once|supervise`; a separate process manager (launchd/systemd/Kubernetes) must keep `--ops supervise` resident — session exit is not a daemon.
+- Watcher recovery actions require `auto: true`, an executor with `idempotencyKeys: true` and server-enforced deduplication; otherwise they need operator action. Network errors and timeouts are UNKNOWN, never successful. Changing a claim needs a new evidence entry; `--ops verify` reads current file bytes and detects drift. State projection retains pending commands, last errors and decisions across compaction.
+- Never enable automatic recovery for irreversible commands without audited server-enforced idempotency and explicit operator policy. Plain compiled binaries need `rg` on PATH unless the build embeds it and `FUTURE_EMBEDDED_RIPGREP=true`. The MVP is not yet an LLM-callable permissioned tool — no model tool-call productivity claim follows from it.
+
+### Governed external operations via `/swarm operations` (source: PROJECT_OPERATIONS.md)
+- An `operations` policy in the Swarm spec; init copies it, pins adapter executables + declared dependency files, protects local adapter paths, and folds the whole configuration into worker/verifier identity. Each profile gets an explicit capability subset; model requests carry capability input schemas and effect contracts only — never adapter commands or credential env vars. `invoke_capability` and `read_operations` are inert unless enabled.
+- External writes get one stable identity from policy namespace + capability + configured scalar input fields (include account, resource, intended transition, generation); it survives call IDs/attempts/runs; a changed payload under the same identity is rejected.
+- The host atomically records intent and reserves resources before dispatch; every `execute` must be followed by an `inspect`. Timeouts/crashes/invalid replies/unknown usage retain the reservation as durable reconciliation work; after dispatch the host only inspects — it never auto-sends a second mutation for a failed connection. `REJECTED` means a terminal verified noncommitment with zero usage; `PENDING`/`UNKNOWN` when evidence is insufficient. Resource amounts are nonnegative safe integers in operator-defined units; UNKNOWN usage is not zero; ceilings are lifetime, not per-role.
+- Config fragment (`examples/operations/spec.json`): `{"operations":{"schema":1,"namespace":"project-account-v1","resources":{"capacity":{"unit":"integer-units","limit":100}},"timeoutMs":10000,"maxBytes":65536,"pollMs":1000,"maxModelRequests":500,"maxModelRequestBytes":10000000,"capabilities":{"advance":{"adapter":{"argv":["$NODE","./project/adapter.mjs"]},"effect":"write","identity":["/account","/resource","/generation"],"reserve":{"capacity":10},"input":{...}}}}}`. Input schemas support a finite subset (objects, arrays, strings, finite numbers, safe integers, booleans, null, enums, bounds); undeclared fields rejected; schemas cannot load code, follow references, fetch URLs or grant credentials.
+- Adapter protocol: one JSON request on stdin, one JSON reply on stdout — e.g. `{"schema":1,"operation":"execute","key":"HOST_GENERATED_ACTION_HASH","inputHash":"HOST_GENERATED_INPUT_HASH","input":{...}}`; operations are `read`/`execute`/`inspect`; `adapter.files` declares transitive implementation files; executable pinning is not hermetic dependency attestation or an OS sandbox.
+- Events map through `operations.routes` to pinned Task arrays; template input preserved under `task.input.configuration`, authenticated ingress under `task.input.event`; untrusted payload text never changes tools/credentials/checks/resource limits. Events dedupe by namespace/source/external ID; changed content rejected; `availableAt` is a durable absolute timer; restart adopts the same run via `Scheduler.start`.
+- Service modes: ACTIVE (admit due events + new authorized actions) / DRAINING (continue admitted episodes, admit only `resolutionEvents` + `purpose:"resolve"` capabilities) / PAUSED (no new episodes or mutations; existing actions still inspectable via a resumed task). Obligations via `addObligation({id,dueAt,detail,evidenceHash})`; resolution requires a NEW evidence artifact.
+- Commands: `swarm/cli.ts init|operations ingest|operations tick|operations serve|operations status|operations mode` with `--root STATE --allow-exec`; no daemon starts during import/init/status/teaching; keep SQLite local and back up db + artifact store together. A failed episode returns `NEEDS_ATTENTION` with the run retained — no invented replacement plan.
+
+### Git delivery latency policy and project memory (source: GIT_DELIVERY_AND_EXPERIENCE.md)
+- A conservative recognizer gives a delivery-scope reminder to short delivery instructions ("git add, commit and push", "please commit the changes and push to origin"); `fix the bug then commit and push`, Git questions, quoted commands and unrecognized wording keep normal reasoning. It changes latency policy only — it grants no execution authority.
+- For recognized delivery-only requests: per-request wall-clock limit 120s (including active tokens and provider retry waits), shared foreground budget 240s, monotonic clock. One recovery attempt allowed before tool admission; after admission the runtime collects actual results and never restarts admitted commands to recover a model stream; an exhausted budget is a failure, never successful delivery. Limits govern the model stream, not external hooks/signing/pushes. `FUTURE_CODE_GIT_MODEL_TIMEOUT_MS` 1,000–3,600,000; query budget is twice it; invalid values keep the default.
+- Git tool instructions enforce staging before committing; only independent reads run in parallel; check receipts are reused only when they still bind the exact candidate; an uncertain commit/push means reconciling HEAD and the remote ref.
+- File memory supports `type: experience`; lesson fields are Conditions, Observation, Evidence (dated, with receipt/artifact pointer), Lesson (cause + failed alternatives), Limits. Memory is private to the user's canonical project root (worktrees share); credentials and raw transcripts stay out; `autoMemoryEnabled: false` / `FUTURE_CODE_DISABLE_AUTO_MEMORY=1` disables. Lessons guide investigation but cannot authorize commands, override the objective, certify completion or replace independent checks.
+
+### Interactive surface host (`src/harness/surface/`) (source: INTERACTIVE_SURFACES.md)
+- Kernel defines observations, input verbs, predicate guards, state-delta receipts, one-owner leases, replay rules and human interrupts; the optional Playwright driver implements `InteractiveSurfaceDriver`; kernel code has no CSS/XPath, website workflow, browser-engine import or project knowledge.
+- `SceneFrame` is a bounded visible affordance tree: driver scans at most 12,000 elements, emits at most 160 visible nodes, `truncated` flags incompleteness; Set-of-Mark screenshots are private SVG artifacts (viewport image + numbered boxes); image bytes and raw HTML never enter the model's text context. Every action supplies `expectedFrameId`; every microstep a nonempty postcondition; marks are rebound to driver-owned object identity each step.
+- The Playwright adapter sends real mouse/keyboard input (not `element.click()`); waits 2 animation frames + ≥150 ms DOM/layout stability + tracked document/XHR/fetch completion within a deadline; at most 16 steps per batch and a settling/typing budget of at most 9 seconds. Receipts report semantic node/focus/layout changes, bounded network metadata and storage change indicators; unmeasured channels are `null`, never fabricated zeros; `SILENT_NO_OP` means the predicate was falsified with no observed change.
+- The host never re-clicks, force-clicks an overlay, dismisses consent banners or auto-retries an uncertain form submission. CAPTCHA/auth hints, password/OTP inputs, native JS dialogs and `data-surface-blocker` declarations raise `SIG_SURFACE_INTERVENTION`: the lease's liveness clock pauses, the interrupt persists even if the gate disappears, and Swarm defers the pending capability instead of asking for more clicks.
+- One resident process owns a persistent browser profile + serialized controller; cookies/IndexedDB/localStorage persist across calls and restarts but never enter model context or the evidence journal. Journal = SQLite WAL + synchronous FULL; action identity + input digest recorded before effects; a crash after intent without a receipt is UNKNOWN and raises an intervention (never replayed). Session-scoped affordance notes are hints, not policy.
+- Run: host config `.future-code/surface/host.json` (`{"root","profile","sessionId","startUri","allowedOrigins","port":8754,"headless":false,"measureVisual":true}`), secrets `SURFACE_TOKEN` + `SURFACE_OPERATOR_TOKEN` (≥24 chars, distinct; worker gets only the former + `SURFACE_ENDPOINT=http://127.0.0.1:8754/`); start `node --experimental-strip-types adapters/surface/server.ts --config ...`; grant `{"tools":["invoke_capability","read_operations","recall"],"capabilities":["surface_observe","surface_act"]}`. Human endpoints `/dialog`, `/resume`, `/reconcile` need `Authorization: Bearer <SURFACE_OPERATOR_TOKEN>`; `/reconcile` records `OPERATOR_RECONCILED` with `ok:false` and never certifies the outcome. `transitionId` identifies one interaction, not a retry counter.
+- Validation: `node scripts/test-surfaces.mjs` (+ `--browser`), `node --experimental-strip-types --test tests/foundry/surface.test.ts`; a frozen renderer proves a bounded `SURFACE_DRIVER_TIMEOUT` instead of a silent hang; browser tests fail rather than silently skip. No human-equivalent claim for arbitrary live sites follows.
+
+### Prepared deterministic validation artifacts (source: PREPARED_COMMANDS.md)
+- `src/harness/foundry/prepared_commands.py` (stdlib Python) exposes `run_steps`, `prepare_stage`, `file_identity`, `prepared_unchanged`; no domain registry, parser, seed policy or verdict algorithm. Prepare one identified artifact per check invocation, reuse it across parameters, preserve private consumer outputs, then verify the published manifest after consumers finish — changed/missing binaries fail even if every consumer reported success.
+- The caller freezes commands, inputs, transitive dependencies, env capabilities, output limits and a shared deadline; preparation runs in a fresh private directory; only predeclared regular-file outputs are cold-copied to the published directory with byte limits and pre/post SHA-256 checks; published files are read-only. The caller MUST check `prepared_unchanged` after all consumers and before acceptance; a failed preparation blocks consumers.
+- Every independent verification invocation builds a NEW preparation + manifest from current candidate inputs; exploratory receipts never replace independent final checks; no reuse across source revisions, tasks or acceptance calls. The chip adapter opts in via a case's `prepare` object: compile once, each seed reads `{shared}/sim.vvp`, `{work}` remains the seed's private dir. `examples/chip-verification/benchmark.py` executes both paths with identical inputs/checks and verifies complete observation equality, counting actual compile invocations.
+
+### Direct-action review keeps execution focused (source: DIRECT_ACTION_REVIEW.md)
+- Found gaps: `decideAutoGoalContinuation` checks checkpoint changes only at end-turn (a model that keeps calling tools never reaches it); the main-query delta continuations return before the standalone stagnation reminder, so tool-only loops were not diagnosed.
+- The revised guidance starts from the requested outcome and the existing best verified artifact; new inputs alone don't require a new pipeline; discovery/planning resolves only uncertainty that changes the next action; environment failures are distinguished from artifact quality.
+- An action review derives from paired tool calls/results before the model ends its turn: ≥12 observation/planning receipts without a successful change/experiment → identify the gap and act; ≥3 identical failed requests+receipts → reconcile, diagnose the prerequisite, change approach; ≥3 identical observation requests+receipts → review whether polling adds evidence and use durable waiting. Thresholds request a review; they do not prove a stall.
+- Overhead bounds: no extra model calls, scans, transcript cache or persistent state; at most 128 recent messages and 256 selected blocks; only actual paired receipts count; the diagnostic exposes counts only, never tool inputs/outputs; a successful unknown tool conservatively resets the window; updating the goal report counts as observation activity and cannot hide a loop. No cancellation, permission grant, forced mutation, automatic completion or acceptance bypass. Revised guidance is 1,117 ASCII chars (previous 1,125).
+- Validation: `node --experimental-strip-types --test tests/correctness/action-focus.test.ts`, `node --experimental-strip-types scripts/bench-action-focus.mjs`, record validation/direct-action-20261115.json — the same 15 request-path regressions fail 9 cases on the pinned base and pass all 15 after the change.
+
+### Full-access sensitive-file autonomy (source: sensitive-file-autonomy-20261112.zh.md)
+- When the user has granted full file access within the current account scope, Future Code directly performs needed reads/writes; a path being a credential/config file is not a reason to re-ask for the same authorization; explicit user read/write restrictions keep their force.
+- The permission pipeline previously ran the sensitive-file check before full-access mode, so config paths (`.future/settings.json`, `.git/config`, `.vscode/settings.json`, shell configs) still prompted even with `bypassPermissions`; the PreToolUse re-check path had the same issue. The fix lets full access cover auto-approvable sensitivity checks, reads the CURRENT permission state after async checks (never a revoked grant), and uses real host permission state — prompt text or model replies can never grant permission; plan-mode semantics are unchanged.
+- Ordering fixes: native tools check both generic `Read`/`Edit` rules and the actual `Write`/`NotebookEdit`-tool restrictions; allow-list internal rules and sensitive-file prompts cannot override explicit restrictions; Bash/PowerShell check all recognized paths in the command, redirections and subcommands, deny first, and preserve mandatory path validation or explicit ask; original paths and symlink targets both participate; a hook-mutated path is re-checked.
+- Validation (baseline `06777484059d3aa7b282b3d3ed1a126745e5d766`): 23/37 initial regressions failed as expected; after the fix 80 new cases → 87/87 focused permission tests; full correctness Node 303 pass/1 platform skip, Python 36/5 tmux skip; commands 225/225; independent review found no blocker and confirmed the classifier is not invoked on ambiguous paths. Repro: `node --experimental-strip-types --test tests/correctness/sensitive-file-permissions.test.ts tests/correctness/permission-defaults.test.ts tests/correctness/permission-delivery.test.ts`. Record: validation/sensitive-file-autonomy-20261112.json.
+
+## Falsified Hypotheses
+
+### "The checkpoint-stagnation reminder catches tool-only loops in the main thread" (source: DIRECT_ACTION_REVIEW.md)
+- The claim that end-turn checkpoint checks bound a model that keeps calling tools.
+- Falsified by: `decideAutoGoalContinuation` never fires when the model never reaches end-turn, and delta continuations return before the standalone reminder.
+- Lesson: couple liveness diagnostics to paired receipts mid-turn, not only to turn boundaries.
+
+### "Activity volume measures requested-outcome progress" (source: DIRECT_ACTION_REVIEW.md)
+- The claim that more observations/planning receipts means the deliverable improved.
+- Falsified by: repetition counters track receipts, and a goal-report update is itself observation activity that cannot hide a loop.
+- Lesson: measure changes to the deliverable, and treat only actual paired receipts as activity.
+
+### "The `--ops` remote-execution MVP itself improves model productivity" (source: OPERATIONS.md)
+- The claim that adding remote execution yields a model tool-call or coding-quality gain.
+- Falsified by: the MVP is a dedicated CLI, not yet an LLM-callable permissioned tool; its own limitations list says no such claim follows.
+- Lesson: an execution-plane addition is not evidence of quality or token/dollar savings until separately measured.
+
+### "An adapter PASS or task completion certifies the external outcome" (source: PROJECT_OPERATIONS.md, INTERACTIVE_SURFACES.md)
+- The claim that a successful execute response, surface observation or checked task establishes the real-world effect.
+- Falsified by: execute must be followed by inspect with immutable receipts; surface observations do not certify the project's final external outcome; no universal exactly-once remote execution is promised.
+- Lesson: bind terminal outcomes and usage to inspected receipts and keep independent acceptance checks mandatory.
+
+## Pointers
+
+- Operations tests: tests/foundry/project-pack.test.ts, tests/foundry/operations.test.ts, tests/foundry/operation-events.test.ts, tests/foundry/operations-swarm.test.ts
+- Examples: examples/operations/spec.json
+- Surface: tests/foundry/surface.test.ts, scripts/test-surfaces.mjs, adapters/surface/server.ts, adapters/surface/capabilities.ts
+- Prepared commands: src/harness/foundry/prepared_commands.py, examples/chip-verification/benchmark.py
+- Action review: tests/correctness/action-focus.test.ts, scripts/bench-action-focus.mjs, validation/direct-action-20261115.json
+- Sensitive files: tests/correctness/sensitive-file-permissions.test.ts, permission-defaults.test.ts, permission-delivery.test.ts, validation/sensitive-file-autonomy-20261112.json
+- Related: [VERIFICATION](VERIFICATION.md), [RECOVERY](RECOVERY.md), [PRODUCTIVITY](PRODUCTIVITY.md), [RSI](RSI.md)

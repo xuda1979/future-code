@@ -3,6 +3,15 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "workspaces": [
+    "packages/*",
+    "adapters/chip-verification",
+    "adapters/llm-post-training",
+    "adapters/scientific-research"
+  ],
+  "scripts": {
+    "lint": "bun run scripts/lint-layers.ts"
+  },
   "dependencies": {
     "@ant/future-for-chrome-mcp": "file:vendor/ant-future-for-chrome-mcp",
     "@alcalzone/ansi-tokenize": "*",

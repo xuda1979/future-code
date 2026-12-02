@@ -1,6 +1,6 @@
 # Future-Code
 
-项目可启用[自主知识积累](docs/agent-platform/PROJECT_KNOWLEDGE.md)：导入专家知识包，
+项目可启用[自主知识积累](docs/wiki/MEMORY_CONTEXT.md)：导入专家知识包，
 自动保留失败观察及独立验收前后的变化，记录可复用经验，并按任务阶段跨轮次检索。
 学习过程无需人工访谈或逐条审批；经验的可信级别、适用条件和证据来源始终保留。
 普通测试通过不会将自然语言经验自动升级为已验证的领域规律。
@@ -42,9 +42,9 @@ flowchart TD
 - 可选独立流程策略角色：读取有界状态摘要，原子提交子 DAG、超时和并行度提案，保留审计回执。
 - 可选研究前沿调度：并行探索不同假设路线，优先证伪，原子预约实验任务，根据已验收证据分配搜索资源。
 - 独立工作树、作用域约束、固定验证器、最终集成检查与可恢复会话。
-- 通用[验证准备阶段](docs/agent-platform/PREPARED_COMMANDS.md)：每次独立验证只构建一次，
+- 通用[验证准备阶段](docs/wiki/OPERATIONS.md)：每次独立验证只构建一次，
   在隔离的参数化检查间复用有哈希记录的工件；领域工具、证据格式和验收语义由可选适配器提供。
-- 可选[芯片验证适配器](docs/agent-platform/CHIP_VERIFICATION.md)：RTL 多种子回归、
+- 可选[芯片验证适配器](docs/wiki/VERIFICATION.md)：RTL 多种子回归、
   UVM/JUnit/SBY 结果检查、需求追踪、功能覆盖率门槛和失败波形；沿用通用内核与独立验收。
 - 远程计算任务的稳定身份、结果核对与跨恢复轮次的累计预算。
 - 内容寻址工件、不可覆盖的事件与证据记录。
@@ -91,7 +91,7 @@ node scripts/test-swarm.mjs
 node scripts/test-commands.mjs
 ```
 
-[真实项目实验指南](docs/agent-platform/REAL_PROJECT_EVALUATION.md)规定相同输入版本、
+[真实项目实验指南](docs/wiki/VERIFICATION.md)规定相同输入版本、
 任务与质量门槛下的基线/候选对比。离线回放可验证运行边界；真实模型生产力提升需要
 外部 API 实验。缺失的 token 或美元费用数据保持未知。
 
@@ -99,22 +99,22 @@ node scripts/test-commands.mjs
 
 | 主题 | 文档 |
 |---|---|
-| 架构原则与信任边界 | [主权内核](docs/agent-platform/SOVEREIGN_KERNEL.md) |
-| 结论、证据、冲突与裁决 | [知识协议](docs/agent-platform/KNOWLEDGE_PROTOCOL.md) |
-| 冻结契约与运行方案实验 | [Foundry](docs/agent-platform/FOUNDRY.md) |
-| 外部 API 智能体与会话 | [Swarm](docs/agent-platform/SWARM.md) |
-| 运行中的独立流程策略提案 | [Workflow policy](docs/agent-platform/WORKFLOW_POLICY.md) |
-| 并行假设搜索与受限研究委派 | [研究前沿调度](docs/agent-platform/research-frontier.md) |
-| 假设证伪、跨补丁错误循环与独立上下文审查 | [调试约束](docs/agent-platform/FALSIFICATION_DEBUGGING.md) |
-| 恢复与远程计算 | [Resilient R&D](docs/agent-platform/RESILIENT_RND.md) |
-| API 冷却、恢复探测与传输超时 | [外部 API 恢复](docs/agent-platform/PROVIDER_RECOVERY.md) |
-| 证据与资源分配 | [Evidence Fabric](docs/agent-platform/EVIDENCE_FABRIC.md) |
-| 基于证据的反思 | [R&D reflection](docs/agent-platform/RND_REFLECTION.md) |
-| 执行耗时、上下文退役与资源唤醒 | [Execution productivity](docs/agent-platform/EXECUTION_PRODUCTIVITY.md) |
-| 并行读取与可恢复的编辑批次 | [工具批处理](docs/agent-platform/TOOL_BATCHING.md) |
-| 远程文件批处理与 worker 故障恢复 | [远程批次恢复](docs/agent-platform/REMOTE_TOOL_BATCHING.md) |
-| 干预效果与策略学习 | [Intervention memory](docs/agent-platform/INTERVENTION_MEMORY.md) |
-| 回归检查与真实源码实验 | [验证记录](docs/agent-platform/SOVEREIGN_VALIDATION.md) |
+| 架构原则与信任边界 | [主权内核](docs/wiki/RSI.md) |
+| 结论、证据、冲突与裁决 | [知识协议](docs/wiki/MEMORY_CONTEXT.md) |
+| 冻结契约与运行方案实验 | [Foundry](docs/wiki/FOUNDRY.md) |
+| 外部 API 智能体与会话 | [Swarm](docs/wiki/FOUNDRY.md) |
+| 运行中的独立流程策略提案 | [Workflow policy](docs/wiki/FOUNDRY.md) |
+| 并行假设搜索与受限研究委派 | [研究前沿调度](docs/wiki/RESEARCH.md) |
+| 假设证伪、跨补丁错误循环与独立上下文审查 | [调试约束](docs/wiki/RESEARCH.md) |
+| 恢复与远程计算 | [Resilient R&D](docs/wiki/RECOVERY.md) |
+| API 冷却、恢复探测与传输超时 | [外部 API 恢复](docs/wiki/RECOVERY.md) |
+| 证据与资源分配 | [Evidence Fabric](docs/wiki/EVIDENCE.md) |
+| 基于证据的反思 | [R&D reflection](docs/wiki/RSI.md) |
+| 执行耗时、上下文退役与资源唤醒 | [Execution productivity](docs/wiki/PRODUCTIVITY.md) |
+| 并行读取与可恢复的编辑批次 | [工具批处理](docs/wiki/PRODUCTIVITY.md) |
+| 远程文件批处理与 worker 故障恢复 | [远程批次恢复](docs/wiki/SCHEDULING.md) |
+| 干预效果与策略学习 | [Intervention memory](docs/wiki/MEMORY_CONTEXT.md) |
+| 回归检查与真实源码实验 | [验证记录](docs/wiki/EVIDENCE.md) |
 | 完整终端 CLI 安装 | [Linux 部署](DEPLOY-LINUX.md)、[上手指南](ONBOARDING.md) |
 
 ## 目录
@@ -125,7 +125,7 @@ node scripts/test-commands.mjs
 | `src/harness/foundry/swarm/` | 外部模型、工具、工作树与目标监督 |
 | `tests/`、`scripts/` | 回归检查与评测工具 |
 | `examples/` | 离线示例与配置 |
-| `docs/agent-platform/` | 系统契约与操作文档 |
+| `docs/wiki/` | 系统契约与操作文档（合并归档） |
 | `src/` 中其他部分 | 已有终端 CLI 与集成 |
 | `paper/`、`hact-paper/` | 论文与研究实验 |
 

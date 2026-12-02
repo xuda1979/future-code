@@ -16,12 +16,12 @@ and `future-code --attach ID` after reconnecting; `--foreground` opts out.
 Ordinary CLI sessions also default to permission bypass. Explicit
 `--permission-mode default` / `plan`, configured permission modes, and managed
 policy take precedence; `FUTURE_CODE_SKIP_PERMISSIONS=0` restores the prompted
-fallback. See [remote sessions and defaults](docs/agent-platform/REMOTE_SESSIONS.md).
+fallback. See [remote sessions and defaults](docs/wiki/SCHEDULING.md).
 
 Add a model URL and API key locally with `/model add <id> <base-url>`; the key
 prompt is masked. Scripts and agents can use `future-code --model-endpoint add
 <id> <base-url> --api-key-env ENV_NAME`. Saving does not call a model. See
-[model endpoint setup](docs/agent-platform/MODEL_ENDPOINTS.md) for protocols,
+[model endpoint setup](docs/wiki/RECOVERY.md) for protocols,
 selection checks and upgrade requirements.
 
 ## Architecture
@@ -122,7 +122,7 @@ node scripts/test-swarm.mjs
 node scripts/test-commands.mjs
 ```
 
-[Real-project evaluation](docs/agent-platform/REAL_PROJECT_EVALUATION.md) describes
+[Real-project evaluation](docs/wiki/VERIFICATION.md) describes
 matched baseline/candidate trials and report provenance. Offline fixtures measure
 host behavior; live-model productivity requires actual external-API trials.
 Missing token or dollar measurements remain unknown.
@@ -131,38 +131,38 @@ Missing token or dollar measurements remain unknown.
 
 | Topic | Guide |
 |---|---|
-| Architectural principles and trust boundaries | [Sovereign kernel](docs/agent-platform/SOVEREIGN_KERNEL.md) |
-| Disconnect survival, terminal sessions and permission defaults | [Remote sessions](docs/agent-platform/REMOTE_SESSIONS.md) |
-| Claims, evidence, conflicts and adjudication | [Knowledge protocol](docs/agent-platform/KNOWLEDGE_PROTOCOL.md) |
-| Human requests, skills, knowledge and autonomous experience accumulation | [Project knowledge](docs/agent-platform/PROJECT_KNOWLEDGE.md) |
-| Continuous external work, capability grants, resources, deadlines and service commands | [Project-neutral operations](docs/agent-platform/PROJECT_OPERATIONS.md) |
-| Frozen contracts and recipe experiments | [Foundry](docs/agent-platform/FOUNDRY.md) |
-| External-API agents and durable sessions | [Swarm](docs/agent-platform/SWARM.md) |
-| RTL simulation, lint, chip evidence and coverage closure | [Chip verification](docs/agent-platform/CHIP_VERIFICATION.md) |
-| General preparation and artifact reuse within a validation call | [Prepared commands](docs/agent-platform/PREPARED_COMMANDS.md) |
-| Independent policy proposals during execution | [Workflow policy](docs/agent-platform/WORKFLOW_POLICY.md) |
-| Parallel hypothesis search and evidence-gated delegation | [Research frontiers](docs/agent-platform/research-frontier.md) |
-| Research effort, checked dead ends and verifier mutation controls | [Bounded deliberation and verifier audits](docs/agent-platform/BOUNDED_DELIBERATION.md) |
-| Iterative candidate-program search with independent evaluators | [Evaluator-guided discovery](docs/agent-platform/evaluator-guided-discovery.md) |
-| Expected information gain and cost-aware experiment selection | [Active experimental design](docs/agent-platform/experimental-design.md) |
-| Theoretical science, proof obligations and lemma teams | [Theoretical research](docs/agent-platform/theoretical-research.md) |
-| Recovery and remote compute | [Resilient R&D](docs/agent-platform/RESILIENT_RND.md) |
-| Provider cooldowns, recovery probes and bounded transport | [External API recovery](docs/agent-platform/PROVIDER_RECOVERY.md) |
-| Bounded correction of malformed or empty worker replies | [Model-response repair](docs/agent-platform/MODEL_RESPONSE_REPAIR.md) |
-| Evidence and allocation | [Evidence Fabric](docs/agent-platform/EVIDENCE_FABRIC.md) |
-| Measured self-reflection | [R&D reflection](docs/agent-platform/RND_REFLECTION.md) |
-| Execution timings, context retirement and resource wakeups | [Execution productivity](docs/agent-platform/EXECUTION_PRODUCTIVITY.md) |
-| Root-objective continuity and reduced repeated prompt instructions | [Objective focus and context efficiency](docs/agent-platform/OBJECTIVE_FOCUS_AND_CONTEXT_EFFICIENCY.md) |
-| Effect-safe model fallback and isolated self-improvement | [Execution lifecycle review](docs/agent-platform/EXECUTION_LIFECYCLE_REVIEW.md) |
-| Execution review, indexed dispatch and alternate-model recovery | [Dispatch scaling](docs/agent-platform/DISPATCH_SCALING.md) |
-| Parallel reads and replayable edit batches | [Tool batching](docs/agent-platform/TOOL_BATCHING.md) |
-| Scoped literal source search and repository review priorities | [Source search](docs/agent-platform/SOURCE_SEARCH.md) |
-| Remote file batches and worker replacement | [Remote batch recovery](docs/agent-platform/REMOTE_TOOL_BATCHING.md) |
-| Premise probes, cross-patch failure loops and fresh-context audits | [Falsification debugging](docs/agent-platform/FALSIFICATION_DEBUGGING.md) |
-| Proactive measurement reviews and prerequisites for external experiments | [Evidence-first decisions](docs/agent-platform/EVIDENCE_FIRST_DECISIONS.md) |
-| Methodology discovery, workload coverage and external-performance diagnostics | [Generalization evidence](docs/agent-platform/GENERALIZATION_EVIDENCE.md) |
-| Empirical strategy learning | [Intervention memory](docs/agent-platform/INTERVENTION_MEMORY.md) |
-| Current regression and real-source evidence | [Validation](docs/agent-platform/SOVEREIGN_VALIDATION.md) |
+| Architectural principles and trust boundaries | [Sovereign kernel](docs/wiki/RSI.md) |
+| Disconnect survival, terminal sessions and permission defaults | [Remote sessions](docs/wiki/SCHEDULING.md) |
+| Claims, evidence, conflicts and adjudication | [Knowledge protocol](docs/wiki/MEMORY_CONTEXT.md) |
+| Human requests, skills, knowledge and autonomous experience accumulation | [Project knowledge](docs/wiki/MEMORY_CONTEXT.md) |
+| Continuous external work, capability grants, resources, deadlines and service commands | [Project-neutral operations](docs/wiki/OPERATIONS.md) |
+| Frozen contracts and recipe experiments | [Foundry](docs/wiki/FOUNDRY.md) |
+| External-API agents and durable sessions | [Swarm](docs/wiki/FOUNDRY.md) |
+| RTL simulation, lint, chip evidence and coverage closure | [Chip verification](docs/wiki/VERIFICATION.md) |
+| General preparation and artifact reuse within a validation call | [Prepared commands](docs/wiki/OPERATIONS.md) |
+| Independent policy proposals during execution | [Workflow policy](docs/wiki/FOUNDRY.md) |
+| Parallel hypothesis search and evidence-gated delegation | [Research frontiers](docs/wiki/RESEARCH.md) |
+| Research effort, checked dead ends and verifier mutation controls | [Bounded deliberation and verifier audits](docs/wiki/RUNTIME.md) |
+| Iterative candidate-program search with independent evaluators | [Evaluator-guided discovery](docs/wiki/VERIFICATION.md) |
+| Expected information gain and cost-aware experiment selection | [Active experimental design](docs/wiki/RESEARCH.md) |
+| Theoretical science, proof obligations and lemma teams | [Theoretical research](docs/wiki/RESEARCH.md) |
+| Recovery and remote compute | [Resilient R&D](docs/wiki/RECOVERY.md) |
+| Provider cooldowns, recovery probes and bounded transport | [External API recovery](docs/wiki/RECOVERY.md) |
+| Bounded correction of malformed or empty worker replies | [Model-response repair](docs/wiki/RECOVERY.md) |
+| Evidence and allocation | [Evidence Fabric](docs/wiki/EVIDENCE.md) |
+| Measured self-reflection | [R&D reflection](docs/wiki/RSI.md) |
+| Execution timings, context retirement and resource wakeups | [Execution productivity](docs/wiki/PRODUCTIVITY.md) |
+| Root-objective continuity and reduced repeated prompt instructions | [Objective focus and context efficiency](docs/wiki/MEMORY_CONTEXT.md) |
+| Effect-safe model fallback and isolated self-improvement | [Execution lifecycle review](docs/wiki/PRODUCTIVITY.md) |
+| Execution review, indexed dispatch and alternate-model recovery | [Dispatch scaling](docs/wiki/SCHEDULING.md) |
+| Parallel reads and replayable edit batches | [Tool batching](docs/wiki/PRODUCTIVITY.md) |
+| Scoped literal source search and repository review priorities | [Source search](docs/wiki/PRODUCTIVITY.md) |
+| Remote file batches and worker replacement | [Remote batch recovery](docs/wiki/SCHEDULING.md) |
+| Premise probes, cross-patch failure loops and fresh-context audits | [Falsification debugging](docs/wiki/RESEARCH.md) |
+| Proactive measurement reviews and prerequisites for external experiments | [Evidence-first decisions](docs/wiki/VERIFICATION.md) |
+| Methodology discovery, workload coverage and external-performance diagnostics | [Generalization evidence](docs/wiki/EVIDENCE.md) |
+| Empirical strategy learning | [Intervention memory](docs/wiki/MEMORY_CONTEXT.md) |
+| Current regression and real-source evidence | [Validation](docs/wiki/EVIDENCE.md) |
 | Full terminal CLI setup | [Linux deployment](DEPLOY-LINUX.md), [onboarding](ONBOARDING.md) |
 | Release technical reports and patent disclosure | [Release documents](docs/release/README.md) |
 
@@ -174,7 +174,7 @@ Missing token or dollar measurements remain unknown.
 | `src/harness/foundry/swarm/` | External model adapter, tools, workspace and objective supervisor |
 | `tests/`, `scripts/` | Regression gates and evaluation tools |
 | `examples/` | Offline examples and operator configuration |
-| `docs/agent-platform/` | System contracts and operating guides |
+| `docs/wiki/` | Consolidated system contracts and operating guides |
 | `src/` outside Foundry | Terminal CLI and existing integrations |
 | `paper/`, `hact-paper/` | Research manuscripts and experiments |
 
@@ -182,4 +182,4 @@ Missing token or dollar measurements remain unknown.
 boundary. Existing source notices remain applicable; documentation changes do
 not assign ownership or grant a repository-wide license.
 
-Optional [verified browser/GUI surfaces](docs/agent-platform/INTERACTIVE_SURFACES.md) provide frame-scoped targets, guarded input, state-delta receipts and persistent human handoff through the existing operations tools.
+Optional [verified browser/GUI surfaces](docs/wiki/OPERATIONS.md) provide frame-scoped targets, guarded input, state-delta receipts and persistent human handoff through the existing operations tools.
