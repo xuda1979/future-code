@@ -283,3 +283,25 @@ test('progress does not repeatedly subscribe to a long-running sibling completio
   assert.deepEqual(p.inProgress, []);
   assert.ok(p.subscriptions <= 1, `long-lived promise acquired ${p.subscriptions} observers`);
 });
+
+test('a large parallel safe batch admits and yields every call exactly once', { timeout: 3000 }, async () => {
+  // Regression guard for the O(N²)→O(N) admission change: a big batch of
+  // concurrency-safe calls (the run_job/cross-product pattern) must all
+  // start and complete, with every admission decision matching the original
+  // filter semantics.
+  const started: string[] = [];
+  const f = fixture(async function* (call) {
+    started.push(call.id);
+    yield result(call.id);
+  });
+  const N = 150;
+  for (let i = 0; i < N; i++) f.add(`safe-${i}`, 'Read');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(started.length, N, 'all parallel-safe calls admitted regardless of order');
+  const blocks = await f.drain();
+  assert.equal(blocks.length, N);
+  assert.deepEqual(blocks.map((block: any) => block.tool_use_id),
+    Array.from({ length: N }, (_, i) => `safe-${i}`));
+  assert.ok(blocks.every((block: any) => block.is_error === undefined || block.is_error === false));
+  assert.deepEqual(f.inProgress(), []);
+});

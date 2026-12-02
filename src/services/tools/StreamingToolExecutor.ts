@@ -54,6 +54,13 @@ export class StreamingToolExecutor {
   private collectionFailure?: { error: unknown }
   // Signal to wake up getRemainingResults when progress is available
   private progressAvailableResolve?: () => void
+  // Exact executing-tool census. `canExecuteTool` used to filter the whole
+  // queue per queued tool (O(N²) arrays/allocations for a parallel batch);
+  // the counters preserve the same admission rule in O(1). Both are
+  // incremented in executeTool and decremented in the completion chain that
+  // every executing tool is guaranteed to reach, so they never drift.
+  private executingCount = 0
+  private executingNonSafeCount = 0
 
   constructor(
     private readonly toolDefinitions: Tools,
@@ -137,10 +144,9 @@ export class StreamingToolExecutor {
    * Check if a tool can execute based on current concurrency state
    */
   private canExecuteTool(isConcurrencySafe: boolean): boolean {
-    const executingTools = this.tools.filter(t => t.status === 'executing')
     return (
-      executingTools.length === 0 ||
-      (isConcurrencySafe && executingTools.every(t => t.isConcurrencySafe))
+      this.executingCount === 0 ||
+      (isConcurrencySafe && this.executingNonSafeCount === 0)
     )
   }
 
@@ -280,6 +286,8 @@ export class StreamingToolExecutor {
    */
   private executeTool(tool: TrackedTool): void {
     tool.status = 'executing'
+    this.executingCount++
+    if (!tool.isConcurrencySafe) this.executingNonSafeCount++
 
     const messages: Message[] = []
     const contextModifiers: Array<(context: ToolUseContext) => ToolUseContext> =
@@ -420,6 +428,8 @@ export class StreamingToolExecutor {
     }).then(() => {
       tool.contextModifiers = contextModifiers
       tool.status = 'completed'
+      this.executingCount--
+      if (!tool.isConcurrencySafe) this.executingNonSafeCount--
       try { this.updateInterruptibleState() }
       catch (error) { this.recordExecutionFailure(tool, messages, error) }
       this.progressAvailableResolve?.()
