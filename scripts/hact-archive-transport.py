@@ -161,7 +161,7 @@ def prepare_migration(root: Path, destination: Path, record: bytes) -> dict:
     parts = files(index)
     repo = Path(subprocess.check_output(
         ["git", "-C", root, "rev-parse", "--show-toplevel"], text=True).rstrip("\n")).resolve()
-    paper_path = root.relative_to(repo)
+    paper_path = root.resolve().relative_to(repo)
     destination = destination.absolute()
     if destination.exists() or destination.is_symlink() or destination.resolve().is_relative_to(repo):
         raise ValueError("migration requires a new external worktree")

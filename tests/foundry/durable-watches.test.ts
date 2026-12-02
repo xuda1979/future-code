@@ -27,7 +27,7 @@ test("armed watch pushes fs change events into the drainable queue", async () =>
   try {
     const hub = new WatchHub(dir);
     hub.register("f", target, { minIntervalMs: 0 });
-    hub.arm("f");
+    await hub.arm("f");
     writeFileSync(target, "v2\n");
     // fs.watch is async; wait for the event to land with a bounded poll.
     let events: unknown[] = [];
@@ -41,6 +41,31 @@ test("armed watch pushes fs change events into the drainable queue", async () =>
     assert.equal(event.watch, "f");
     assert.equal(event.kind, "change");
     assert.equal(event.overflow, false);
+    assert.equal(hub.stats("f").delivered, events.length);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a write during the arm warmup window is replayed, not silently lost", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "watches-"));
+  const target = join(dir, "watched.log");
+  writeFileSync(target, "v1\n");
+  try {
+    const hub = new WatchHub(dir);
+    hub.register("f", target, { minIntervalMs: 0 });
+    // Begin arming, then write before the arm barrier settles — exactly the
+    // FSEvents warmup window where the first change used to be dropped.
+    const arming = hub.arm("f");
+    writeFileSync(target, "v2\n");
+    await arming;
+    let events: unknown[] = [];
+    for (let i = 0; i < 50 && events.length === 0; i++) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+      events = hub.drain("f");
+    }
+    hub.close();
+    assert.ok(events.length >= 1, "the warmup-window write must surface as a change event");
     assert.equal(hub.stats("f").delivered, events.length);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -74,7 +99,7 @@ test("bounded queue: runaway producer is throttled and the drops are counted", (
   }
 });
 
-test("disarm stops events; close disarms everything", () => {
+test("disarm stops events; close disarms everything", async () => {
   const dir = mkdtempSync(join(tmpdir(), "watches-"));
   try {
     const a = join(dir, "a.log");
@@ -84,8 +109,8 @@ test("disarm stops events; close disarms everything", () => {
     const hub = new WatchHub(dir);
     hub.register("a", a);
     hub.register("b", b);
-    hub.arm("a");
-    hub.arm("b");
+    await hub.arm("a");
+    await hub.arm("b");
     hub.disarm("a");
     hub.close();
     assert.deepEqual(hub.registered().map(w => w.name), ["a", "b"], "registrations persist after disarm");
@@ -94,7 +119,7 @@ test("disarm stops events; close disarms everything", () => {
   }
 });
 
-test("names, targets, and bounds are validated; unknown watches rejected", () => {
+test("names, targets, and bounds are validated; unknown watches rejected", async () => {
   const dir = mkdtempSync(join(tmpdir(), "watches-"));
   try {
     const hub = new WatchHub(dir);
@@ -102,7 +127,7 @@ test("names, targets, and bounds are validated; unknown watches rejected", () =>
     assert.throws(() => hub.register("ok", ""), /invalid watch target/);
     assert.throws(() => hub.register("ok", "/tmp/x", { capacity: 0 }), /invalid queue capacity/);
     assert.throws(() => hub.register("ok", "/tmp/x", { minIntervalMs: -1 }), /invalid min interval/);
-    assert.throws(() => hub.arm("ghost"), /unknown watch/);
+    await assert.rejects(hub.arm("ghost"), /unknown watch/);
     assert.throws(() => hub.stats("ghost"), /unknown watch/);
   } finally {
     rmSync(dir, { recursive: true, force: true });

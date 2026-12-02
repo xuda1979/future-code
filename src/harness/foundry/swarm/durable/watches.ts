@@ -11,7 +11,8 @@
  * The watch registry persists to a StateStore so a restarted session
  * re-establishes the same watch set. No scheduler, no LLM, no network. */
 import { invariant } from "../../kernel.ts";
-import { watch, type FSWatcher } from "node:fs";
+import { watch, type FSWatcher, statSync } from "node:fs";
+import { setImmediate as defer } from "node:timers";
 import { StateStore } from "./stateStore.ts";
 
 export const WATCH_SCHEMA = 1;
@@ -51,6 +52,7 @@ interface WatchEntry {
 export class WatchHub {
   private readonly store: StateStore;
   private watchers = new Map<string, FSWatcher>();
+  private arming = new Set<string>();
   private queues = new Map<string, WatchEvent[]>();
   private entries = new Map<string, WatchEntry>();
   private delivered = new Map<string, number>();
@@ -83,14 +85,37 @@ export class WatchHub {
   }
 
   /** Arm the fs handle and start pushing events into the bounded queue.
-   * Idempotent per watch. */
-  arm(name: string): void {
+   * Idempotent per watch.
+   *
+   * The arm barrier: fs.watch() on macOS (FSEvents) and Windows (ReadDirectoryChangesW)
+   * establishes its change-delivery pipeline asynchronously — changes that land in
+   * the same event-loop tick right after arm() can be dropped before the pipeline
+   * is live. We capture a stat baseline before creating the watcher, let one
+   * macrotask pass (the pipeline becomes live), then replay a change if the file
+   * moved during the warmup window. This guarantees the first change after arm()
+   * is never silently lost; a resuming session that writes immediately on re-arm
+   * still sees its output. */
+  async arm(name: string): Promise<void> {
     const entry = this.require(name);
-    if (this.watchers.has(name)) return;
-    const watcher = watch(entry.target, { persistent: false }, (kind) => {
-      this.push(entry, kind === "rename" ? "rename" : "change");
-    });
-    this.watchers.set(name, watcher);
+    if (this.watchers.has(name) || this.arming.has(name)) return;
+    this.arming.add(name);
+    try {
+      const baseline = statSync(entry.target);
+      const watcher = watch(entry.target, { persistent: false }, (kind) => {
+        this.push(entry, kind === "rename" ? "rename" : "change");
+      });
+      this.watchers.set(name, watcher);
+      // Wait for the watch pipeline to establish (one macrotask).
+      await new Promise<void>(resolve => defer(resolve));
+      // Replay a change that occurred during the warmup window (before the
+      // pipeline was live) so the first post-arm write is never lost.
+      const current = statSync(entry.target);
+      if (current.mtimeMs > baseline.mtimeMs || current.size !== baseline.size) {
+        this.push(entry, "change");
+      }
+    } finally {
+      this.arming.delete(name);
+    }
   }
 
   /** Disarm the fs handle; registration and stats persist. */
