@@ -64,6 +64,15 @@ jobs:
         run: node --experimental-strip-types observability/prefix-canary.ts
       - name: M1 startup-latency gate (Turn-1 p50 TTFT >= 50% drop; 100% HEAD SHA drift detection)
         run: node --experimental-strip-types --test tests/startup/m1-speculative-boot.test.ts
+      - name: M2 offline @fc workspace symlinks for 05-tools (no package install)
+        run: |
+          mkdir -p packages/05-tools/node_modules/@fc
+          ln -s ../../../01-protocol packages/05-tools/node_modules/@fc/protocol
+          ln -s ../../../02-config packages/05-tools/node_modules/@fc/config
+          ln -s ../../../03-ledger packages/05-tools/node_modules/@fc/ledger
+          ln -s ../../../04-sandbox packages/05-tools/node_modules/@fc/sandbox
+      - name: M2 polymorphic gate (frozen 6-tool surface, r1 0% tools[] mutation, r2 >=60% round-trip + >=35% token reduction)
+        run: node --experimental-strip-types --test tests/startup/m2-polymorphic-gate.test.ts
   linux-containment:
     runs-on: ubuntu-latest
     timeout-minutes: 10
