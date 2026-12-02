@@ -235,7 +235,10 @@ function applyEviction(cfg: PolicyConfig, st: PolicyState, ep: Episode, rng: () 
       // Frontier retirement: keep the working set (with payloads,
       // they are the retained interfaces), retire the rest.
       st.frontier = new Set(ep.invalidated);
-      for (const g of ep.invalidated) st.frontier.add((g + 1) % maxGate(ep));
+      // Hoist maxGate: loop-invariant, and recomputing it per gate made the
+      // frontier case O(size^2) per episode for the `global` family.
+      const span = maxGate(ep);
+      for (const g of ep.invalidated) st.frontier.add((g + 1) % span);
       for (const g of ep.footprint) st.frontier.add(g);
       for (const p of st.pending) st.frontier.add(p.gate);
       for (const g of [...st.known]) if (!st.frontier.has(g)) {
