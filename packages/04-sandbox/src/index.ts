@@ -7,8 +7,54 @@
 import { invariant } from "@fc/ledger";
 import type { WorkspaceSnapshotManifest } from "@fc/protocol";
 
-/** Read-only 0444 protected paths mounted into every disposable Hand. */
-export const PROTECTED_RO_MOUNTS = [".git", ".future-code", ".agents", "verification"] as const;
+export {
+  buildBwrapArgs,
+  unixBlockBpf,
+  evaluateSeccompUnixBlock,
+  loopbackForwarderSpec,
+  PROTECTED_RO_MOUNTS,
+  HOST_PROXY_SOCK,
+  CHILD_PROXY_SOCK,
+  SANDBOX_INIT,
+  SECCOMP_RET_ERRNO_MASK,
+  EPERM,
+} from "./linux.ts";
+export type { BwrapArgsOptions, LoopbackForwarder, UnixSocketVerdict } from "./linux.ts";
+
+export { buildSeatbeltProfile, SEATBELT_PROTECTED, DEFAULT_VAULT_PROXY_PORT } from "./seatbelt.ts";
+export type { SeatbeltProfileOptions } from "./seatbelt.ts";
+
+export { selectRemoteTier } from "./remote.ts";
+export type { RemoteTier, RemoteCapabilityProbe, RemoteTierOptions, RemoteTierVerdict } from "./remote.ts";
+
+export {
+  STRIPPED_ENV_KEYS,
+  VAULT_REF_PREFIX,
+  isVaultRef,
+  vaultRefForEnvKey,
+  sanitizeChildEnv,
+  isBlockedTargetIp,
+  classifyEgress,
+  domainAllowlist,
+} from "./vault-proxy.ts";
+export type { HostAndPath, PinnedDestination, ProxyVerdict } from "./vault-proxy.ts";
+
+export {
+  DEFAULT_HARD_DENY_PATTERNS,
+  parsePolicyToml,
+  evaluateStage0Policy,
+  decomposeShell,
+  classifyStage2,
+  runAutonomyGate,
+} from "./autonomy-gate.ts";
+export type {
+  PolicyRule,
+  Stage0Verdict,
+  ShellAst,
+  StrippedClassifierInput,
+  Boundary,
+  Stage2Verdict,
+} from "./autonomy-gate.ts";
 
 /**
  * Ready-gate for Track B (Hands) provisioning under FIX-4. Turn-1 inference

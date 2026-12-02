@@ -73,6 +73,8 @@ jobs:
           ln -s ../../../04-sandbox packages/05-tools/node_modules/@fc/sandbox
       - name: M2 polymorphic gate (frozen 6-tool surface, r1 0% tools[] mutation, r2 >=60% round-trip + >=35% token reduction)
         run: node --experimental-strip-types --test tests/startup/m2-polymorphic-gate.test.ts
+      - name: M3 sandbox gate (100% tamper/SSRF/exfil block; Stage-2 FPR < 0.5%; Stage-0/1 p99 < 20 ms)
+        run: node --experimental-strip-types --test --test-concurrency=1 tests/startup/m3-sandbox-gate.test.ts
   linux-containment:
     runs-on: ubuntu-latest
     timeout-minutes: 10
