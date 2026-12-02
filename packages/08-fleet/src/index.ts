@@ -3,22 +3,57 @@
  * Clean-Room Nonce-Salted HACT Verifier, SLO Evaluator, fc-gardener
  * (spec §4 M5, FIX-7). Highest dependency layer; adapters depend on it.
  */
-import type { HactCertificate } from "@fc/ledger";
+export type {
+  CleanRoomVerdict,
+  CleanRoomSpec,
+  CleanRoomRunResult,
+  VerifierMetrics,
+} from "./verifier.ts";
+export {
+  sha256Hex,
+  createSaltedNonce,
+  inputsMerkleRoot,
+  certificateContentForHmac,
+  hmacForCertificate,
+  verifyHactCertificate,
+  runCleanRoomGate,
+} from "./verifier.ts";
 
-export interface CleanRoomVerdict {
-  certId: string;
-  accepted: boolean;
-  reason: string;
-  verifiedAtIso: string;
-}
+export type {
+  WorkflowNodeState,
+  WorkflowNodeKind,
+  WorkflowVerification,
+  WorkflowNode,
+  WorkflowTask,
+  SpawnEdge,
+  SpawnIndex,
+} from "./workflow.ts";
+export {
+  parseSimpleYaml,
+  parseWorkflowMarkdown,
+  buildSpawnIndex,
+  WorkflowSupervisor,
+} from "./workflow.ts";
 
-/** Nonce-salted HMAC binding a certificate to one clean-room run (M5 gate). */
-export function verifyHactCertificate(cert: HactCertificate): CleanRoomVerdict {
-  const accepted = cert.saltedNonce.length >= 16;
-  return {
-    certId: cert.certId,
-    accepted,
-    reason: accepted ? "salted_nonce present" : "missing/weak salted_nonce",
-    verifiedAtIso: new Date().toISOString(),
-  };
-}
+export type {
+  SloBudget,
+  SloSample,
+  SloReport,
+  CleanlinessProbe,
+  CleanlinessGrade,
+} from "./slo.ts";
+export { percentile, evaluateSlos, gradeCleanliness } from "./slo.ts";
+
+export type { RsiTaskSpec, RsiLoopPlan } from "./rsi.ts";
+export { buildRsiLoopPlan, rsiIterationAccepted } from "./rsi.ts";
+
+export type {
+  LatencyProbe,
+  GardenerRowInput,
+  ScoreRow,
+} from "./gardener.ts";
+export {
+  gradeRow,
+  renderQualityScoreTable,
+  gardenerCleanupPass,
+} from "./gardener.ts";

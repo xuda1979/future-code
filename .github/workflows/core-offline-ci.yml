@@ -83,6 +83,14 @@ jobs:
           ln -s ../../../03-ledger packages/06-memory/node_modules/@fc/ledger
       - name: M4 sawtooth compaction gate (100+ turns no context-limit, >= 4 recent kept, symmetric wiki, atomic swap)
         run: node --experimental-strip-types --test --test-concurrency=1 tests/startup/m4-compaction-gate.test.ts
+      - name: M5 offline @fc workspace symlinks for 08-fleet (no package install)
+        run: |
+          mkdir -p packages/08-fleet/node_modules/@fc
+          ln -s ../../../03-ledger packages/08-fleet/node_modules/@fc/ledger
+      - name: M5 clean-room HACT gate (100% rejection of forged/cached outputs missing valid per-run salted_nonce HMAC)
+        run: node --experimental-strip-types --test --test-concurrency=1 tests/startup/m5-clean-room-gate.test.ts
+      - name: M5 adapter two-speed gate (chip/llm/surface run_fast_inner_loop <= 10s, 1-10% clip, nonce-echo HMAC)
+        run: node --experimental-strip-types --test --test-concurrency=1 tests/startup/m5-adapter-two-speed.test.ts
   linux-containment:
     runs-on: ubuntu-latest
     timeout-minutes: 10

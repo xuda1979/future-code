@@ -39,6 +39,13 @@ export type TurnItem =
 /** Canonical CAS (content-addressed storage) URI: cas:<scheme>:<sha256>. */
 export type CasUri = `cas:${string}:${string}`;
 
+export type {
+  FastVerdict,
+  GateCertificatePayload,
+  DomainAdapter,
+} from "./adapter.ts";
+export { isDomainAdapter } from "./adapter.ts";
+
 /**
  * Migration map (spec §3.3): experiments/durable-substrate e1..e7 land in
  * packages/03-ledger; kernel-v3 k1..k5 land in 07-brain + 06-memory;
