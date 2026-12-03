@@ -38,6 +38,7 @@ import { DECISION_GUIDANCE } from "../../decisionGuidance.ts";
 import { admitDecisionCall, decisionContext } from "./decisions.ts";
 import { KNOWLEDGE_NOTICE, ProjectKnowledge, type ExperienceInput, type KnowledgeQuery } from "./knowledge.ts";
 import { assertResearchFrontierExpansion } from "./researchStrategy.ts";
+import { shadowPayload, v44ShadowEnabled } from "./v44/shadow.ts";
 import { assertTheoryAcceptance, theoryTaskContext } from "./theory.ts";
 import { Operations, actionEvidenceGate } from "../operations/actions.ts";
 import { completionMaterialKey, currentNamedReceipts, eligibleVerifiedCompletion, fullCompletionVerificationPassed } from "./verifiedCompletion.ts";
@@ -187,6 +188,16 @@ export class SwarmDriver implements Driver {
         cards: [...new Map([...carried, ...cards].map(card => [card.name, card])).values()],
         refreshes: t.state.capabilityGrants?.refreshes ?? 0 };
       this.journal.queueHostUpdate(t, "capability_grant", digest(this.cfg.capabilityIndex ?? []), toJson({ cards }));
+    }
+    // v4.4 M1 shadow selector: observe-only next-check projection at dispatch
+    // (and, because this path reopens the thread on resume, at resume too).
+    // Gated and guarded so it never mutates or blocks the fast lane.
+    if (v44ShadowEnabled()) {
+      try {
+        const payload = shadowPayload({ capsule: c, cfg: this.cfg, nowMs: Date.now(),
+          dueMs: Date.now() + (this.cfg.spec.recipe.timeoutMs ?? 60_000) });
+        if (payload) this.journal.checkpoint(t, "nextCheck.decision.shadow", JSON.parse(payload));
+      } catch { /* shadow telemetry never blocks the fast lane */ }
     }
     if (closure) {
       if (t.state.pinRevision) closure.rebindPins(t.state.pinRevision);

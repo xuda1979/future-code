@@ -44,6 +44,40 @@ WORKFLOW_POLICY.md, GOAL_LIVENESS.md, DESIGN.md.
 - `future-code harness build|run|monitor|improve|log|scribe`; the loop is plan → write → run → monitor → improve; `selfapply` converged the repo's ~200s test suite in one invocation.
 - Scribe scaffolds are deterministic (derived from exports, no LLM/network), validate in an isolated copy through the real test runner before any file enters the project, quarantine failures with retained output, stay inside `config.scribeRoot`, skip type-only modules (no `true === true` tautologies), and audit every decision in `manifest.scribeLog`.
 
+### v4.4 durable-substrate protocol (source: Future_Code_v4_4 spec M0/M1)
+- Optional modules under `src/harness/foundry/swarm/v44/`. They are additive and
+  do not replace `tasks`+`spawn_edges` authority or the acceptance path.
+- **Branded wire (erratum A):** `wire.ts` decodes `Counter` to a branded `bigint`
+  (never a string) so `"9" < "10"` cannot run lexicographically; all comparisons
+  go through `compareCounter`. Digests are tagged `sha256:`, git oids are
+  format-checked, and extraneous fields are rejected at the boundary.
+- **Group-commit writer (erratum C):** `writer.ts` drains ≤16 ready items into ONE
+  `BEGIN IMMEDIATE` with one `SAVEPOINT` per item; expected conflicts (stale
+  fence, revoked grant, duplicate slot) roll back to their own savepoint and the
+  writer asserts the outer transaction is still open, while any storage fault
+  aborts the whole batch with zero acks/outbox sends. Snapshots materialize rows
+  and close immediately (no live read cursor); schema forbids `ON CONFLICT ROLLBACK`.
+- **Fence authority (erratum B):** `fences.ts` separates Controller Mutation
+  Fences (`ownerGeneration`+`leaseGeneration`, CAS per project/store via a
+  `FenceAuthorityPort`; the file-backed reference is crash-persistent) from Job
+  Execution Leases (`executionGeneration` minted at admission): a controller
+  owner bump never rejects a healthy job's checkpoint/artifact writes.
+- **Gap-safe wakes (erratum D):** `wakes.ts` fires on `committedSeq > afterSeq`
+  (never `afterSeq+1`), uses an O(1) `subject_high_water` updated in the same
+  transaction, and consumes an `any`-wake exactly once via a fenced CAS.
+- **Repeat suppression (erratum E):** `attempts.ts` keeps a 4-entry attributable
+  attempt window; the decisive-evidence cursor advances only on strictly improved
+  structured progress, a resolved error family, or a bounded probe. Two identical
+  normalized failures, an A-B-A edit oscillation, or three unproductive decisions
+  suppress the rerun; a slow healthy job before its measurement deadline never does.
+- **Companion model:** `future_code_v4_4_model.py` mirrors `calibration.ts`
+  (redirect threshold `(F+g)/(B+F)`, pilot `n>=15` pruning, §11.1 band gates) and
+  runs with `--repo`/`--calibration-data` on Python 3.10+.
+- Gate: `.github/workflows/core-offline-ci.yml` runs the v4.4 unit suites plus
+  `scripts/bench-warm-dispatch-latency.mjs` (≥500 matched observations, p50/p95).
+  The shadow selector journals `nextCheck.decision.shadow` only behind
+  `FUTURE_CODE_V44_SHADOW=1`; the fast lane is never mutated.
+
 ## Falsified Hypotheses
 
 ### "No model ever participates in control decisions" (source: WORKFLOW_POLICY.md)
