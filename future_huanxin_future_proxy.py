@@ -1134,6 +1134,34 @@ def chat_completions_url(base_url: str) -> str:
     return url + suffix
 
 
+def target_is_deepseek(server: ThreadingHTTPServer, body: dict[str, Any]) -> bool:
+    """True when this request targets the DeepSeek-V4 family, either by name
+    or by dp4-side-route configuration.
+
+    Distinct from request_routes_to_dp4: a session may run DeepSeek as its
+    ONLY model (e.g. Future Code launched with --model DeepSeek-v4.1 against
+    a bare proxy with no HUANXIN_DP4_* env) — in that case body["model"] is
+    "DeepSeek-v4.1" and the proxy-wide upstream is a qdlake DeepSeek
+    subscription, so no side-route fires. Both shapes must get the large
+    input budget; the old budget logic keyed only on the literal "dp4"
+    side-route and silently squeezed DeepSeek sessions into the GLM default
+    (--max-input-chars, e.g. 24000), which compact_messages then satisfied
+    by evicting the oldest tool turn on nearly every request, destroying
+    accumulated work and looping the session (weight-space-programming,
+    2026-12-03)."""
+    if getattr(server, 'profile_route', False):
+        return False
+    model = body.get("model")
+    if isinstance(model, str) and "deepseek" in model.strip().lower():
+        return True
+    server_model = str(getattr(server, "model_name", "")).lower()
+    if "deepseek" in server_model:
+        return True
+    if model == "dp4" or server_model == "dp4":
+        return True
+    return False
+
+
 def request_routes_to_dp4(body: dict[str, Any]) -> bool:
     """True when THIS request asks for the 'dp4' model and a dp4 side-route
     is configured in the proxy's environment. Lets a single proxy instance
@@ -1149,14 +1177,27 @@ def request_routes_to_dp4(body: dict[str, Any]) -> bool:
     )
 
 
+# DeepSeek-V4 accepts far more input than the GLM-5.3 cmri route's compressed
+# window, and its tool-heavy use (write/edit tool_call arguments serialized
+# into the prompt) exceeds the 24000-char GLM default within a handful of
+# turns. When no explicit budget is configured, do not inherit the proxy-wide
+# small default for DeepSeek-family targets.
+DEEPSEEK_DEFAULT_MAX_INPUT_CHARS = 200000
+
+
 def build_upstream_body(server: ThreadingHTTPServer, body: dict[str, Any], force_stream: bool | None = None) -> dict[str, Any] | None:
-    # dp4 turns get their own (much larger) input budget: the aihuanxin
-    # DeepSeek-V4 subscription accepts far more input than the proxy-wide
-    # default (--max-input-chars, e.g. 24000 for the cmri GLM-5.3 default).
+    # DeepSeek-family turns get their own (much larger) input budget: the
+    # aihuanxin/qdlake DeepSeek-V4 subscriptions accept far more input than
+    # the proxy-wide default (--max-input-chars, e.g. 24000 for the cmri
+    # GLM-5.3 default). Env override HUANXIN_DP4_MAX_INPUT_CHARS applies to
+    # every DeepSeek target; when unset, fall back to a genuinely large
+    # DeepSeek-specific default instead of the GLM one (the old code's
+    # `str(max_input_chars)` fallback inherited 24000 and compact_messages
+    # then trimmed the oldest tool turn on essentially every request).
     max_input_chars = int(getattr(server, "max_input_chars", 24000))
-    if not getattr(server, 'profile_route', False) and request_routes_to_dp4(body):
+    if not getattr(server, 'profile_route', False) and target_is_deepseek(server, body):
         try:
-            max_input_chars = int(os.environ.get("HUANXIN_DP4_MAX_INPUT_CHARS", str(max_input_chars)))
+            max_input_chars = int(os.environ.get("HUANXIN_DP4_MAX_INPUT_CHARS", str(DEEPSEEK_DEFAULT_MAX_INPUT_CHARS)))
         except ValueError:
             pass
     messages = compact_messages(convert_messages(body), max_input_chars)
