@@ -70,6 +70,25 @@ WORKFLOW_POLICY.md, GOAL_LIVENESS.md, DESIGN.md.
   structured progress, a resolved error family, or a bounded probe. Two identical
   normalized failures, an A-B-A edit oscillation, or three unproductive decisions
   suppress the rerun; a slow healthy job before its measurement deadline never does.
+- **Restartable brain (M0/M1 addendum):** `snapshot.ts` defines a read-only
+  `SnapshotPort` + `StoreSnapshotPort` that materialises a `BrainSnapshot`
+  (committed journal cursor, pinned next check, 4-attempt window, job handles,
+  receipts) from committed rows without mutating anything. `brainRunner.ts` is a
+  restartable `BrainRunner` whose pure `BrainRunner.decide(snapshot, inputs)`
+  renders a canonical prompt and selects a typed v4.4 `Decision` bound to the
+  snapshot cursor+fence and to the recorded model reply, clock inputs and policy
+  version; all brain-local memory is disposable and `replayDecision` reproduces
+  a recorded step exactly (M0 replay gate).
+- **Kernel authority (addendum):** `storeOwner.ts` `StoreOwner` keeps scheduler
+  state, budget and an effect outbox in the kernel. `begin()` validates a
+  proposal against the live committed cursor, the durable task lease, the granted
+  capability scopes and remaining budget inside one `BEGIN IMMEDIATE`; it commits
+  the intent before any dispatch. The same logical effect key re-admits under the
+  same admission id (intent) or yields `reconcile` for an ambiguous (dispatched)
+  send; `commit`/`reconcile` record accepted evidence so one effect admits
+  exactly once and a crashed brain never double-dispatches or loses a receipt.
+  Gates: `tests/foundry/v44-brain-replay.test.ts` (M0) and
+  `tests/foundry/v44-brain-crash.test.ts` (M1, real on-disk Store transactions).
 - **Companion model:** `future_code_v4_4_model.py` mirrors `calibration.ts`
   (redirect threshold `(F+g)/(B+F)`, pilot `n>=15` pruning, §11.1 band gates) and
   runs with `--repo`/`--calibration-data` on Python 3.10+.
