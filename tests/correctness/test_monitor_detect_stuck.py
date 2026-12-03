@@ -1,0 +1,148 @@
+"""Regression gate: the stuck-loop detector's marker scan reads the right
+content path and sizes the conversation against the proxy input budget.
+
+Context (2026-12-03 monitor audit): monitor_detect_stuck.py scanned
+d.get("content") for "Context trimmed by local Huanxin proxy" markers, but
+user/assistant events in the client transcript always have None at top level —
+the list/str lives at d["message"]["content"]. Every live-session reading of
+0 markers was therefore a false negative. Additionally, markers are injected
+proxy-side into the upstream request body, so the client transcript can show 0
+markers while the stale deployed proxy compacts a 4M-char conversation against
+a 24000-char budget on every request; the conversation-size-vs-budget ratio is
+the authoritative compaction signal.
+
+Gate contract:
+  - Markers embedded in message.content of user or assistant events are
+    detected (the old top-level-content scan would report 0).
+  - A conversation whose text length vastly exceeds the budget yields the
+    COMPACTION-EXPECTED verdict even with no visible markers (mirrors the real
+    live sessions: 185x-495x the 24000 budget).
+  - A small conversation with no markers and healthy tool activity is healthy.
+"""
+import contextlib
+import importlib.util
+import io
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+spec = importlib.util.spec_from_file_location(
+    "monitor_detect_stuck", ROOT / "experiments" / "monitor_detect_stuck.py"
+)
+detector = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(detector)
+
+MARKER = "Context trimmed by local Huanxin proxy"
+
+
+def write_transcript(events, path):
+    with open(path, "w") as fh:
+        for e in events:
+            fh.write(json.dumps(e) + "\n")
+
+
+def run_detector(path, argv_extra):
+    """Run detector.main with a patched sys.argv; return captured stdout."""
+    old_argv = sys.argv
+    sys.argv = ["monitor_detect_stuck.py", path] + argv_extra
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            detector.main()
+    finally:
+        sys.argv = old_argv
+    return buf.getvalue()
+
+
+class DetectStuckTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def path(self, name):
+        return str(Path(self.temp.name) / name)
+
+    def test_marker_in_message_content_is_detected(self):
+        """Old code scanned top-level d.get('content') (always None for
+        user/assistant events) -> 0 markers. The fixed scan reads
+        message.content and must find the marker."""
+        events = [
+            {
+                "type": "user",
+                "timestamp": "2026-12-03T09:00:00Z",
+                "message": {
+                    "content": [
+                        {"type": "text", "text": MARKER + " at 09:00"},
+                        {"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"},
+                    ]
+                },
+            },
+            {
+                "type": "assistant",
+                "timestamp": "2026-12-03T09:00:01Z",
+                "message": {"content": [{"type": "text", "text": "Continuing."}]},
+            },
+        ]
+        p = self.path("marker.jsonl")
+        write_transcript(events, p)
+        out = run_detector(p, [])
+        self.assertIn("trim markers (all time): 1", out)
+        self.assertIn("TRIM-COMPACTION", out)
+
+    def test_huge_conversation_without_markers_flags_compaction_expected(self):
+        """A transcript of repeated tool turns whose aggregate text length is
+        Nx the budget yields COMPACTION-EXPECTED (markers invisible
+        client-side), mirroring the live sessions at 185x-495x."""
+        events = []
+        for i in range(20):
+            events.append(
+                {
+                    "type": "user",
+                    "timestamp": "2026-12-03T09:%02d:00Z" % i,
+                    "message": {"content": [{"type": "tool_result", "tool_use_id": "u%d" % i, "content": "x" * 6000}]},
+                }
+            )
+            events.append(
+                {
+                    "type": "assistant",
+                    "timestamp": "2026-12-03T09:%02d:01Z" % i,
+                    "message": {"content": [{"type": "text", "text": "Working on step %d." % i}]},
+                }
+            )
+        p = self.path("big.jsonl")
+        write_transcript(events, p)
+        out = run_detector(p, ["30", "24000"])
+        # 20 tool results * 6000 chars = 120000 chars >> 24000 budget
+        self.assertIn("COMPACTION-EXPECTED", out)
+        self.assertNotIn("VERDICT: healthy", out)
+
+    def test_small_productive_session_is_healthy(self):
+        events = []
+        for i in range(10):
+            events.append(
+                {
+                    "type": "user",
+                    "timestamp": "2026-12-03T09:%02d:00Z" % i,
+                    "message": {"content": [{"type": "tool_result", "tool_use_id": "u%d" % i, "content": "ok"}]},
+                }
+            )
+            events.append(
+                {
+                    "type": "assistant",
+                    "timestamp": "2026-12-03T09:%02d:01Z" % i,
+                    "message": {"content": [{"type": "text", "text": "Checked step %d." % i}]},
+                }
+            )
+        p = self.path("small.jsonl")
+        write_transcript(events, p)
+        out = run_detector(p, ["30", "24000"])
+        self.assertIn("VERDICT: healthy", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

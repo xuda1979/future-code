@@ -3,12 +3,18 @@
 
 Signals:
   1. "Context trimmed by local Huanxin proxy" markers (proxy compaction
-     evicting the oldest tool turn — the weight-space mechanism).
-  2. Intent-repetition: assistant text-turn opening lines that repeatedly
+     evicting the oldest tool turn — the weight-space mechanism). Markers are
+     injected proxy-side into the upstream request body, so they surface in the
+     client transcript only if the client logs them; absence is NOT proof of no
+     compaction.
+  2. Conversation size vs the proxy input budget: once the raw transcript text
+     length far exceeds the budget, a proxy on the default/stale budget is
+     compacting server-side on every request regardless of visible markers.
+  3. Intent-repetition: assistant text-turn opening lines that repeatedly
      re-orient to the same fixed intent over a bounded trailing window while
      net tool progress is flat.
 
-Usage: monitor_detect_stuck.py <transcript.jsonl> [window_turns]
+Usage: monitor_detect_stuck.py <transcript.jsonl> [window_turns] [budget]
 """
 import json
 import re
@@ -32,8 +38,48 @@ def load(path):
     return events
 
 
+def content_texts(blocks):
+    """Every text-bearing string from a message.content structure (str/list/dict).
+
+    Yields text-block "text", tool_result "content" (plain str or nested
+    {"type": "text", "text": ...} blocks), and tool_use "input"
+    (JSON-serialized), omitting structural keys (type, name, tool_use_id, id)
+    so each string is counted exactly once — the old dict-walk double-counted
+    "text" by yielding it and then re-walking the dict's values.
+    """
+    if isinstance(blocks, str):
+        yield blocks
+    elif isinstance(blocks, list):
+        for b in blocks:
+            yield from content_texts(b)
+    elif isinstance(blocks, dict):
+        t = blocks.get("text")
+        if isinstance(t, str):
+            yield t
+        c = blocks.get("content")
+        if isinstance(c, str):
+            yield c
+        if isinstance(c, (list, dict)):
+            yield from content_texts(c)
+        i = blocks.get("input")
+        if isinstance(i, dict):
+            yield json.dumps(i, ensure_ascii=False)
+
+
+def event_content(d):
+    """Return the content of a user/assistant event.
+
+    Empirically verified: top-level "content" is always None for user/assistant
+    events; the list/str lives at d["message"]["content"].
+    """
+    mc = d.get("message")
+    if isinstance(mc, dict) and mc.get("content") is not None:
+        return mc.get("content")
+    return d.get("content")
+
+
 def assistant_text(d):
-    c = d.get("message", {}).get("content") or d.get("content")
+    c = event_content(d)
     if isinstance(c, list):
         parts = []
         for x in c:
@@ -58,12 +104,18 @@ def opening_bucket(text):
 def main():
     path = sys.argv[1]
     window = int(sys.argv[2]) if len(sys.argv) > 2 else 30
+    budget = int(sys.argv[3]) if len(sys.argv) > 3 else 24000
     events = load(path)
 
-    markers = [d.get("timestamp", "")[:19] for d in events
-               if isinstance(d.get("content"), list) and any(
-                   isinstance(x, dict) and MARKER in str(x.get("text", ""))
-                   for x in d["content"])]
+    markers = []
+    conv_chars = 0
+    for d in events:
+        if d.get("type") not in ("user", "assistant"):
+            continue
+        for t in content_texts(event_content(d)):
+            conv_chars += len(t)
+            if MARKER in t:
+                markers.append(d.get("timestamp", "")[:19])
 
     turns = []
     for d in events:
@@ -110,7 +162,9 @@ def main():
                             else:
                                 err_kinds[content[:60].replace("\n", " ")] += 1
 
+    ratio = conv_chars / budget if budget > 0 else float("inf")
     print("trim markers (all time):", len(markers), "last:", markers[-3:] if markers else None)
+    print("conversation text chars:", conv_chars, f"vs budget {budget} ({ratio:.1f}x)")
     print("assistant text turns in window:", len(w),
           "span:", w[0][0] if w else "?", "->", w[-1][0] if w else "?")
     print("opening buckets in window:", top)
@@ -122,7 +176,11 @@ def main():
     if top and top[0][1] >= max(3, len(w) // 2) and top[0][0] != "<continuation>" and results == 0:
         print("VERDICT: STUCK-REORIENT pattern (dominant intent bucket, no tool progress)")
     elif markers:
-        print("VERDICT: TRIM-COMPACTION active (markers present)")
+        print("VERDICT: TRIM-COMPACTION (markers present)")
+    elif conv_chars > max(budget * 3, budget + 50_000):
+        print("VERDICT: COMPACTION-EXPECTED "
+              f"(conversation {conv_chars} chars >> budget {budget}; "
+              "markers invisible client-side)")
     else:
         print("VERDICT: healthy")
 
