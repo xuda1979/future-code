@@ -18,7 +18,9 @@ Gate contract:
     GLM 24000 default. Tool-heavy bodies pass through un-trimmed.
   - HUANXIN_DP4_MAX_INPUT_CHARS, when set, is honored for DeepSeek targets
     even without the dp4 side-route env.
-  - GLM-5.3 targets keep the small default: same body is still compacted.
+  - Non-DeepSeek, non-GLM targets keep the small default: same body is still
+    compacted (GLM-family targets now get their own window-sized budget — see
+    test_glm_input_budget.py).
 """
 import importlib.util
 import json
@@ -177,17 +179,17 @@ class DeepseekInputBudgetTests(unittest.TestCase):
         self.assertEqual(len(tool_results), 1)
         self.assertEqual(tool_results[0]["content"], "B" * 50000)
 
-    def test_glm_control_still_compacts(self):
-        """GLM-5.3 keeps the small default: the identical 50K-char body is
-        still compacted (marker present), proving the new large budget applies
-        only to DeepSeek-family targets."""
+    def test_generic_control_still_compacts(self):
+        """A non-DeepSeek, non-GLM target keeps the small default: the
+        identical 50K-char body is still compacted (marker present), proving
+        the large budget applies only to DeepSeek/GLM-family targets."""
         upstream = self.start_server(CapturingUpstream)
-        bridge = self.bridge_for(upstream, model_name="glm5.3", max_input_chars=24000)
+        bridge = self.bridge_for(upstream, model_name="default-model", max_input_chars=24000)
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("HUANXIN_DP4_MAX_INPUT_CHARS", None)
             os.environ.pop("HUANXIN_DP4_BASE_URL", None)
             os.environ.pop("HUANXIN_DP4_API_KEY", None)
-            body = self.tool_body(model="glm5.3")
+            body = self.tool_body(model="default-model")
             self.post(bridge, body)
         self.assertEqual(len(upstream.captured), 1)
         self.assertIn("local Huanxin proxy", self.serialized(upstream.captured[0]))
