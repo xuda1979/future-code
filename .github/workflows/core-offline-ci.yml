@@ -64,7 +64,7 @@ jobs:
         run: node --experimental-strip-types observability/prefix-canary.ts
       - name: M1 startup-latency gate (Turn-1 p50 TTFT >= 50% drop; 100% HEAD SHA drift detection)
         run: node --experimental-strip-types --test tests/startup/m1-speculative-boot.test.ts
-      - name: M1 v4.4 durable-substrate gate (branded wire, group-commit writer, fence authority, gap-safe wakes, repeat suppression, warm dispatch >=500 obs)
+      - name: M1 v4.4 durable-substrate gate (branded wire, group-commit writer, fence authority, gap-safe wakes, repeat suppression, BrainRunner replay/crash gates, warm dispatch >=500 obs)
         run: |
           node --experimental-strip-types --test --test-concurrency=1 \
             tests/foundry/v44-m0-model.test.ts \
@@ -72,7 +72,9 @@ jobs:
             tests/foundry/v44-writer.test.ts \
             tests/foundry/v44-wakes.test.ts \
             tests/foundry/v44-attempts.test.ts \
-            tests/foundry/v44-shadow.test.ts
+            tests/foundry/v44-shadow.test.ts \
+            tests/foundry/v44-brain-replay.test.ts \
+            tests/foundry/v44-brain-crash.test.ts
           node --experimental-strip-types scripts/bench-warm-dispatch-latency.mjs
       - name: M2 offline @fc workspace symlinks for 05-tools (no package install)
         run: |
