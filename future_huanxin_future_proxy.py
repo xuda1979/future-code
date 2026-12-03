@@ -1185,6 +1185,38 @@ def request_routes_to_dp4(body: dict[str, Any]) -> bool:
 DEEPSEEK_DEFAULT_MAX_INPUT_CHARS = 200000
 
 
+def _target_glm_family(server: ThreadingHTTPServer) -> str | None:
+    """Return the GLM family ("glm52" or "glm53") a request targets by its
+    server model name, or None for non-GLM targets / profile routes.
+
+    GLM 5.2 and 5.3 share the proxy's prompt+output context-window policy
+    (window_policy_enabled) and both reject prompt_tokens + max_tokens above
+    the window with an HTTP 500, so they need an input budget sized to their
+    real window rather than the proxy-wide 24000-char default (which made
+    compact_messages evict the oldest tool turn every request, exactly the
+    weight-space-programming stuck-loop mechanism)."""
+    if getattr(server, "profile_route", False):
+        return None
+    model = str(getattr(server, "model_name", "")).lower()
+    if model in {"glm5.2", "glm-5.2"}:
+        return "glm52"
+    if model in {"glm5.3", "glm-5.3"}:
+        return "glm53"
+    return None
+
+
+# GLM 5.2/5.3 share a prompt+output window (default 131072 / 202752 tokens)
+# and ~3.5 chars/token is the proxy's own estimate (see the window policy), so
+# the input budget defaults to the window in chars. Operators can shrink it
+# per family with HUANXIN_GLM52_MAX_INPUT_CHARS / HUANXIN_GLM53_MAX_INPUT_CHARS.
+def _glm_default_max_input_chars(server: ThreadingHTTPServer) -> int:
+    try:
+        window = int(os.environ.get("HUANXIN_GLM52_CONTEXT_WINDOW", _default_context_window(server)))
+    except ValueError:
+        window = int(_default_context_window(server))
+    return int(window * 3.5)
+
+
 def build_upstream_body(server: ThreadingHTTPServer, body: dict[str, Any], force_stream: bool | None = None) -> dict[str, Any] | None:
     # DeepSeek-family turns get their own (much larger) input budget: the
     # aihuanxin/qdlake DeepSeek-V4 subscriptions accept far more input than
@@ -1200,6 +1232,23 @@ def build_upstream_body(server: ThreadingHTTPServer, body: dict[str, Any], force
             max_input_chars = int(os.environ.get("HUANXIN_DP4_MAX_INPUT_CHARS", str(DEEPSEEK_DEFAULT_MAX_INPUT_CHARS)))
         except ValueError:
             pass
+    elif not getattr(server, 'profile_route', False):
+        # DeepSeek-targeted requests on a GLM-named server keep the DeepSeek
+        # budget (above); pure GLM targets still at the proxy-wide default
+        # budget (24000, i.e. --max-input-chars unset) get it sized to their
+        # real prompt+output window instead — the same destructive
+        # oldest-tool-turn eviction that looped weight-space, since the window
+        # policy then assumes the prompt correctly fits ~131072/202752 tokens
+        # while compact_messages already dropped older work. Operators who
+        # deliberately cap input can keep their explicit --max-input-chars, or
+        # set HUANXIN_GLM52_MAX_INPUT_CHARS / HUANXIN_GLM53_MAX_INPUT_CHARS.
+        glm_family = _target_glm_family(server)
+        if glm_family is not None and max_input_chars <= 24000:
+            env_key = "HUANXIN_GLM52_MAX_INPUT_CHARS" if glm_family == "glm52" else "HUANXIN_GLM53_MAX_INPUT_CHARS"
+            try:
+                max_input_chars = int(os.environ.get(env_key, "") or _glm_default_max_input_chars(server))
+            except ValueError:
+                max_input_chars = _glm_default_max_input_chars(server)
     messages = compact_messages(convert_messages(body), max_input_chars)
     if not messages:
         return None
