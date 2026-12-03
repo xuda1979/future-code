@@ -65,8 +65,12 @@ test("16-item batch isolates expected conflicts and commits the rest atomically"
     assert.equal(acks.length, 13);
     const rows = (db.prepare("SELECT COUNT(*) AS n FROM batch_rows").get() as any).n;
     assert.equal(rows, 13, "conflicted items rolled back, others committed");
-    // Exactly the conflicted keys are absent.
-    for (const k of ["k3", "k7", "k11"]) assert.equal(db.prepare("SELECT 1 FROM batch_rows WHERE key=?").get(k), undefined);
+    // Exactly the conflicted keys are absent. node:sqlite yields `undefined`
+    // for a missing row; bun:sqlite yields `null` — both mean "absent".
+    for (const k of ["k3", "k7", "k11"]) {
+      const row = db.prepare("SELECT 1 FROM batch_rows WHERE key=?").get(k);
+      assert.ok(row == null, `conflicted key ${k} must be absent`);
+    }
   } finally { cleanup(); }
 });
 
