@@ -49,6 +49,7 @@ import {
   hasCommandsInQueue,
   peek,
   shouldRetryNotificationDelivery,
+  clearNotificationRetryBudget,
   subscribeToCommandQueue,
   getCommandsByMaxPriority,
 } from 'src/utils/messageQueueManager.js'
@@ -2246,6 +2247,20 @@ function runHeadlessStreaming(
                 // at the end of the command loop body).
                 if (command.mode === 'task-notification' && message.is_error) {
                   deliveryTurnFailed = true
+                } else if (
+                  command.mode === 'task-notification' &&
+                  !message.is_error
+                ) {
+                  // Delivered successfully — reset this task-id's retry budget
+                  // so a FUTURE notification carrying the same task-id starts
+                  // fresh instead of inheriting an exhausted budget from an
+                  // old outage.
+                  clearNotificationRetryBudget(
+                    extractTaskIdFromNotification(
+                      typeof command.value === 'string' ? command.value : '',
+                    ),
+                    notificationDeliveryRetries,
+                  )
                 }
 
                 // Hold-back: don't emit result while background agents are running

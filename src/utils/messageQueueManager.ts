@@ -184,6 +184,21 @@ export function shouldRetryNotificationDelivery(
   return (retries.get(taskId) ?? 0) < max
 }
 
+/**
+ * Reset the retry budget for a task-id whose notification delivered
+ * successfully. Without this, a task-id that once exhausted its budget during
+ * an outage stays permanently non-retryable for any FUTURE notification that
+ * carries the same task-id. Deleting the key (rather than zeroing) keeps the
+ * map bounded to task-ids currently failing/in-flight.
+ */
+export function clearNotificationRetryBudget(
+  taskId: string | undefined,
+  retries: Map<string, number>,
+): void {
+  if (taskId === undefined) return
+  retries.delete(taskId)
+}
+
 const PRIORITY_ORDER: Record<QueuePriority, number> = {
   now: 0,
   next: 1,
