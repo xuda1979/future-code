@@ -44,8 +44,11 @@ import {
   dequeue,
   dequeueAllMatching,
   enqueue,
+  enqueuePendingNotification,
+  extractTaskIdFromNotification,
   hasCommandsInQueue,
   peek,
+  shouldRetryNotificationDelivery,
   subscribeToCommandQueue,
   getCommandsByMaxPriority,
 } from 'src/utils/messageQueueManager.js'
@@ -1019,6 +1022,14 @@ function runHeadlessStreaming(
   let inputClosed = false
   let shutdownPromptInjected = false
   let heldBackResult: StdoutMessage | null = null
+  // Per task-id delivery retry budget for task-notification commands whose
+  // delivery turn fails with an API error (e.g. quota exhaustion). A dequeued
+  // notification becomes the ask() prompt and nothing re-queues it, so a
+  // failed turn consumes the notification irrecoverably — the user must notice
+  // and re-run the task manually. Bounded so a persistent API outage can't
+  // spin the queue.
+  const NOTIFICATION_DELIVERY_MAX_RETRIES = 2
+  const notificationDeliveryRetries = new Map<string, number>()
   let abortController: AbortController | undefined
   // Same queue sendRequest() enqueues to — one FIFO for everything.
   const output = structuredIO.outbound
@@ -1949,6 +1960,10 @@ function runHeadlessStreaming(
           // side effects or orphanedPermission state, so they process singly.
           // Prompt commands greedily collect followers with matching workload.
           const batch: QueuedCommand[] = [command]
+          // Set when a task-notification's delivery turn ends in an API error
+          // (quota exhaustion, provider outage). The dequeued notification was
+          // the ask() prompt; without a re-enqueue it is consumed forever.
+          let deliveryTurnFailed = false
           if (command.mode === 'prompt') {
             while (canBatchWith(command, peek(isMainThread))) {
               batch.push(dequeue(isMainThread)!)
@@ -2224,6 +2239,15 @@ function runHeadlessStreaming(
                   output.enqueue(event)
                 }
 
+                // An API-failed turn (quota exhaustion, provider outage) emits
+                // result.is_error — the notification prompt was never actually
+                // processed. Flag it so the command is re-enqueued after the
+                // turn instead of being silently consumed (see the retry block
+                // at the end of the command loop body).
+                if (command.mode === 'task-notification' && message.is_error) {
+                  deliveryTurnFailed = true
+                }
+
                 // Hold-back: don't emit result while background agents are running
                 const currentState = getAppState()
                 if (
@@ -2249,6 +2273,35 @@ function runHeadlessStreaming(
               }
             }
           }) // end runWithWorkload
+
+          // A task-notification whose delivery turn failed with an API error
+          // was never actually processed — the notification became the ask()
+          // prompt and the provider call failed before the model could respond.
+          // Re-enqueue it so a recurrence of the botr7y90g loss (notification
+          // silently consumed by a quota-exhaustion turn) delivers on a later
+          // turn instead. Bounded per task-id to avoid a persistent-outage
+          // busy loop; the do-while drain + 100ms agent wait paces the retry.
+          if (deliveryTurnFailed && command.mode === 'task-notification') {
+            const notificationText =
+              typeof command.value === 'string' ? command.value : ''
+            const taskId = extractTaskIdFromNotification(notificationText)
+            if (shouldRetryNotificationDelivery(
+              taskId,
+              notificationDeliveryRetries,
+              NOTIFICATION_DELIVERY_MAX_RETRIES,
+            )) {
+              const retries = taskId
+                ? notificationDeliveryRetries.get(taskId) ?? 0
+                : NOTIFICATION_DELIVERY_MAX_RETRIES
+              if (taskId) {
+                notificationDeliveryRetries.set(taskId, retries + 1)
+              }
+              logForDebugging(
+                `[print.ts] task-notification delivery turn failed (is_error); re-enqueuing${taskId ? ` task ${taskId}` : ''} (retry ${retries + 1}/${NOTIFICATION_DELIVERY_MAX_RETRIES})`,
+              )
+              enqueuePendingNotification({ ...command })
+            }
+          }
 
           for (const uuid of batchUuids) {
             notifyCommandLifecycle(uuid, 'completed')

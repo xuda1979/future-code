@@ -148,6 +148,42 @@ export function enqueuePendingNotification(command: QueuedCommand): void {
   )
 }
 
+// ============================================================================
+// Task-notification delivery retry helpers
+//
+// A dequeued task-notification becomes the ask() prompt; if that delivery turn
+// fails with an API error (quota exhaustion, provider outage) nothing re-queues
+// it and the notification is consumed irrecoverably. These pure helpers back a
+// bounded per-task-id re-enqueue in print.ts so the notification is delivered
+// on a later turn instead of being silently lost.
+// ============================================================================
+
+/**
+ * Extract the <task-id> from a task-notification command's raw XML value.
+ * Returns undefined when the value carries no task-id (or is not a string).
+ */
+export function extractTaskIdFromNotification(
+  value: string | readonly unknown[] | unknown,
+): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const match = value.match(/<task-id>([^<]+)<\/task-id>/)
+  return match?.[1]
+}
+
+/**
+ * Whether a failed task-notification delivery should be retried, under the
+ * per-task-id budget in `retries`. A command with no task-id is treated as
+ * already-exhausted (no budget key, so it is never retried).
+ */
+export function shouldRetryNotificationDelivery(
+  taskId: string | undefined,
+  retries: Map<string, number>,
+  max: number,
+): boolean {
+  if (taskId === undefined) return false
+  return (retries.get(taskId) ?? 0) < max
+}
+
 const PRIORITY_ORDER: Record<QueuePriority, number> = {
   now: 0,
   next: 1,
