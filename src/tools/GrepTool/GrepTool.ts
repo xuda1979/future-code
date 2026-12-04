@@ -19,6 +19,7 @@ import type { PermissionDecision } from '../../utils/permissions/PermissionResul
 import { matchWildcardPattern } from '../../utils/permissions/shellRuleMatching.js'
 import { getGlobExclusionsForPluginCache } from '../../utils/plugins/orphanedPluginFilter.js'
 import { ripGrep } from '../../utils/ripgrep.js'
+import { ripgrepUnavailableError } from '../../utils/ripgrepUnavailable.js'
 import { semanticBoolean } from '../../utils/semanticBoolean.js'
 import { semanticNumber } from '../../utils/semanticNumber.js'
 import { plural } from '../../utils/stringUtils.js'
@@ -438,7 +439,14 @@ export const GrepTool = buildTool({
     // We don't use AbortController for timeout to avoid interrupting the agent loop
     // If ripgrep times out, it throws RipgrepTimeoutError which propagates up
     // so Future knows the search didn't complete (rather than thinking there were no matches)
-    const results = await ripGrep(args, absolutePath, abortController.signal)
+    let results: string[]
+    try {
+      results = await ripGrep(args, absolutePath, abortController.signal)
+    } catch (e) {
+      // A missing rg executable is a configuration failure, not a bad search.
+      // Rethrow with tool-switch guidance so the model stops retrying Grep.
+      throw ripgrepUnavailableError(e) ?? e
+    }
 
     if (output_mode === 'content') {
       // For content mode, results are the actual content lines
