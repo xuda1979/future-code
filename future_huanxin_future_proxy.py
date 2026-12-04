@@ -1585,7 +1585,13 @@ def upstream_chat(server: ThreadingHTTPServer, body: dict[str, Any]) -> tuple[in
             _circuit_record_success()
             return status, payload
         if not is_retryable_payload(status, payload):
-            _circuit_record_failure()
+            # A non-retryable client error (400 invalid_request, 404 subscription
+            # route, 401/403 auth) says nothing about upstream health: it is the
+            # same request that will keep failing. Counting it toward the breaker
+            # let a burst of bad requests open the global circuit and 503 healthy
+            # traffic -- 2,473 "upstream_circuit_open" events across the local
+            # transcript corpus. Leave the breaker (and any accumulated failure
+            # count) untouched here.
             return status, payload
         # Rate-limit errors need a longer backoff than transient 500s.
         if _is_rate_limit_error(status, payload):
@@ -2239,7 +2245,11 @@ class Handler(BaseHTTPRequestHandler):
                     if not _wait_for_stream_retry(self, delay):
                         return True
                     continue
-                _circuit_record_failure()
+                # Non-retryable client error (400/401/403/404): the request itself
+                # is bad, so it must not count toward the upstream health breaker.
+                # Otherwise a burst of 404 "subscription route not found" opens the
+                # global circuit and 503s healthy traffic (2,473 circuit-open
+                # events in the local transcript corpus).
                 write_json(self, exc.code, payload)
                 return True
             except Exception as exc:
