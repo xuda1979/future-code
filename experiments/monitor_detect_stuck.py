@@ -213,7 +213,16 @@ def main():
             text = assistant_text(d)
             turns.append((d.get("timestamp", "")[:19], text))
 
-    w = turns[-window:]
+    # The intent window must hold TURNS THAT SAID SOMETHING. Tool_use-only
+    # assistant records carry no text, and they dominate real transcripts
+    # (session 0150a472: 9886 assistant events but 1197 with prose; its last-30
+    # window held 20 "<no-text>" slots). Counting them as window positions pads
+    # the denominator so no genuine opening bucket can ever reach len(w)//2 and
+    # STUCK-REORIENT is structurally unreachable -- 0 fires across 197 live
+    # transcripts. Keep the raw span for reporting, but bucket and test
+    # dominance over the text-bearing turns only.
+    text_turns = [(ts, t) for ts, t in turns if t]
+    w = text_turns[-window:]
     buckets = Counter(opening_bucket(t) for _, t in w)
     top = buckets.most_common(5)
 

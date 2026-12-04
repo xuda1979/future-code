@@ -273,6 +273,57 @@ class DetectStuckTests(unittest.TestCase):
         self.assertIn("tool_result events in last 250: 10", out)
         self.assertNotIn("STUCK-REORIENT", out)
 
+    def test_textless_assistant_turns_do_not_pad_the_intent_window(self):
+        """Real transcripts interleave tool_use-only assistant records with prose
+        turns: session 0150a472 has 9886 assistant events and only 1197 with
+        text, and its last-30 window held 20 "<no-text>" slots. Bucketing every
+        assistant record made the window denominator unreachable
+        (len(w)//2) so STUCK-REORIENT could never fire -- 0 times across 197
+        live transcripts. Here 12 prose turns repeat one intent with no tool
+        results at all: pre-fix the 30-slot window held 18 textless slots and
+        the 12 intents were only 40% of it; post-fix the intent bucket is the
+        whole window and the verdict must fire."""
+        events = []
+        for i in range(12):
+            events.append(
+                {
+                    "type": "assistant",
+                    "timestamp": "2026-12-03T09:%02d:00Z" % i,
+                    "message": {
+                        "content": [
+                            {"type": "text", "text": "I need to re-check the failing deploy step."}
+                        ]
+                    },
+                }
+            )
+            events.append(
+                {
+                    "type": "assistant",
+                    "timestamp": "2026-12-03T09:%02d:01Z" % i,
+                    "message": {
+                        "content": [
+                            {"type": "tool_use", "id": "t%d" % i, "name": "Bash", "input": {"command": "ls"}}
+                        ]
+                    },
+                }
+            )
+            events.append(
+                {
+                    "type": "assistant",
+                    "timestamp": "2026-12-03T09:%02d:02Z" % i,
+                    "message": {
+                        "content": [
+                            {"type": "tool_use", "id": "u%d" % i, "name": "Read", "input": {"file_path": "/x"}}
+                        ]
+                    },
+                }
+            )
+        p = self.path("textless-padding.jsonl")
+        write_transcript(events, p)
+        out = run_detector(p, ["30", "24000"])
+        self.assertIn("assistant text turns in window: 12", out)
+        self.assertIn("STUCK-REORIENT", out)
+
     def test_small_productive_session_is_healthy(self):
         events = []
         for i in range(10):
