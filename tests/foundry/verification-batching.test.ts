@@ -17,6 +17,11 @@ const behavior = "const fs=require('node:fs');if(fs.readFileSync('src/a.txt','ut
 function configure(s: SwarmSpec, checks: SwarmSpec["checks"], width = 2) {
   s.verification = { parallelism: width }; s.checks = checks;
   s.agents.coder.checks = Object.keys(checks); s.integrationChecks = Object.keys(checks);
+  // Load tolerance: this budget also bounds every host git spawn (worktree add,
+  // commit-tree, snapshot) and the check-adapter subprocess, which have no catch.
+  // The 5s default let a lane-loaded spawn die by deadline under the full suite and
+  // flipped a check verdict to FAIL nondeterministically (the victim test varies).
+  s.budget.toolTimeoutMs = s.recipe.timeoutMs;
 }
 function ignoreOutput(s: SwarmSpec) {
   writeFileSync(join(s.project, ".gitignore"), ".verify-output\n");
