@@ -39,6 +39,11 @@ function configure(s: any) {
   }]; }));
   s.researchProgramme = { id: "acceptance-programme", maxFindingsPerTask: 8, maxContextBytes: 30000 };
   s.supervision = { reportEveryMs: 10, checkpointEveryMs: 100000, maxReplans: 1 };
+  // Load tolerance: this budget also bounds every host git spawn (worktree add,
+  // commit-tree, snapshot) and the research-job adapter subprocess, which have
+  // no catch. The 5s default let a lane-loaded spawn die by deadline and
+  // establish() resolved FAIL instead of PASS (~5.3s under the full suite).
+  s.budget.toolTimeoutMs = s.recipe.timeoutMs;
 }
 const obligation = (id = "target", name = "lemma0") => ({ ...task(id), writeScope: [], readScope: [],
   goal: "Establish the exact frozen target", acceptance: ["independent exact deduction"], research: [name] });
