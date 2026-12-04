@@ -174,6 +174,32 @@ class DetectStuckTests(unittest.TestCase):
         finally:
             sys.argv = old_argv
 
+    def test_non_integer_args_print_usage_instead_of_valueerror(self):
+        """A live session passed a non-numeric window/budget and got a raw
+        ValueError traceback from int(). Both must print usage to stderr and
+        exit 2 instead."""
+        p = self.path("small.jsonl")
+        write_transcript(
+            [{"type": "assistant", "timestamp": "2026-12-04T09:00:00Z",
+              "message": {"content": [{"type": "text", "text": "ok"}]}}],
+            p,
+        )
+        old_argv = sys.argv
+        try:
+            for argv in (
+                ["monitor_detect_stuck.py", p, "abc"],
+                ["monitor_detect_stuck.py", p, "30", "abc"],
+            ):
+                sys.argv = argv
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    with self.assertRaises(SystemExit) as ctx:
+                        detector.main()
+                self.assertEqual(ctx.exception.code, 2)
+                self.assertIn("Usage:", err.getvalue())
+        finally:
+            sys.argv = old_argv
+
     def test_small_productive_session_is_healthy(self):
         events = []
         for i in range(10):

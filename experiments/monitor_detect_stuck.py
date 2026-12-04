@@ -162,14 +162,30 @@ def main():
         print(USAGE)
         return
     path = sys.argv[1]
-    window = int(sys.argv[2]) if len(sys.argv) > 2 else 30
+
+    def int_arg(index, name):
+        if len(sys.argv) <= index:
+            return None
+        try:
+            return int(sys.argv[index])
+        except ValueError:
+            print(f"monitor_detect_stuck: {name} must be an integer, got {sys.argv[index]!r}",
+                  file=sys.stderr)
+            print(USAGE, file=sys.stderr)
+            sys.exit(2)
+
+    window = int_arg(2, "window_turns")
+    if window is None:
+        window = 30
     try:
         events = load(path)
     except OSError as exc:
         print(f"monitor_detect_stuck: cannot read {path}: {exc}", file=sys.stderr)
         print(USAGE, file=sys.stderr)
         sys.exit(2)
-    budget = int(sys.argv[3]) if len(sys.argv) > 3 else default_budget_for(events)
+    budget = int_arg(3, "budget")
+    if budget is None:
+        budget = default_budget_for(events)
 
     markers = []
     conv_chars = 0
