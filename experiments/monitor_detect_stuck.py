@@ -167,12 +167,22 @@ def main():
         if len(sys.argv) <= index:
             return None
         try:
-            return int(sys.argv[index])
+            value = int(sys.argv[index])
         except ValueError:
-            print(f"monitor_detect_stuck: {name} must be an integer, got {sys.argv[index]!r}",
-                  file=sys.stderr)
+            print(f"monitor_detect_stuck: {name} must be a positive integer, "
+                  f"got {sys.argv[index]!r}", file=sys.stderr)
             print(USAGE, file=sys.stderr)
             sys.exit(2)
+        # Non-positive values silently corrupt the analysis rather than
+        # erroring: window_turns=-5/0 makes turns[-window:] the whole
+        # transcript (1380 turns instead of 30) and budget=-1 yields an
+        # `infx` ratio and a bogus COMPACTION-EXPECTED verdict.
+        if value <= 0:
+            print(f"monitor_detect_stuck: {name} must be a positive integer, "
+                  f"got {sys.argv[index]!r}", file=sys.stderr)
+            print(USAGE, file=sys.stderr)
+            sys.exit(2)
+        return value
 
     window = int_arg(2, "window_turns")
     if window is None:

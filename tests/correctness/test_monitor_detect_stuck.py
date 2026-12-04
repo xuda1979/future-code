@@ -200,6 +200,36 @@ class DetectStuckTests(unittest.TestCase):
         finally:
             sys.argv = old_argv
 
+    def test_non_positive_args_print_usage_instead_of_corrupting_analysis(self):
+        """window_turns=-5/0 makes turns[-window:] the whole transcript (on the
+        real 3447c446 session: 1380 turns instead of 30) and budget=-1 yields
+        an `infx` ratio plus a bogus COMPACTION-EXPECTED verdict. Non-positive
+        arguments must be rejected like non-integers."""
+        p = self.path("small-pos.jsonl")
+        write_transcript(
+            [{"type": "assistant", "timestamp": "2026-12-04T09:00:00Z",
+              "message": {"content": [{"type": "text", "text": "ok"}]}}],
+            p,
+        )
+        old_argv = sys.argv
+        try:
+            for argv in (
+                ["monitor_detect_stuck.py", p, "0"],
+                ["monitor_detect_stuck.py", p, "-5"],
+                ["monitor_detect_stuck.py", p, "30", "0"],
+                ["monitor_detect_stuck.py", p, "30", "-1"],
+            ):
+                sys.argv = argv
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    with self.assertRaises(SystemExit) as ctx:
+                        detector.main()
+                self.assertEqual(ctx.exception.code, 2)
+                self.assertIn("must be a positive integer", err.getvalue())
+                self.assertIn("Usage:", err.getvalue())
+        finally:
+            sys.argv = old_argv
+
     def test_system_error_storm_in_tail_does_not_fake_stuck_verdict(self):
         """Live sessions 9fc8e3a2/bc968f39/0f76eab9/35c08225 ended with
         hundreds of `system` api_error retry records from a dropped proxy
