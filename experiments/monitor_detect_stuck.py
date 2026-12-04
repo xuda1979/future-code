@@ -23,6 +23,30 @@ from collections import Counter
 
 MARKER = "Context trimmed by local Huanxin proxy"
 
+# The proxy injects a trim by REPLACING a whole tool turn with a single
+# role:"user" message whose content is exactly this note (see compact_messages).
+# Any other appearance of "Context trimmed..." — in a tool result, a source
+# listing, or a conversation summary describing the proxy — is an echo, not a
+# real compaction. Counting echoes produced phantom TRIM-COMPACTION verdicts on
+# transcripts that had merely read the proxy source.
+TRIM_NOTE = (
+    "Context trimmed by local Huanxin proxy: an older tool-use turn was "
+    "dropped to fit the window."
+)
+
+
+def is_trim_marker(d):
+    """True only for a genuine proxy-inserted trim note message."""
+    if d.get("type") != "user":
+        return False
+    c = event_content(d)
+    if isinstance(c, str):
+        return c.strip() == TRIM_NOTE
+    if isinstance(c, list) and len(c) == 1 and isinstance(c[0], dict):
+        return (c[0].get("type") == "text"
+                and (c[0].get("text") or "").strip() == TRIM_NOTE)
+    return False
+
 
 def load(path):
     events = []
@@ -140,8 +164,8 @@ def main():
             continue
         for t in content_texts(event_content(d)):
             conv_chars += len(t)
-            if MARKER in t:
-                markers.append(d.get("timestamp", "")[:19])
+        if is_trim_marker(d):
+            markers.append(d.get("timestamp", "")[:19])
 
     turns = []
     for d in events:
