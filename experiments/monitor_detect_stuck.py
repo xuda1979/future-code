@@ -151,10 +151,24 @@ def default_budget_for(events):
     return 24000
 
 
+USAGE = "Usage: monitor_detect_stuck.py <transcript.jsonl> [window_turns] [budget]"
+
+
 def main():
+    if len(sys.argv) < 2:
+        print(USAGE, file=sys.stderr)
+        sys.exit(2)
+    if sys.argv[1] in ("-h", "--help"):
+        print(USAGE)
+        return
     path = sys.argv[1]
     window = int(sys.argv[2]) if len(sys.argv) > 2 else 30
-    events = load(path)
+    try:
+        events = load(path)
+    except OSError as exc:
+        print(f"monitor_detect_stuck: cannot read {path}: {exc}", file=sys.stderr)
+        print(USAGE, file=sys.stderr)
+        sys.exit(2)
     budget = int(sys.argv[3]) if len(sys.argv) > 3 else default_budget_for(events)
 
     markers = []

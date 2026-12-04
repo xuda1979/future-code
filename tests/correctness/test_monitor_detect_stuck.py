@@ -147,6 +147,33 @@ class DetectStuckTests(unittest.TestCase):
         self.assertIn("COMPACTION-EXPECTED", out)
         self.assertNotIn("VERDICT: healthy", out)
 
+    def test_help_and_no_args_print_usage_instead_of_traceback(self):
+        """Live-session 2f5506d6 ran `monitor_detect_stuck.py --help` and got a
+        FileNotFoundError traceback (it tried to open '--help' as a transcript).
+        -h/--help must print usage and exit 0; no args must print usage to
+        stderr and exit 2; an unreadable path must not raise a raw OSError."""
+        old_argv = sys.argv
+        try:
+            sys.argv = ["monitor_detect_stuck.py", "--help"]
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                detector.main()
+            self.assertIn("Usage:", buf.getvalue())
+
+            sys.argv = ["monitor_detect_stuck.py"]
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as ctx:
+                    detector.main()
+            self.assertEqual(ctx.exception.code, 2)
+
+            sys.argv = ["monitor_detect_stuck.py", self.path("absent.jsonl")]
+            with contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as ctx:
+                    detector.main()
+            self.assertEqual(ctx.exception.code, 2)
+        finally:
+            sys.argv = old_argv
+
     def test_small_productive_session_is_healthy(self):
         events = []
         for i in range(10):
