@@ -8,6 +8,7 @@ import {
 import { getPlatform } from './platform.js'
 import { getGlobExclusionsForPluginCache } from './plugins/orphanedPluginFilter.js'
 import { ripGrep } from './ripgrep.js'
+import { ripgrepUnavailableError } from './ripgrepUnavailable.js'
 
 /**
  * Extracts the static base directory from a glob pattern.
@@ -116,7 +117,14 @@ export async function glob(
     args.push('--glob', exclusion)
   }
 
-  const allPaths = await ripGrep(args, searchDir, abortSignal)
+  let allPaths: string[]
+  try {
+    allPaths = await ripGrep(args, searchDir, abortSignal)
+  } catch (e) {
+    // A missing rg executable is a configuration failure, not a bad pattern.
+    // Rethrow with tool-switch guidance so the model stops retrying Glob.
+    throw ripgrepUnavailableError(e) ?? e
+  }
 
   // ripgrep returns relative paths, convert to absolute
   const absolutePaths = allPaths.map(p =>
