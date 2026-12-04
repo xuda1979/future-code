@@ -14,6 +14,7 @@ import { findExecutable } from './findExecutable.js'
 import { logError } from './log.js'
 import { getPlatform } from './platform.js'
 import { countCharInString } from './stringUtils.js'
+import { resolveRipgrepTimeoutMs, ripgrepTimeoutMessage } from './ripgrepTimeout.js'
 
 const __filename = fileURLToPath(import.meta.url)
 // we use node:path.join instead of node:url.resolve because the former doesn't encode spaces
@@ -106,6 +107,14 @@ function isEagainError(stderr: string): boolean {
 }
 
 /**
+ * Resolve the ripgrep timeout in milliseconds. WSL defaults higher and
+ * FUTURE_CODE_GLOB_TIMEOUT_SECONDS can override the default.
+ */
+export function getRipgrepTimeoutMs(): number {
+  return resolveRipgrepTimeoutMs(getPlatform() === 'wsl')
+}
+
+/**
  * Custom error class for ripgrep timeouts.
  * This allows callers to distinguish between "no matches" and "timed out".
  */
@@ -139,12 +148,7 @@ function ripGrepRaw(
   // Use single-threaded mode only if explicitly requested for this call's retry
   const threadArgs = singleThread ? ['-j', '1'] : []
   const fullArgs = [...rgArgs, ...threadArgs, ...args, target]
-  // Allow timeout to be configured via env var (in seconds), otherwise use platform defaults
-  // WSL has severe performance penalty for file reads (3-5x slower on WSL2)
-  const defaultTimeout = getPlatform() === 'wsl' ? 60_000 : 20_000
-  const parsedSeconds =
-    parseInt(process.env.FUTURE_CODE_GLOB_TIMEOUT_SECONDS || '', 10) || 0
-  const timeout = parsedSeconds > 0 ? parsedSeconds * 1000 : defaultTimeout
+  const timeout = getRipgrepTimeoutMs()
 
   // For embedded ripgrep, use spawn with argv0 (execFile doesn't support argv0 properly)
   if (argv0) {
@@ -458,12 +462,7 @@ export async function ripGrep(
       // If we timed out with no results, throw an error so Future knows the search
       // didn't complete rather than thinking there were no matches
       if (isTimeout && lines.length === 0) {
-        reject(
-          new RipgrepTimeoutError(
-            `Ripgrep search timed out after ${getPlatform() === 'wsl' ? 60 : 20} seconds. The search may have matched files but did not complete in time. Try searching a more specific path or pattern.`,
-            lines,
-          ),
-        )
+        reject(new RipgrepTimeoutError(ripgrepTimeoutMessage(), lines))
         return
       }
 
