@@ -200,6 +200,49 @@ class DetectStuckTests(unittest.TestCase):
         finally:
             sys.argv = old_argv
 
+    def test_system_error_storm_in_tail_does_not_fake_stuck_verdict(self):
+        """Live sessions 9fc8e3a2/bc968f39/0f76eab9/35c08225 ended with
+        hundreds of `system` api_error retry records from a dropped proxy
+        connection. The progress scan used the raw last 250 events, which were
+        then ALL system records -> tool_result count 0 -> false STUCK-REORIENT
+        on sessions whose last 250 conversational events had 74-94 tool
+        results. Progress must be measured over user/assistant events."""
+        events = []
+        for i in range(10):
+            events.append(
+                {
+                    "type": "user",
+                    "timestamp": "2026-12-03T09:%02d:00Z" % i,
+                    "message": {"content": [{"type": "tool_result", "tool_use_id": "u%d" % i, "content": "ok"}]},
+                }
+            )
+            events.append(
+                {
+                    "type": "assistant",
+                    "timestamp": "2026-12-03T09:%02d:01Z" % i,
+                    "message": {
+                        "content": [
+                            {"type": "tool_use", "id": "t%d" % i, "name": "Bash", "input": {"command": "ls"}}
+                        ]
+                    },
+                }
+            )
+        for i in range(400):
+            events.append(
+                {
+                    "type": "system",
+                    "subtype": "api_error",
+                    "level": "error",
+                    "timestamp": "2026-12-03T10:00:%02dZ" % (i % 60),
+                    "cause": {"code": "ConnectionRefused", "path": "http://127.0.0.1:1/v1/messages"},
+                }
+            )
+        p = self.path("error-storm.jsonl")
+        write_transcript(events, p)
+        out = run_detector(p, ["30", "24000"])
+        self.assertIn("tool_result events in last 250: 10", out)
+        self.assertNotIn("STUCK-REORIENT", out)
+
     def test_small_productive_session_is_healthy(self):
         events = []
         for i in range(10):

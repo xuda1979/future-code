@@ -210,7 +210,12 @@ def main():
     tools = Counter()
     results = 0
     err_kinds = Counter()
-    tail = events[-250:]
+    # Progress must be measured over CONVERSATIONAL events. `system` records
+    # (api_error retry storms from a dropped proxy connection) can fill the raw
+    # tail completely: live sessions 9fc8e3a2/bc968f39/0f76eab9/35c08225 reported
+    # "tool_result events in last 250: 0" and a STUCK-REORIENT verdict while
+    # their last 250 conversational events held 74-94 tool results.
+    tail = [d for d in events if d.get("type") in ("user", "assistant")][-250:]
     for d in tail:
         if d.get("type") == "assistant":
             c = d.get("message", {}).get("content") or d.get("content")
