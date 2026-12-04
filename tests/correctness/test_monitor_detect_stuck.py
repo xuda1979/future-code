@@ -67,20 +67,15 @@ class DetectStuckTests(unittest.TestCase):
     def path(self, name):
         return str(Path(self.temp.name) / name)
 
-    def test_marker_in_message_content_is_detected(self):
+    def test_exact_trim_note_in_message_content_is_detected(self):
         """Old code scanned top-level d.get('content') (always None for
         user/assistant events) -> 0 markers. The fixed scan reads
-        message.content and must find the marker."""
+        message.content and must find the exact proxy trim note."""
         events = [
             {
                 "type": "user",
                 "timestamp": "2026-12-03T09:00:00Z",
-                "message": {
-                    "content": [
-                        {"type": "text", "text": MARKER + " at 09:00"},
-                        {"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"},
-                    ]
-                },
+                "message": {"content": [{"type": "text", "text": detector.TRIM_NOTE}]},
             },
             {
                 "type": "assistant",
@@ -93,6 +88,37 @@ class DetectStuckTests(unittest.TestCase):
         out = run_detector(p, [])
         self.assertIn("trim markers (all time): 1", out)
         self.assertIn("TRIM-COMPACTION", out)
+
+    def test_echoed_marker_in_tool_result_is_not_counted(self):
+        """A partial/embedded occurrence of the marker text — e.g. reading the
+        proxy source or a docstring that quotes the note — is an echo, not a
+        real compaction. It must NOT be counted (regression for the phantom
+        TRIM-COMPACTION verdicts fixed in 8d7113b)."""
+        events = [
+            {
+                "type": "user",
+                "timestamp": "2026-12-03T09:00:00Z",
+                "message": {
+                    "content": [
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": "toolu_1",
+                            "content": 'note = "' + MARKER + ': ... dropped to fit the window."',
+                        }
+                    ]
+                },
+            },
+            {
+                "type": "assistant",
+                "timestamp": "2026-12-03T09:00:01Z",
+                "message": {"content": [{"type": "text", "text": "Read the proxy source."}]},
+            },
+        ]
+        p = self.path("echo.jsonl")
+        write_transcript(events, p)
+        out = run_detector(p, ["30", "24000"])
+        self.assertIn("trim markers (all time): 0", out)
+        self.assertNotIn("TRIM-COMPACTION", out)
 
     def test_huge_conversation_without_markers_flags_compaction_expected(self):
         """A transcript of repeated tool turns whose aggregate text length is
