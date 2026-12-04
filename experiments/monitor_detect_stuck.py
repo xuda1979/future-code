@@ -101,11 +101,37 @@ def opening_bucket(text):
     return " ".join(t.split()[:6])[:60]
 
 
+def default_budget_for(events):
+    """Proxy input budget implied by the session's model.
+
+    Mirrors future_huanxin_future_proxy.py: DeepSeek-family turns get
+    DEEPSEEK_DEFAULT_MAX_INPUT_CHARS (200000); GLM 5.2/5.3 get a window-sized
+    budget (~window x 3.5 chars); everything else keeps the proxy-wide 24000.
+    The old hard-coded 24000 made every large DeepSeek transcript read as
+    "39x/171x over budget -> TRIM-COMPACTION" even when the live proxy was on
+    the larger budget and compacting nothing.
+    """
+    model = ""
+    for d in reversed(events):
+        m = d.get("message")
+        if isinstance(m, dict) and m.get("model"):
+            model = str(m["model"]).lower()
+            break
+        if d.get("model"):
+            model = str(d["model"]).lower()
+            break
+    if "deepseek" in model:
+        return 200000
+    if "glm" in model:
+        return int(131072 * 3.5)
+    return 24000
+
+
 def main():
     path = sys.argv[1]
     window = int(sys.argv[2]) if len(sys.argv) > 2 else 30
-    budget = int(sys.argv[3]) if len(sys.argv) > 3 else 24000
     events = load(path)
+    budget = int(sys.argv[3]) if len(sys.argv) > 3 else default_budget_for(events)
 
     markers = []
     conv_chars = 0
