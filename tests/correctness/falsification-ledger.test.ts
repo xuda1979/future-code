@@ -131,6 +131,43 @@ test('successes are never recorded and intercepted ids are never re-recorded', (
   }
 })
 
+test('synthetic cancellations and rejections never enter the ledger', () => {
+  const dir = tempDir()
+  try {
+    const ledger = new FalsificationLedger(dir, 's1')
+    ledger.setGoal(ACTIVE_GOAL)
+    const args = { command: 'git status --short && git rev-parse --show-toplevel' }
+    // Sibling-cancel receipt emitted by StreamingToolExecutor for a tool that
+    // never ran: recording it would block a legitimate retry forever.
+    recordFailure(
+      ledger,
+      't1',
+      args,
+      '<tool_use_error>Cancelled: parallel tool call Bash(git status…) errored</tool_use_error>',
+    )
+    assert.equal(ledger.checkIntercept('Bash', args), null)
+    recordFailure(
+      ledger,
+      't2',
+      args,
+      '<tool_use_error>Error: Streaming fallback - tool execution discarded</tool_use_error>',
+    )
+    assert.equal(ledger.checkIntercept('Bash', args), null)
+    recordFailure(
+      ledger,
+      't3',
+      args,
+      "The user doesn't want to proceed with this tool use. The tool use was rejected",
+    )
+    assert.equal(ledger.checkIntercept('Bash', args), null)
+    // A genuine failure of the same command still records.
+    recordFailure(ledger, 't4', args, 'fatal: not a git repository')
+    assert.ok(ledger.checkIntercept('Bash', args) !== null)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('enforces bounds: 16-entry cap, 200-byte failure truncation, 120-char argsSummary', () => {
   const dir = tempDir()
   try {

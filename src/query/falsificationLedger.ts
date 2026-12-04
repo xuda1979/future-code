@@ -108,6 +108,20 @@ function extractReceipts(results: readonly LedgerResult[]): Receipt[] {
   return out
 }
 
+/** Synthetic receipts produced without the command ever running: sibling
+ * cancellation, streaming fallback, and user rejection. They carry the same
+ * fingerprint as the real attempt, so recording them blocks a legitimate
+ * retry of a command that never failed. */
+const SYNTHETIC_FAILURE_PREFIXES = [
+  '<tool_use_error>Cancelled: parallel tool call',
+  '<tool_use_error>Error: Streaming fallback - tool execution discarded',
+  "The user doesn't want to proceed with this tool use.",
+]
+
+function isSyntheticFailure(text: string): boolean {
+  return SYNTHETIC_FAILURE_PREFIXES.some((prefix) => text.startsWith(prefix))
+}
+
 function failureText(content: unknown): string {
   if (typeof content === 'string') return content
   if (Array.isArray(content)) {
@@ -256,7 +270,10 @@ export class FalsificationLedger {
         if (attempt.name !== BASH_TOOL) continue
         const result = byId.get(id)
         if (result === undefined || !result.isError) continue
-        const failure = truncateBytes(failureText(result.content), MAX_FAILURE_BYTES)
+        const raw = failureText(result.content)
+        // A cancelled/rejected attempt never ran: retrying it is legitimate.
+        if (isSyntheticFailure(raw)) continue
+        const failure = truncateBytes(raw, MAX_FAILURE_BYTES)
         if (failure.length === 0) continue
         const argsSummary = `${attempt.name}:${JSON.stringify(attempt.input ?? null)}`.slice(
           0,
