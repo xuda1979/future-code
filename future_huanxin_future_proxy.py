@@ -2235,16 +2235,23 @@ class Handler(BaseHTTPRequestHandler):
                     if "404 -" in raw_body or "页面未找到" in raw_body:
                         message += ": subscription route not found"
                     payload = {"error": {"message": message, "type": "upstream_route_error"}}
-                if is_retryable_payload(exc.code, payload) and attempt + 1 < tries:
+                if is_retryable_payload(exc.code, payload):
                     if _is_rate_limit_error(exc.code, payload):
                         delay = min(base * (2 ** attempt) * 3.0, 30.0)
                     else:
                         delay = min(base * (2 ** attempt), 8.0)
                     _circuit_record_failure()
-                    debug_log("stream retryable status=%s attempt=%s/%s sleep=%.1fs" % (exc.code, attempt + 1, tries, delay))
-                    if not _wait_for_stream_retry(self, delay):
-                        return True
-                    continue
+                    if attempt + 1 < tries:
+                        debug_log("stream retryable status=%s attempt=%s/%s sleep=%.1fs" % (exc.code, attempt + 1, tries, delay))
+                        if not _wait_for_stream_retry(self, delay):
+                            return True
+                        continue
+                    # Exhausted: mirror the buffered path, which records the final
+                    # retryable failure too, so a sustained upstream outage trips
+                    # the breaker instead of replaying full retry ladders forever.
+                    debug_log("stream retryable status=%s exhausted after %s attempts" % (exc.code, tries))
+                    write_json(self, exc.code, payload)
+                    return True
                 # Non-retryable client error (400/401/403/404): the request itself
                 # is bad, so it must not count toward the upstream health breaker.
                 # Otherwise a burst of 404 "subscription route not found" opens the
@@ -2260,6 +2267,7 @@ class Handler(BaseHTTPRequestHandler):
                         resp = _upstream_urlopen(request, connect_timeout, server.insecure_context)  # type: ignore[attr-defined]
                         break
                     except Exception:
+                        _circuit_record_failure()
                         write_json(self, HTTPStatus.BAD_GATEWAY, {
                             "error": {
                                 "message": "Huanxin inference gateway unavailable after TLS fallback",
@@ -2273,6 +2281,11 @@ class Handler(BaseHTTPRequestHandler):
                     if not _wait_for_stream_retry(self, delay):
                         return True
                     continue
+                # Exhausted: a connection error is a genuine upstream-health signal
+                # (DNS failure, "Network is unreachable", reset). The buffered path
+                # counts it; the streaming path used to abandon silently, so 87
+                # corpus "Network is unreachable" bursts never tripped the breaker.
+                _circuit_record_failure()
                 write_json(self, HTTPStatus.BAD_GATEWAY, {
                     "error": {
                         "message": "Huanxin inference gateway unavailable after bounded streaming retries",

@@ -20,6 +20,7 @@ import ssl
 import tempfile
 import threading
 import unittest
+import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
 
@@ -197,6 +198,124 @@ class StreamingCircuitBreakerTests(unittest.TestCase):
             self.assertFalse(cb_open)
         finally:
             server.server_close()
+
+
+class StreamLiveFailureAccountingTests(unittest.TestCase):
+    """`Handler.stream_live` retries transient connect-time failures before any
+    byte reaches the client, but its retry-exhaustion branches used to return
+    without recording anything on the breaker. A sustained outage ("Network is
+    unreachable" bursts appear 87 times in the local transcript corpus) then
+    replayed the full retry ladder on every request forever, with the breaker
+    never tripping. The buffered path (`upstream_chat`) records the terminal
+    failure; streaming must match it -- and must still not count non-retryable
+    client errors.
+    """
+
+    class FakeHandler:
+        def __init__(self):
+            self.status = None
+            self.payload = None
+            self.connection = None
+
+        def send_response(self, status):
+            self.status = status
+
+        def send_header(self, *_args):
+            pass
+
+        def end_headers(self):
+            pass
+
+        def close_connection(self):
+            pass
+
+        class _WFile:
+            def write(self, data):
+                pass
+
+            def flush(self):
+                pass
+
+        @property
+        def wfile(self):
+            return self._WFile()
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.env = patch.dict(os.environ, {
+            "FUTURE_CONFIG_DIR": self.temp.name,
+            "HUANXIN_GLM52_CB_THRESHOLD": "3",
+            "HUANXIN_GLM52_CB_COOLDOWN": "60",
+            "HUANXIN_GLM52_RETRIES": "1",
+            "HUANXIN_GLM52_MIN_SPACING": "0",
+        })
+        self.env.start()
+        self.saved = (proxy._CB_FAILURE_THRESHOLD, proxy._CB_COOLDOWN)
+        proxy._CB_FAILURE_THRESHOLD = 3
+        proxy._CB_COOLDOWN = 60.0
+        proxy._cb_consecutive_failures = 0
+        proxy._cb_open_until = 0.0
+        self.body = {"model": "fixture", "stream": True, "messages": [{"role": "user", "content": "hi"}]}
+
+    def tearDown(self):
+        proxy._cb_consecutive_failures = 0
+        proxy._cb_open_until = 0.0
+        proxy._CB_FAILURE_THRESHOLD, proxy._CB_COOLDOWN = self.saved
+        self.env.stop()
+        self.temp.cleanup()
+
+    def drive(self, side_effect):
+        handler = self.FakeHandler()
+        server = make_server()
+        server.model_name = "fixture"
+        try:
+            with patch.object(proxy, "_upstream_urlopen", side_effect=side_effect), \
+                 patch.object(proxy, "_reserve_upstream_slot", lambda _s: None):
+                handled = proxy.Handler.stream_live(handler, server, self.body)
+        finally:
+            server.server_close()
+        return handler, handled
+
+    def http_error_raiser(self, code, payload):
+        import io
+        data = json.dumps(payload).encode("utf-8")
+
+        def raise_it(*_a, **_k):
+            raise urllib.error.HTTPError(
+                "http://127.0.0.1:1/v1/chat/completions", code, "err",
+                {"Content-Type": "application/json"}, io.BytesIO(data),
+            )
+
+        return raise_it
+
+    def test_retryable_http_error_exhaustion_records_a_failure(self):
+        handler, handled = self.drive(self.http_error_raiser(500, {"error": {"message": "internal server error"}}))
+        self.assertTrue(handled)
+        self.assertEqual(handler.status, 500)
+        self.assertEqual(proxy._cb_consecutive_failures, 1)
+
+    def test_connection_error_exhaustion_records_a_failure(self):
+        def boom(*_a, **_k):
+            raise OSError("Network is unreachable")
+        handler, handled = self.drive(boom)
+        self.assertTrue(handled)
+        self.assertEqual(handler.status, 502)
+        self.assertEqual(proxy._cb_consecutive_failures, 1)
+
+    def test_non_retryable_client_error_does_not_record_a_failure(self):
+        handler, handled = self.drive(self.http_error_raiser(404, {"error": {"message": "subscription route not found", "type": "upstream_route_error"}}))
+        self.assertTrue(handled)
+        self.assertEqual(handler.status, 404)
+        self.assertEqual(proxy._cb_consecutive_failures, 0)
+        self.assertEqual(proxy._cb_open_until, 0.0)
+
+    def test_repeated_connection_failures_open_the_breaker(self):
+        def boom(*_a, **_k):
+            raise OSError("Network is unreachable")
+        for _ in range(3):  # threshold is 3
+            self.drive(boom)
+        self.assertGreaterEqual(proxy._cb_consecutive_failures, 3)
+        self.assertGreater(proxy._cb_open_until, 0.0)
 
 
 if __name__ == "__main__":
