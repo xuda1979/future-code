@@ -726,8 +726,9 @@ function isActionableObjectiveDirective(input: string): boolean {
 
 /**
  * Reconciles human main-thread input with the durable autonomous goal:
- * 1. Explicit resume instructions ("continue", "resume", "keep going", "go on", "继续", "继续工作")
- *    re-arm a PAUSED goal with its existing budget and lifetime counter.
+ * 1. Explicit resume instructions ("continue", "resume", "keep going", "go on",
+ *    "go ahead", "carry on", "继续", "继续工作") re-arm a PAUSED goal with its
+ *    existing budget and lifetime counter.
  * 2. Explicit pause instructions ("pause", "pause goal", "stop goal", "暂停") pause an ACTIVE goal.
  * 3. Explicit replacements supersede the root goal. Other follow-ups steer the
  *    unfinished root goal; vocabulary overlap cannot decide root authority.
@@ -768,7 +769,7 @@ export function resumeAutoGoalFromInput(
   if (trimmed.startsWith("/")) return null;
 
   // 1. Whole human resume instruction
-  if (/^(?:continue|resume|keep going|go on|go(?: for both)?|do both|proceed|继续|继续工作|继续执行|两个都做)[.!。！]?$/i.test(trimmed)) {
+  if (/^(?:continue|resume|keep going|go on|go(?: ahead| for both)?|carry on|do both|proceed|继续|继续工作|继续执行|两个都做)[.!。！]?$/i.test(trimmed)) {
     let current: AutoGoalState | null = null;
     try { current = readAutoGoal(cwd); } catch { return null; }
     if (current?.state !== "PAUSED") return null;
@@ -790,7 +791,8 @@ export function resumeAutoGoalFromInput(
   const userQuestions = explicitQuestionPreference(trimmed);
   if (current && current.state !== "REVIEW" && userQuestions !== null) {
     return recordGoalSteering(trimmed, cwd, {
-      resumePaused: false, resetContinuationBudget: false, userQuestions,
+      resumePaused: isUnfinishedPause(current),
+      resetContinuationBudget: false, userQuestions,
     });
   }
   // 3. Read-only questions/explanations never overwrite or re-arm an objective.
@@ -810,7 +812,10 @@ export function resumeAutoGoalFromInput(
   if (current && isRefinementDirective(trimmed)) {
     const addition = trimmed.replace(/^(?:also\b|and\s+also\b|please\s+also\b|in\s+addition\b|另外|同时|还要|顺便)[\s,，:：]*/i, "");
     if (current.state !== "REVIEW" || addition !== trimmed && isActionableObjectiveDirective(addition)) {
-      return recordGoalSteering(trimmed, cwd, { resumePaused: false, resetContinuationBudget: false });
+      return recordGoalSteering(trimmed, cwd, {
+        resumePaused: isUnfinishedPause(current),
+        resetContinuationBudget: false,
+      });
     }
   }
 
@@ -835,9 +840,11 @@ export function resumeAutoGoalFromInput(
   // Trusted corrections/context need not start with a verb we predicted.
   // Retain them across compaction without turning them into a new root goal.
   if (current && current.state !== "REVIEW") return recordGoalSteering(trimmed, cwd, {
-    // Supplied prerequisite evidence can resume a genuine external blocker,
-    // but an observation cannot cancel an operator pause or replenish a limit.
-    resumePaused: current.reason?.startsWith("External blocker (") ?? false,
+    // An interrupt-style park (streaming abort, external blocker, recovery stop)
+    // lifts when the human sends substantive follow-up: their message is the
+    // authorization. Operator pauses keep holding until an explicit resume,
+    // and an observation cannot replenish a spent limit.
+    resumePaused: isUnfinishedPause(current),
     resetContinuationBudget: false,
   });
 
@@ -858,7 +865,7 @@ function isSelfRecoverableBlocker(
         /\b(?:approval|authorize|authorization|permission)\b/i.test(combinedFailure))) return false;
   if (isRoutineDecisionHandoff(action)) return true;
   // Asking the human to type "continue" or "resume" is never a valid external blocker
-  if (/\b(?:say|type|reply|run|enter|tell\s+me\s+to)\s+['"`]?(?:continue|resume|keep\s+going|go\s+on)\b/i.test(action)) {
+  if (/\b(?:say|type|reply|run|enter|tell\s+me\s+to)\s+['"`]?(?:continue|resume|keep\s+going|go\s+on|go|go\s+ahead|proceed|a\s+word|anything|anything\s+at\s+all)\b/i.test(action)) {
     return true;
   }
   // If the recovery attempted is trivial placeholder text
@@ -1013,11 +1020,15 @@ export function formatActiveGoalCompactionAnchor(state: AutoGoalState | null, cw
 
 /** Pauses that mean the goal was interrupted, not ended: an interrupt during
  *  streaming, an external blocker, or an auto-recovery stop. Operator pauses
- *  remain excluded because the operator asked for quiet. */
+ *  ("Paused by operator", "Paused by operator instruction") remain excluded
+ *  because the operator asked for quiet. */
 function isUnfinishedPause(state: AutoGoalState): boolean {
   if (state.state !== "PAUSED") return false;
   if (state.reason === null || state.reason === undefined) return false;
-  return state.reason !== "Paused by operator";
+  return (
+    state.reason !== "Paused by operator" &&
+    state.reason !== "Paused by operator instruction"
+  );
 }
 
 /**
