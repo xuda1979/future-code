@@ -213,6 +213,61 @@ test('fresh input captures the selected session even when the caller inherited a
   assert.equal(readAutoGoal(cwd)?.goal, 'Run the new session experiment');
 }));
 
+test('explicit resume vocabulary re-arms a paused goal without reparsing alternatives', () => fixture((cwd) => {
+  enableAutoGoal(loop, cwd, 1, { loop: { kind: 'continuous' } });
+  pauseAutoGoal(cwd);
+  for (const phrase of ['go ahead', 'carry on', 'continue', 'resume', 'keep going', 'go on', 'proceed']) {
+    const state = resumeAutoGoalFromInput(phrase, { cwd, mainThread: true });
+    assert.equal(state?.state, 'ACTIVE', `"${phrase}" must resume a paused goal`);
+    pauseAutoGoal(cwd);
+  }
+}));
+
+test('a substantive human follow-up lifts an interrupt-style park but never an operator pause', () => fixture((cwd) => {
+  enableAutoGoal(loop, cwd, 5, { loop: { kind: 'continuous' } });
+  parkActiveAutoGoal('Runtime failed before objective acceptance: aborted_streaming', cwd);
+  assert.equal(readAutoGoal(cwd)?.state, 'PAUSED');
+  let state = resumeAutoGoalFromInput('also add coverage for the new detector branch', { cwd, mainThread: true });
+  assert.equal(state?.state, 'ACTIVE', 'steering lifts an interrupt park');
+  assert.match(readAutoGoal(cwd)!.activeSteering!.join(' '), /detector branch/);
+
+  parkActiveAutoGoal('Foreground request failed: provider stream aborted mid-turn', cwd);
+  state = resumeAutoGoalFromInput('the ASI1 daemon logs are in /tmp/huanxin-daemon-ASI1.log', { cwd, mainThread: true });
+  assert.equal(state?.state, 'ACTIVE', 'supplied context lifts an interrupt park');
+
+  parkActiveAutoGoal('External blocker (network): executor unreachable for 14 rounds', cwd);
+  state = resumeAutoGoalFromInput('make sure the daemon respawn uses the fixed cold-boot budget', { cwd, mainThread: true });
+  assert.equal(state?.state, 'ACTIVE', 'refinements lift an interrupt park');
+
+  pauseAutoGoal(cwd);
+  state = resumeAutoGoalFromInput('also add coverage for the new detector branch', { cwd, mainThread: true });
+  assert.equal(state?.state, 'PAUSED', 'steering cannot cancel an operator pause');
+  assert.match(state!.reason!, /operator/i);
+
+  pauseAutoGoal(cwd, 'Paused by operator instruction');
+  state = resumeAutoGoalFromInput('context: the failing test is flaky on cold start', { cwd, mainThread: true });
+  assert.equal(state?.state, 'PAUSED', 'an explicit operator stop instruction keeps holding');
+
+  state = resumeAutoGoalFromInput('go ahead', { cwd, mainThread: true });
+  assert.equal(state?.state, 'ACTIVE', 'only explicit resume re-arms an operator pause');
+}));
+
+test('a say-go blocker report is self-recoverable and cannot pause the objective', () => fixture((cwd) => {
+  enableAutoGoal(loop, cwd, 5, { loop: { kind: 'continuous' } });
+  report(cwd, 'Status: blocked\nBlocker: no human reply yet\nBlocker type: external_dependency\n' +
+    'Recovery attempted: none\nExternal action required: reply "go" or say a word to continue\n');
+  const decision = decideAutoGoalContinuation({ cwd, mainThread: true, withinTurnBudget: true, failureReceipts: [] });
+  assert.equal(decision.kind, 'CONTINUE');
+  assert.match(decision.kind === 'CONTINUE' ? decision.prompt : '', /recoverable within your own tools/i);
+  assert.equal(readAutoGoal(cwd)?.state, 'ACTIVE');
+
+  report(cwd, 'Status: blocked\nBlocker: waiting for operator acknowledgment\nBlocker type: external_dependency\n' +
+    'Recovery attempted: none\nExternal action required: user must type go ahead to authorize the next step\n');
+  const held = decideAutoGoalContinuation({ cwd, mainThread: true, withinTurnBudget: true, failureReceipts: [] });
+  assert.equal(held.kind, 'CONTINUE', 'a say-go handoff is a routine decision, not an external blocker');
+  assert.equal(readAutoGoal(cwd)?.state, 'ACTIVE');
+}));
+
 test('bootstrap session identity registration imports no Node-only async machinery', () => {
   const source = readFileSync(new URL('../../src/bootstrap/state.ts', import.meta.url), 'utf8');
   assert.match(source, /import \{ configureAutoGoalSession \} from 'src\/utils\/autoGoalSessionId\.js'/);

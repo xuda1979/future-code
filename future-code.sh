@@ -116,14 +116,15 @@ case "$EFFORT" in
     ;;
 esac
 
-# ─── 1b. Per-request dp4 side-route env (optional) ───────────────────────── #
-# The proxy can reroute individual `dp4` requests to the aihuanxin DeepSeek-V4
-# subscription (see request_routes_to_dp4 in future_huanxin_future_proxy.py).
-# It needs HUANXIN_DP4_BASE_URL + HUANXIN_DP4_API_KEY (plus the optional
-# HUANXIN_DP4_UPSTREAM_MODEL / HUANXIN_DP4_MAX_INPUT_CHARS) in its own env.
-# Pull them from ~/.codex/secrets/huanxin.env WITHOUT clobbering vars the
-# caller may already have exported: parse the file with a subshell awk and
-# only export values for names that are not already set.
+# ─── 1b. Per-request side-route env (optional) ───────────────────────────── #
+# The proxy can reroute individual `dp4` / `GLM-5.3-Flash-W8A8` requests to
+# their aihuanxin subscriptions (see request_routes_to_dp4 /
+# request_routes_to_glm53flash in future_huanxin_future_proxy.py).
+# It needs HUANXIN_DP4_* / HUANXIN_GLM53FLASH_* (base URL + API key, plus the
+# optional UPSTREAM_MODEL / MAX_INPUT_CHARS) in its own env. Pull them from
+# ~/.codex/secrets/huanxin.env WITHOUT clobbering vars the caller may already
+# have exported: parse the file with a subshell awk and only export values for
+# names that are not already set.
 if [[ -f "${HOME}/.codex/secrets/huanxin.env" ]]; then
   while IFS='=' read -r _dp4_var _dp4_val; do
     [[ -z "$_dp4_var" ]] && continue
@@ -135,7 +136,7 @@ if [[ -f "${HOME}/.codex/secrets/huanxin.env" ]]; then
     fi
   done < <(
     awk '
-      /^export[[:space:]]+HUANXIN_DP4_/ {
+      /^export[[:space:]]+HUANXIN_(DP4|GLM53FLASH)_/ {
         line = $0
         sub(/^export[[:space:]]+/, "", line)
         print line

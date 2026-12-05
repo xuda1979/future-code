@@ -165,8 +165,20 @@ export const MODEL_CATALOG: CatalogModel[] = [
     label: "Huanxin DP4 (DeepSeek-V4-Flash)",
     description:
       "DeepSeek-V4-Flash route behind the Huanxin OpenAI-compatible upstream; " +
-      "upstream id overridable via HUANXIN_DP4_UPSTREAM_MODEL.",
-    upstreamIdEnv: "HUANXIN_DP4_UPSTREAM_MODEL",
+      "upstream id overridable via HUANXIN_DP4_ROUTE_MODEL.",
+    upstreamIdEnv: "HUANXIN_DP4_ROUTE_MODEL",
+    upstreamDefaultId: "deepseek_v4",
+  },
+  {
+    id: "GLM-5.3-Flash-W8A8",
+    provider: "huanxin",
+    label: "Huanxin GLM-5.3-Flash-W8A8",
+    description:
+      "GLM-5.3-Flash-W8A8 on the Huanxin model-subscribe/123 qdlake endpoint " +
+      "(raw hex Authorization, no Bearer); upstream id overridable via " +
+      "HUANXIN_GLM53FLASH_UPSTREAM_MODEL.",
+    upstreamIdEnv: "HUANXIN_GLM53FLASH_UPSTREAM_MODEL",
+    upstreamDefaultId: "glm53-flash",
   },
 ];
 
