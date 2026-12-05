@@ -1,0 +1,58 @@
+/**
+ * Huanxin (焕新 / aihuanxin.cn) environment registry.
+ *
+ * The environments (ASI1/ASI2/ASI3 …) are persistent "train-dev" compute
+ * environments on the aihuanxin Kunlun platform. Each is fronted by a local
+ * resident browser daemon (huanxin_browser_daemon.js, vendored in
+ * quantum-gpt/browser-automation) that drives the platform's in-page xterm
+ * shell and exposes it over authenticated-free loopback HTTP on 127.0.0.1.
+ *
+ * That loopback daemon is the integration boundary. The private platform
+ * endpoints (login refresh, env start/stop, Jupyter ingress) stay INSIDE the
+ * daemon; this adapter never talks to aihuanxin.cn directly. If those private
+ * endpoints change, only the daemon changes — the MCP tools stay stable.
+ *
+ * Loopback ports mirror the daemon's ENV_PORTS table exactly.
+ */
+
+export type EnvName = "ASI1" | "ASI2" | "ASI3";
+
+export interface EnvSpec {
+  /** Stable human name used in all MCP tool arguments. */
+  name: EnvName;
+  /** aihuanxin train-dev environment id (dl-…); informational only. */
+  envId: string;
+  /** Loopback port the resident browser daemon listens on. */
+  port: number;
+}
+
+/** Only these three environments are exposed. Add here (and in the daemon's
+ * ENV_PORTS) to expose more; everything else in the system fails closed. */
+export const ENVS: Readonly<Record<EnvName, EnvSpec>> = Object.freeze({
+  ASI1: { name: "ASI1", envId: "dl-9a5a098accce31c28cf4c6ca23391341", port: 20646 },
+  ASI2: { name: "ASI2", envId: "dl-868c196fb82d3e0b8cfbbe826d8afd0a", port: 19004 },
+  ASI3: { name: "ASI3", envId: "dl-03ad1ee234303368b369561774738489", port: 20653 },
+});
+
+export const ENV_NAMES: readonly EnvName[] = Object.freeze(
+  Object.keys(ENVS) as EnvName[],
+);
+
+export function isEnvName(value: unknown): value is EnvName {
+  return typeof value === "string" && Object.hasOwn(ENVS, value);
+}
+
+/** Resolve a validated env spec or throw a model-readable error. */
+export function requireEnv(name: unknown): EnvSpec {
+  if (!isEnvName(name)) {
+    throw new Error(
+      `unknown environment ${JSON.stringify(name)}; expected one of ${ENV_NAMES.join(", ")}`,
+    );
+  }
+  return ENVS[name];
+}
+
+/** Loopback base URL for a daemon. Reserved for tests; always 127.0.0.1. */
+export function loopbackBaseUrl(spec: EnvSpec, host = "127.0.0.1"): string {
+  return `http://${host}:${spec.port}`;
+}
