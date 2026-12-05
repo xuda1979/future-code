@@ -1187,7 +1187,7 @@ def request_routes_to_dp4(body: dict[str, Any]) -> bool:
     (e.g. the default cmri/GLM-5.3 one) send 'dp4' turns to the aihuanxin
     DeepSeek-V4 subscription instead of the gateway that would 404 on it.
     The upstream model id itself is remapped separately via
-    HUANXIN_DP4_UPSTREAM_MODEL (see build_upstream_body)."""
+    HUANXIN_DP4_ROUTE_MODEL (see build_upstream_body)."""
     model = body.get("model")
     if not (isinstance(model, str) and model.strip().lower() == "dp4"):
         return False
@@ -1195,6 +1195,31 @@ def request_routes_to_dp4(body: dict[str, Any]) -> bool:
         os.environ.get("HUANXIN_DP4_API_KEY", "").strip()
     )
 
+
+def request_routes_to_glm53flash(body: dict[str, Any]) -> bool:
+    """True when THIS request asks for the 'GLM-5.3-Flash-W8A8' model and a
+    GLM-5.3-Flash-W8A8 qdlake side-route is configured in the proxy's
+    environment. Mirrors the dp4 side-route pattern: the default gateway has
+    no such model, so these turns go to the aihuanxin model-subscribe
+    endpoint instead. The upstream model id itself is remapped separately via
+    HUANXIN_GLM53FLASH_UPSTREAM_MODEL (see build_upstream_body)."""
+    model = body.get("model")
+    if not (isinstance(model, str) and model.strip().lower() == "glm-5.3-flash-w8a8"):
+        return False
+    return bool(os.environ.get("HUANXIN_GLM53FLASH_BASE_URL", "").strip()) and bool(
+        os.environ.get("HUANXIN_GLM53FLASH_API_KEY", "").strip()
+    )
+
+
+# The aihuanxin DeepSeek-V4 subscription (the dp4 side-route) serves the id
+# "deepseek_v4". This is deliberately NOT HUANXIN_DP4_UPSTREAM_MODEL: that
+# variable also names the CMRI base gateway's legacy dp4 alias ("DeepSeek-V4"),
+# and cmri.env exports exactly that. A caller environment that has sourced
+# cmri.env therefore used to corrupt the side-route request into a 404
+# "subscription route not found" (the gateway has no "DeepSeek-V4" route).
+# HUANXIN_DP4_ROUTE_MODEL overrides the side-route id when a deployment needs a
+# different subscription name.
+DP4_ROUTE_DEFAULT_MODEL = "deepseek_v4"
 
 # DeepSeek-V4 accepts far more input than the GLM-5.3 cmri route's compressed
 # window, and its tool-heavy use (write/edit tool_call arguments serialized
@@ -1246,6 +1271,11 @@ def build_upstream_body(server: ThreadingHTTPServer, body: dict[str, Any], force
     # `str(max_input_chars)` fallback inherited 24000 and compact_messages
     # then trimmed the oldest tool turn on essentially every request).
     max_input_chars = int(getattr(server, "max_input_chars", 24000))
+    if not getattr(server, 'profile_route', False) and request_routes_to_glm53flash(body):
+        try:
+            max_input_chars = int(os.environ.get("HUANXIN_GLM53FLASH_MAX_INPUT_CHARS", str(max_input_chars)))
+        except ValueError:
+            pass
     if not getattr(server, 'profile_route', False) and target_is_deepseek(server, body):
         try:
             max_input_chars = int(os.environ.get("HUANXIN_DP4_MAX_INPUT_CHARS", str(DEEPSEEK_DEFAULT_MAX_INPUT_CHARS)))
@@ -1292,7 +1322,17 @@ def build_upstream_body(server: ThreadingHTTPServer, body: dict[str, Any], force
     if not getattr(server, 'profile_route', False) and isinstance(upstream_model, str) and upstream_model.lower() == "glm5.2":
         upstream_model = os.environ.get("HUANXIN_GLM52_UPSTREAM_MODEL", "glm-5.2")
     if not getattr(server, 'profile_route', False) and isinstance(upstream_model, str) and upstream_model.lower() == "dp4":
-        upstream_model = os.environ.get("HUANXIN_DP4_UPSTREAM_MODEL", upstream_model)
+        # The 'dp4' alias is overloaded: the base gateway resolves it through
+        # HUANXIN_DP4_UPSTREAM_MODEL, while the aihuanxin side-route has its own
+        # id. Resolve against the route actually being taken so a CMRI alias in
+        # the environment cannot leak into the subscription request.
+        if request_routes_to_dp4(body):
+            upstream_model = os.environ.get("HUANXIN_DP4_ROUTE_MODEL", DP4_ROUTE_DEFAULT_MODEL).strip() or DP4_ROUTE_DEFAULT_MODEL
+        else:
+            upstream_model = os.environ.get("HUANXIN_DP4_UPSTREAM_MODEL", upstream_model)
+    if not getattr(server, 'profile_route', False) and isinstance(upstream_model, str) and upstream_model.lower() == "glm-5.3-flash-w8a8":
+        default_glm53 = "glm53-flash" if request_routes_to_glm53flash(body) else upstream_model
+        upstream_model = os.environ.get("HUANXIN_GLM53FLASH_UPSTREAM_MODEL", default_glm53)
     if upstream_model:
         upstream_body["model"] = upstream_model
     send_reasoning_params = os.environ.get("HUANXIN_GLM52_SEND_REASONING_PARAMS", "1").strip().lower() in _TRUTHY
@@ -1414,6 +1454,23 @@ def build_upstream_request(server: ThreadingHTTPServer, upstream_body: dict[str,
         }
         return urllib.request.Request(
             chat_completions_url(os.environ["HUANXIN_DP4_BASE_URL"]),
+            data=json.dumps(upstream_body).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+    # Per-request GLM-5.3-Flash-W8A8 side-route: the qdlake model-subscribe
+    # gateway validates the hex API key as a RAW Authorization header value --
+    # a "Bearer " prefix or an X-Ca-Key appcode JWT both come back HTTP 401
+    # ("Jwt is not in the form of Header.Payload.Signature with two dots and 3
+    # sections"). Verified by direct probing on 2026-12-05: only
+    # "Authorization: <hex key>" returns 200; upstream id is glm53-flash.
+    if not getattr(server, 'profile_route', False) and body is not None and request_routes_to_glm53flash(body):
+        headers = {
+            "Authorization": os.environ["HUANXIN_GLM53FLASH_API_KEY"].strip(),
+            "Content-Type": "application/json",
+        }
+        return urllib.request.Request(
+            os.environ["HUANXIN_GLM53FLASH_BASE_URL"].strip().rstrip("/") + "/v1/chat/completions",
             data=json.dumps(upstream_body).encode("utf-8"),
             headers=headers,
             method="POST",
