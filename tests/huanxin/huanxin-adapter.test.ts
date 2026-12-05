@@ -1,0 +1,307 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createServer, type Server } from "node:http";
+import { request } from "node:http";
+
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+
+import { DaemonClient } from "../../adapters/huanxin/client.ts";
+import { ENVS, requireEnv, isEnvName, ENV_NAMES } from "../../adapters/huanxin/envs.ts";
+import {
+  buildShellCommand,
+  buildCodeCommand,
+  buildReadFileCommand,
+  buildWriteFileCommand,
+  decodeBase64Payload,
+  shquote,
+  dirname,
+} from "../../adapters/huanxin/commands.ts";
+import { createHuanxinServer } from "../../adapters/huanxin/mcp-server.ts";
+
+// A fake daemon replicating only the loopback surface this adapter depends on.
+function fakeDaemon(): { server: Server; port: () => number; close: () => Promise<void> } {
+  const server = createServer(async (req, res) => {
+    const json = (code: number, body: unknown) => {
+      res.writeHead(code, { "content-type": "application/json" });
+      res.end(JSON.stringify(body));
+    };
+    if (req.method === "GET" && req.url === "/health") {
+      return json(200, {
+        ok: true, ready: true, startupState: "ready", startupError: null,
+        env: "ASI1", port: 1, pid: 42, uptime: 5, commandCount: 3,
+        busy: false, busyAgeMs: 0, shellSurfaceReady: true, authDriftDetected: false,
+        currentUrl: "https://aihuanxin.cn/x", healthSummary: "ready",
+      });
+    }
+    if (req.method === "POST" && req.url === "/exec") {
+      let body = "";
+      for await (const c of req) body += c;
+      const { command } = JSON.parse(body);
+      if (command === "__boom__") return json(500, { ok: false, error: "kaboom" });
+      return json(200, {
+        ok: true, envName: "ASI1", command, output: "hello\n", commandStatus: 0,
+        commandOk: true, durationMs: 12,
+      });
+    }
+    if (req.method === "GET" && req.url === "/terminal") {
+      return json(200, { ok: true, terminal: "prompt$ " });
+    }
+    return json(404, { ok: false, error: "not found" });
+  });
+  return {
+    server,
+    port: () => (server.address() as any).port,
+    close: () => new Promise<void>((r) => server.close(() => r())),
+  };
+}
+
+test("env registry: only ASI1/2/3 exposed, ids/ports match the daemon table", () => {
+  assert.deepEqual([...ENV_NAMES].sort(), ["ASI1", "ASI2", "ASI3"]);
+  assert.equal(ENVS.ASI1.port, 20646);
+  assert.equal(ENVS.ASI2.port, 19004);
+  assert.equal(ENVS.ASI3.port, 20653);
+  assert.ok(isEnvName("ASI2"));
+  assert.ok(!isEnvName("AI"));
+  assert.throws(() => requireEnv("AI"), /unknown environment/);
+});
+
+test("command builders quote exactly once and are POSIX-safe", () => {
+  assert.equal(shquote("a'b"), `'a'\\''b'`);
+  assert.throws(() => shquote("a\u0000b"), /NUL/);
+  // injection attempt stays inert inside single quotes
+  const cmd = buildShellCommand("echo hi; rm -rf /", { cwd: "/tmp/x" });
+  assert.ok(cmd.startsWith("cd '/tmp/x' && bash -lc "));
+  assert.ok(cmd.includes("echo hi; rm -rf /")); // literal, quoted by bash -lc '...'
+  // code is fed over a quoted heredoc => no expansion
+  const code = buildCodeCommand("print('$HOME')", "python3");
+  assert.ok(code.startsWith("python3 - <<'__FUTURE_CODE_PROGRAM__'"));
+  assert.ok(code.trimEnd().endsWith("__FUTURE_CODE_PROGRAM__"));
+  // write uses base64 decode to a quoted path
+  const w = buildWriteFileCommand("/root/a b/c.txt", "aGk=");
+  assert.ok(w.includes("| base64 -d > '/root/a b/c.txt'"));
+  assert.ok(w.includes("mkdir -p '/root/a b'"));
+  // read bounds with head -c and pipefail so head failures surface as status
+  assert.equal(
+    buildReadFileCommand("/etc/hostname", 10),
+    "set -o pipefail; head -c 10 '/etc/hostname' | base64 | tr -d '\\n'",
+  );
+  assert.equal(dirname("/root/a/b.txt"), "/root/a");
+  assert.equal(dirname("/a"), "/");
+});
+
+test("decodeBase64Payload: empty ok, whitespace noise stripped, corrupt rejected", () => {
+  // empty payload is a valid empty file
+  const empty = decodeBase64Payload("");
+  assert.ok(empty.ok);
+  if (empty.ok) assert.equal(empty.bytes.length, 0);
+  // whitespace around a payload is terminal/daemon capture noise
+  const clean = decodeBase64Payload(" aGk= \n");
+  assert.ok(clean.ok);
+  if (clean.ok) assert.equal(clean.bytes.toString("utf8"), "hi");
+  // non-alphabet chars or bad length are corrupt, never silently mangled
+  for (const bad of ["not base64!!", "aG", "aGk====", "!!!!"]) {
+    const r = decodeBase64Payload(bad);
+    assert.ok(!r.ok, `expected rejection for ${JSON.stringify(bad)}`);
+    if (!r.ok) assert.match(r.reason, /malformed base64 payload/);
+  }
+});
+
+test("DaemonClient: health / exec / error mapping against fake daemon", async () => {
+  const d = fakeDaemon();
+  await new Promise<void>((r) => d.server.listen(0, "127.0.0.1", r));
+  const spec = { name: "ASI1" as const, envId: "dl-x", port: d.port() };
+  const client = new DaemonClient(spec);
+  try {
+    const h = await client.health();
+    assert.equal(h.ready, true);
+    assert.equal(h.shellSurfaceReady, true);
+
+    const r = await client.exec("echo hi", 5000);
+    assert.equal(r.commandStatus, 0);
+    assert.equal(r.output, "hello\n");
+
+    await assert.rejects(() => client.exec("__boom__", 5000), /HTTP 500/);
+  } finally {
+    await d.close();
+  }
+});
+
+test("DaemonClient: unreachable daemon becomes a typed error, not a crash", async () => {
+  // Port 1 on loopback is refused; fetch must surface as HuanxinClientError.
+  const client = new DaemonClient({ name: "ASI1", envId: "dl-x", port: 1 }, { timeoutMs: 2000 });
+  await assert.rejects(() => client.health(), /unreachable/);
+});
+
+// ---------------------------------------------------------------------------
+// MCP dispatch layer, driven over InMemoryTransport with a fake daemon client.
+// ---------------------------------------------------------------------------
+
+const healthCanned = {
+  ok: true, ready: true, startupState: "ready", startupError: null,
+  env: "ASI1", port: 1, pid: 42, uptime: 5, commandCount: 3,
+  busy: false, busyAgeMs: 0, shellSurfaceReady: true, authDriftDetected: false,
+  currentUrl: "https://aihuanxin.cn/x", healthSummary: "ready",
+};
+
+interface FakeExecResult {
+  output: string;
+  commandStatus: number;
+  commandOk: boolean;
+}
+
+/** Connect the real MCP server to a test client, with every env backed by `daemon`. */
+async function withServer(
+  daemon: (specName: string) => { health: () => Promise<unknown>; exec: (command: string, waitMs: number) => Promise<FakeExecResult> },
+  fn: (client: Client) => Promise<void>,
+): Promise<void> {
+  const server = createHuanxinServer({
+    createClient: (spec) => daemon(spec.name) as any,
+  });
+  const [serverT, clientT] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "test-client", version: "0.0.0" });
+  await Promise.all([server.connect(serverT), client.connect(clientT)]);
+  try {
+    await fn(client);
+  } finally {
+    await Promise.all([server.close(), client.close()]);
+  }
+}
+
+test("dispatch: list_environments mixes reachable and unreachable rows", async () => {
+  await withServer(
+    (name) => ({
+      health: async () => {
+        if (name !== "ASI1") throw new Error("daemon down");
+        return healthCanned;
+      },
+      exec: async () => { throw new Error("not used"); },
+    }),
+    async (client) => {
+      const res: any = await client.callTool({ name: "list_environments", arguments: {} });
+      assert.notEqual(res.isError, true);
+      const parsed = JSON.parse(res.content[0].text);
+      assert.equal(parsed.environments.length, 3);
+      const asi1 = parsed.environments.find((r: any) => r.name === "ASI1");
+      assert.equal(asi1.reachable, true);
+      assert.equal(asi1.ready, true);
+      assert.equal(asi1.shellSurfaceReady, true);
+      const asi2 = parsed.environments.find((r: any) => r.name === "ASI2");
+      assert.equal(asi2.reachable, false);
+      assert.match(asi2.error, /daemon down/);
+    },
+  );
+});
+
+test("dispatch: run_shell wraps the command and reports daemon status", async () => {
+  const calls: { command: string; waitMs: number }[] = [];
+  await withServer(
+    () => ({
+      health: async () => healthCanned,
+      exec: async (command: string, waitMs: number) => {
+        calls.push({ command, waitMs });
+        return { output: "hello\n", commandStatus: 0, commandOk: true };
+      },
+    }),
+    async (client) => {
+      const res: any = await client.callTool({
+        name: "run_shell",
+        arguments: { env: "ASI1", command: "echo hi", cwd: "/tmp/w" },
+      });
+      assert.notEqual(res.isError, true);
+      const parsed = JSON.parse(res.content[0].text);
+      assert.equal(parsed.exitStatus, 0);
+      assert.equal(parsed.output, "hello\n");
+      assert.match(calls[0].command, /^cd '\/tmp\/w' && bash -lc /);
+      assert.ok(calls[0].command.includes("echo hi"));
+      assert.equal(calls[0].waitMs, 120000); // default wait
+    },
+  );
+});
+
+test("dispatch: run_shell without a command fails closed before any exec", async () => {
+  await withServer(
+    () => {
+      throw new Error("client must not be constructed");
+    },
+    async (client) => {
+      const res: any = await client.callTool({
+        name: "run_shell",
+        arguments: { env: "ASI1", command: "" },
+      });
+      assert.equal(res.isError, true);
+      assert.match(res.content[0].text, /command is required/);
+    },
+  );
+});
+
+test("dispatch: read_file returns tiny (<=9 byte) files losslessly", async () => {
+  const calls: string[] = [];
+  await withServer(
+    () => ({
+      health: async () => healthCanned,
+      exec: async (command: string) => {
+        calls.push(command);
+        return { output: Buffer.from("hi").toString("base64"), commandStatus: 0, commandOk: true };
+      },
+    }),
+    async (client) => {
+      const res: any = await client.callTool({
+        name: "read_file",
+        arguments: { env: "ASI1", path: "/root/tiny" },
+      });
+      assert.notEqual(res.isError, true);
+      const parsed = JSON.parse(res.content[0].text);
+      assert.equal(parsed.bytes, 2);
+      assert.equal(parsed.encoding, "utf8");
+      assert.equal(parsed.content, "hi");
+      assert.equal(parsed.truncated, false);
+      // pipefail sentinel is present so a missing file cannot masquerade as empty
+      assert.match(calls[0], /^set -o pipefail; head -c 262144 '\/root\/tiny'/);
+    },
+  );
+});
+
+test("dispatch: read_file surfaces nonzero status and corrupt payloads as errors", async () => {
+  let mode: "missing" | "corrupt" = "missing";
+  await withServer(
+    () => ({
+      health: async () => healthCanned,
+      exec: async (command: string) => {
+        if (mode === "missing") {
+          return { output: "", commandStatus: 1, commandOk: false };
+        }
+        return { output: "not base64!!", commandStatus: 0, commandOk: true };
+      },
+    }),
+    async (client) => {
+      const missing: any = await client.callTool({
+        name: "read_file",
+        arguments: { env: "ASI1", path: "/root/nope" },
+      });
+      assert.equal(missing.isError, true);
+      assert.match(missing.content[0].text, /read failed \(status 1\)/);
+
+      mode = "corrupt";
+      const corrupt: any = await client.callTool({
+        name: "read_file",
+        arguments: { env: "ASI1", path: "/root/corrupt" },
+      });
+      assert.equal(corrupt.isError, true);
+      assert.match(corrupt.content[0].text, /malformed base64 payload/);
+    },
+  );
+});
+
+test("dispatch: unknown tool fails closed", async () => {
+  await withServer(
+    () => {
+      throw new Error("client must not be constructed");
+    },
+    async (client) => {
+      const res: any = await client.callTool({ name: "nope", arguments: {} });
+      assert.equal(res.isError, true);
+      assert.match(res.content[0].text, /unknown tool/);
+    },
+  );
+});

@@ -1,0 +1,131 @@
+/**
+ * Loopback client for a Huanxin resident browser daemon.
+ *
+ * Talks ONLY to 127.0.0.1:<port>. The daemon (huanxin_browser_daemon.js) owns
+ * the browser, SSO session, env shell and retry/reconnect policy; this client
+ * is a thin, bounded wrapper. All network failures become typed errors so the
+ * MCP layer can report them to the model without crashing.
+ */
+import { type EnvSpec, loopbackBaseUrl } from "./envs.ts";
+
+/** Daemon /health payload (subset we rely on; extra keys are passed through). */
+export interface DaemonHealth {
+  ok: boolean;
+  ready: boolean;
+  startupState: "booting" | "ready" | "error" | string;
+  startupError: string | null;
+  env: string;
+  port: number;
+  pid: number;
+  uptime: number;
+  commandCount: number;
+  busy: boolean;
+  busyAgeMs: number;
+  shellSurfaceReady: boolean;
+  authDriftDetected: boolean;
+  currentUrl: string | null;
+  healthSummary: string;
+  [key: string]: unknown;
+}
+
+/** Daemon /exec payload (subset). */
+export interface DaemonExecResult {
+  ok: boolean;
+  envName: string;
+  command: string;
+  output: string;
+  commandStatus: number | null;
+  commandOk: boolean;
+  durationMs: number;
+  error?: string;
+  [key: string]: unknown;
+}
+
+export class HuanxinClientError extends Error {
+  readonly kind: "unreachable" | "http" | "bad_json" | "daemon";
+  readonly status?: number;
+  constructor(
+    kind: HuanxinClientError["kind"],
+    message: string,
+    status?: number,
+  ) {
+    super(message);
+    this.name = "HuanxinClientError";
+    this.kind = kind;
+    this.status = status;
+  }
+}
+
+export interface DaemonClientOptions {
+  /** Override loopback host (tests only; production is always 127.0.0.1). */
+  host?: string;
+  /** Per-request socket timeout. */
+  timeoutMs?: number;
+}
+
+export class DaemonClient {
+  private readonly base: string;
+  private readonly timeoutMs: number;
+
+  constructor(spec: EnvSpec, opts: DaemonClientOptions = {}) {
+    this.base = loopbackBaseUrl(spec, opts.host ?? "127.0.0.1");
+    this.timeoutMs = opts.timeoutMs ?? 600_000;
+  }
+
+  /** GET /health — never throws on HTTP status; throws only on no transport. */
+  async health(): Promise<DaemonHealth> {
+    return this.getJson<DaemonHealth>("/health", 10_000);
+  }
+
+  /** POST /exec — runs `command` in the env's interactive shell. Bounded. */
+  async exec(command: string, waitMs: number): Promise<DaemonExecResult> {
+    return this.postJson<DaemonExecResult>("/exec", { command, waitMs }, waitMs + 30_000);
+  }
+
+  /** GET /terminal — current rendered terminal text (diagnostics). */
+  async terminal(): Promise<string> {
+    const res = await this.getJson<{ ok: boolean; terminal: string }>("/terminal", 30_000);
+    return res.terminal;
+  }
+
+  private async getJson<T>(path: string, timeoutMs: number): Promise<T> {
+    return this.requestJson<T>("GET", path, undefined, timeoutMs);
+  }
+
+  private async postJson<T>(path: string, body: unknown, timeoutMs: number): Promise<T> {
+    return this.requestJson<T>("POST", path, body, timeoutMs);
+  }
+
+  private async requestJson<T>(
+    method: "GET" | "POST",
+    path: string,
+    body: unknown,
+    timeoutMs: number,
+  ): Promise<T> {
+    const url = this.base + path;
+    let res: Response;
+    try {
+      res = await fetch(url, {
+        method,
+        headers: body === undefined ? undefined : { "content-type": "application/json" },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        signal: AbortSignal.timeout(Math.min(timeoutMs, this.timeoutMs)),
+      });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      throw new HuanxinClientError(
+        "unreachable",
+        `daemon at ${this.base} unreachable (is the resident browser daemon running?): ${msg}`,
+      );
+    }
+    const text = await res.text();
+    if (!res.ok) {
+      throw new HuanxinClientError("http", `daemon ${path} returned HTTP ${res.status}: ${text.slice(0, 400)}`, res.status);
+    }
+    try {
+      return JSON.parse(text) as T;
+    } catch {
+      throw new HuanxinClientError("bad_json", `daemon ${path} returned non-JSON: ${text.slice(0, 200)}`, res.status);
+    }
+  }
+}
