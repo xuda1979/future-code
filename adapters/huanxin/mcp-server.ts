@@ -1,0 +1,354 @@
+#!/usr/bin/env node
+/**
+ * Huanxin MCP adapter — exposes aihuanxin.cn train-dev environments (ASI1/2/3)
+ * as MCP tools to Future Code over stdio.
+ *
+ *   Future Code  ──MCP stdio──▶  this server  ──loopback HTTP──▶  resident
+ *                                                                 browser daemon
+ *                                                                 (owns SSO + xterm)
+ *
+ * Run standalone or wire it into a project `.mcp.json`:
+ *   "huanxin": { "command": "node", "args": ["--experimental-strip-types",
+ *               "<repo>/adapters/huanxin/mcp-server.ts"] }
+ *
+ * IMPORTANT: stdout is the MCP transport. ALL human logging goes to stderr.
+ */
+import { realpathSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import {
+  CallToolRequestSchema,
+  ListToolsRequestSchema,
+} from "@modelcontextprotocol/sdk/types.js";
+
+import { DaemonClient, HuanxinClientError } from "./client.ts";
+import { ENVS, ENV_NAMES, requireEnv, type EnvSpec } from "./envs.ts";
+import {
+  buildCodeCommand,
+  buildReadFileCommand,
+  buildShellCommand,
+  buildWriteFileCommand,
+  decodeBase64Payload,
+} from "./commands.ts";
+
+/** Hard caps so a runaway command cannot flood the model context. */
+const MAX_OUTPUT_BYTES = 256 * 1024;
+const MAX_READ_BYTES = 1024 * 1024;
+
+/** The daemon surface the MCP tools rely on (structural so tests can fake it). */
+export type DaemonLike = Pick<DaemonClient, "health" | "exec">;
+
+function clip(text: string, limit = MAX_OUTPUT_BYTES): { text: string; truncated: boolean } {
+  const buf = Buffer.from(text, "utf8");
+  if (buf.length <= limit) return { text, truncated: false };
+  return {
+    text: buf.subarray(0, limit).toString("utf8") + `\n…[truncated ${buf.length - limit} bytes]`,
+    truncated: true,
+  };
+}
+
+function ok(obj: unknown): { content: { type: "text"; text: string }[]; isError?: boolean } {
+  return { content: [{ type: "text", text: JSON.stringify(obj, null, 2) }] };
+}
+
+function fail(message: string): { content: { type: "text"; text: string }[]; isError: true } {
+  return { content: [{ type: "text", text: message }], isError: true };
+}
+
+/** Run a built command in the env via the daemon, clipping output and surfacing status. */
+async function runInEnv(
+  client: DaemonLike,
+  command: string,
+  waitMs: number,
+): Promise<{ content: { type: "text"; text: string }[]; isError?: boolean }> {
+  try {
+    const res = await client.exec(command, waitMs);
+    const clipped = clip(res.output ?? "");
+    return ok({
+      env: res.envName,
+      ok: res.ok,
+      exitStatus: res.commandStatus,
+      commandOk: res.commandOk,
+      durationMs: res.durationMs,
+      truncated: clipped.truncated,
+      output: clipped.text,
+      ...(res.error ? { error: res.error } : {}),
+    });
+  } catch (e) {
+    return fail(errorText(e));
+  }
+}
+
+function errorText(e: unknown): string {
+  if (e instanceof HuanxinClientError) return `[${e.kind}] ${e.message}`;
+  return e instanceof Error ? e.message : String(e);
+}
+
+const ENV_SCHEMA = {
+  type: "string",
+  enum: [...ENV_NAMES],
+  description: `Target environment: ${ENV_NAMES.join(", ")}.`,
+} as const;
+
+const TOOLS = [
+  {
+    name: "list_environments",
+    description:
+      "List the Huanxin train-dev environments (ASI1/ASI2/ASI3) with live daemon health (ready, shell surface, auth drift, busy).",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "environment_health",
+    description: "Report one environment's resident-daemon health and readiness.",
+    inputSchema: {
+      type: "object",
+      properties: { env: ENV_SCHEMA },
+      required: ["env"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "run_shell",
+    description:
+      "Run a shell command in the environment's interactive shell and return output + exit status.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        env: ENV_SCHEMA,
+        command: { type: "string", description: "Shell command (POSIX bash).", maxLength: 100000 },
+        cwd: { type: "string", description: "Optional working directory to cd into first." },
+        waitMs: { type: "integer", minimum: 1000, maximum: 1_500_000, description: "Max wait (default 120000)." },
+      },
+      required: ["env", "command"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "run_code",
+    description: "Run a code snippet via python3 / node / bash over stdin and return output + exit status.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        env: ENV_SCHEMA,
+        code: { type: "string", description: "Program source.", maxLength: 200000 },
+        interpreter: { type: "string", enum: ["python3", "node", "bash"], description: "Runtime (default python3)." },
+        cwd: { type: "string", description: "Optional working directory." },
+        waitMs: { type: "integer", minimum: 1000, maximum: 1_500_000 },
+      },
+      required: ["env", "code"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "read_file",
+    description: "Read a file from the environment (lossless via base64) and return its contents.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        env: ENV_SCHEMA,
+        path: { type: "string", description: "Absolute file path inside the env." },
+        maxBytes: { type: "integer", minimum: 1, maximum: MAX_READ_BYTES, description: "Max bytes to read (default 262144)." },
+        waitMs: { type: "integer", minimum: 1000, maximum: 1_500_000 },
+      },
+      required: ["env", "path"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "write_file",
+    description: "Write a file into the environment (creates parent dirs). Content is utf8 text or base64.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        env: ENV_SCHEMA,
+        path: { type: "string", description: "Absolute file path inside the env." },
+        content: { type: "string", description: "File content.", maxLength: 2_000_000 },
+        encoding: { type: "string", enum: ["utf8", "base64"], description: "Content encoding (default utf8)." },
+        waitMs: { type: "integer", minimum: 1000, maximum: 1_500_000 },
+      },
+      required: ["env", "path", "content"],
+      additionalProperties: false,
+    },
+  },
+] as const;
+
+export interface HuanxinServerOptions {
+  /** Daemon client factory; defaults to the real 127.0.0.1 DaemonClient. */
+  createClient?: (spec: EnvSpec) => DaemonLike;
+}
+
+/**
+ * Build the MCP server instance. Kept importable (no module-load side effects)
+ * so tests can drive it over InMemoryTransport with a fake daemon client.
+ */
+export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
+  const createClient = opts.createClient ?? ((spec: EnvSpec) => new DaemonClient(spec));
+
+  const server = new Server(
+    { name: "future-code-huanxin", version: "0.1.0" },
+    { capabilities: { tools: {} } },
+  );
+
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
+
+  server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    const { name, arguments: args = {} } = request.params;
+    const a = args as Record<string, unknown>;
+    console.error(`[huanxin-mcp] tool=${name} env=${String(a.env ?? "-")}`);
+
+    try {
+      switch (name) {
+        case "list_environments": {
+          const rows = await Promise.all(
+            ENV_NAMES.map(async (n) => {
+              const spec = ENVS[n];
+              try {
+                const h = await createClient(spec).health();
+                return {
+                  name: n,
+                  envId: spec.envId,
+                  port: spec.port,
+                  reachable: true,
+                  ready: h.ready,
+                  startupState: h.startupState,
+                  shellSurfaceReady: h.shellSurfaceReady,
+                  busy: h.busy,
+                  authDriftDetected: h.authDriftDetected,
+                  uptime: h.uptime,
+                  commandCount: h.commandCount,
+                  summary: h.healthSummary,
+                  ...(h.startupError ? { startupError: h.startupError } : {}),
+                };
+              } catch (e) {
+                return { name: n, envId: spec.envId, port: spec.port, reachable: false, error: errorText(e) };
+              }
+            }),
+          );
+          return ok({ environments: rows });
+        }
+
+        case "environment_health": {
+          const spec = requireEnv(a.env);
+          const h = await createClient(spec).health();
+          return ok({ name: spec.name, envId: spec.envId, port: spec.port, ...h });
+        }
+
+        case "run_shell": {
+          const spec = requireEnv(a.env);
+          const command = String(a.command ?? "");
+          if (!command) return fail("command is required");
+          const waitMs = clampWait(a.waitMs);
+          const cmd = buildShellCommand(command, { cwd: a.cwd ? String(a.cwd) : undefined });
+          return runInEnv(createClient(spec), cmd, waitMs);
+        }
+
+        case "run_code": {
+          const spec = requireEnv(a.env);
+          const code = String(a.code ?? "");
+          if (!code) return fail("code is required");
+          const interp = (a.interpreter as "python3" | "node" | "bash") ?? "python3";
+          if (!["python3", "node", "bash"].includes(interp)) return fail("interpreter must be python3|node|bash");
+          const waitMs = clampWait(a.waitMs);
+          const prog = buildCodeCommand(code, interp);
+          const cmd = a.cwd ? buildShellCommand(prog, { cwd: String(a.cwd) }) : prog;
+          return runInEnv(createClient(spec), cmd, waitMs);
+        }
+
+        case "read_file": {
+          const spec = requireEnv(a.env);
+          const path = String(a.path ?? "");
+          if (!path) return fail("path is required");
+          const maxBytes = Math.min(Number(a.maxBytes ?? 262144) || 262144, MAX_READ_BYTES);
+          const waitMs = clampWait(a.waitMs);
+          const res = await createClient(spec).exec(buildReadFileCommand(path, maxBytes), waitMs);
+          if (!res.commandOk) {
+            return fail(`read failed (status ${res.commandStatus}): ${clip(res.output ?? "").text}`);
+          }
+          // pipefail in buildReadFileCommand makes head failures surface above;
+          // anything that survives must be a clean base64 payload or it is corrupt.
+          const payload = decodeBase64Payload(res.output ?? "");
+          if (!payload.ok) {
+            return fail(`${payload.reason} for ${JSON.stringify(path)} (status ${res.commandStatus})`);
+          }
+          const buf = payload.bytes;
+          const asText = buf.toString("utf8");
+          const isText = Buffer.from(asText, "utf8").equals(buf);
+          const clippedText = isText ? clip(asText) : undefined;
+          return ok({
+            env: res.envName,
+            path,
+            bytes: buf.length,
+            encoding: isText ? "utf8" : "base64",
+            content: clippedText ? clippedText.text : buf.toString("base64"),
+            truncated: buf.length >= maxBytes || Boolean(clippedText?.truncated),
+          });
+        }
+
+        case "write_file": {
+          const spec = requireEnv(a.env);
+          const path = String(a.path ?? "");
+          if (!path) return fail("path is required");
+          const raw = String(a.content ?? "");
+          const encoding = (a.encoding as "utf8" | "base64") ?? "utf8";
+          if (!["utf8", "base64"].includes(encoding)) return fail("encoding must be utf8|base64");
+          const b64 = encoding === "base64" ? raw : Buffer.from(raw, "utf8").toString("base64");
+          const waitMs = clampWait(a.waitMs);
+          const res = await createClient(spec).exec(buildWriteFileCommand(path, b64), waitMs);
+          return ok({
+            env: res.envName,
+            path,
+            bytesWritten: Buffer.from(b64, "base64").length,
+            ok: res.commandOk,
+            exitStatus: res.commandStatus,
+            ...(res.commandOk ? {} : { error: clip(res.output ?? "").text }),
+          });
+        }
+
+        default:
+          return fail(`unknown tool: ${name}`);
+      }
+    } catch (e) {
+      return fail(errorText(e));
+    }
+  });
+
+  return server;
+}
+
+function clampWait(v: unknown): number {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return 120_000;
+  return Math.min(Math.max(Math.floor(n), 1000), 1_500_000);
+}
+
+async function main(): Promise<void> {
+  const transport = new StdioServerTransport();
+  const server = createHuanxinServer();
+  await server.connect(transport);
+  console.error(
+    `[huanxin-mcp] ready — ${ENV_NAMES.map((n) => `${n}:${ENVS[n].port}`).join(" ")}`,
+  );
+}
+
+/** True when this file is the node entry point (vs being imported by tests). */
+function isDirectlyRun(): boolean {
+  const argv1 = process.argv[1];
+  if (!argv1) return false;
+  try {
+    return (
+      import.meta.url === pathToFileURL(argv1).href ||
+      import.meta.url === pathToFileURL(realpathSync(argv1)).href
+    );
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectlyRun()) {
+  main().catch((e) => {
+    console.error("[huanxin-mcp] fatal:", errorText(e));
+    process.exit(1);
+  });
+}
