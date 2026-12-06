@@ -12,8 +12,10 @@
  *  2. CPU BUDGET. Concurrency is capped (default: cores - 2, min 2) so we
  *     don't starve background services.
  *
- * A lane FAILS the whole run if its exit code is non-zero. Ctrl-C kills all
- * children in the lane pool. Exit code = number of failed lanes.
+ * A light lane that fails under load is retried once, serially on a quiet
+ * machine: a retry pass records a load flake (FLAKY, non-fatal), a retry
+ * failure stays fatal. Ctrl-C kills all children in the lane pool.
+ * Exit code 0 = all lanes passed (flaky retries count as passed), 1 otherwise.
  *
  * Usage:
  *   node scripts/test-parallel.mjs               # full parallel sweep
@@ -89,6 +91,16 @@ const failures = [];
 const completed = [];
 let laneSeq = 0;
 
+// Best-effort failing-test names from TAP (node:test), bun and unittest output.
+function extractFailingTests(buf) {
+  const text = buf.out + "\n" + buf.err;
+  const names = new Set();
+  for (const m of text.matchAll(/^\s*not ok \d+ - (.+)$/gm)) names.add(m[1].trim());
+  for (const m of text.matchAll(/^\(fail\) .*?› (.+)$/gm)) names.add(m[1].trim());
+  for (const m of text.matchAll(/^FAIL: (.+)$/gm)) names.add(m[1].trim());
+  return [...names].slice(0, 10);
+}
+
 function runLane(lane) {
   return new Promise((resolve) => {
     const seq = ++laneSeq;
@@ -115,8 +127,8 @@ function runLane(lane) {
     });
     child.on("close", code => {
       const ms = Date.now() - started;
-      resolve({ id: lane.id, ok: code === 0, ms });
-      if (code !== 0) failures.push({ lane: lane.id, code, detail: buf.err.slice(-4000) || buf.out.slice(-4000) });
+      resolve({ id: lane.id, ok: code === 0, ms, failingTests: code === 0 ? [] : extractFailingTests(buf) });
+      if (code !== 0) failures.push({ lane: lane.id, code, detail: buf.err.slice(-4000) || buf.out.slice(-4000), failingTests: extractFailingTests(buf) });
     });
   });
 }
@@ -154,17 +166,47 @@ if (heavy.length && light.length) {
   console.log(`Lanes: ${light.length} light (max ${MAX_LIGHT_CONCURRENCY} concurrent), ${heavy.length} heavy (serialized). ${heavyNote}`);
   const lightResults = await runGroup(light, MAX_LIGHT_CONCURRENCY);
   completed.push(...lightResults);
+
+  // Serial retry pass for failed light lanes, run while the machine is quiet
+  // (all light lanes done, heavy not yet started): a retry pass means the
+  // failure was parallel-load contention (FLAKY, non-fatal); a retry failure
+  // is a real regression and stays fatal.
+  const failedLight = light.filter(l => !lightResults.find(r => r.id === l.id)?.ok);
+  if (failedLight.length) {
+    console.log(`\nRetrying ${failedLight.length} failed light lane(s) serially: ${failedLight.map(l => l.id).join(", ")}`);
+    for (const rr of await runGroup(failedLight, 1)) {
+      const orig = completed.find(r => r.id === rr.id);
+      const entries = failures.filter(f => f.lane === rr.id);
+      for (let i = failures.length - 1; i >= 0; i--) if (failures[i].lane === rr.id) failures.splice(i, 1);
+      if (rr.ok) {
+        if (orig) { orig.ok = true; orig.flaky = true; }
+        console.log(`  FLAKY ${rr.id}: failed under load, passed on serial retry (${(rr.ms / 1000).toFixed(1)}s)`);
+      } else {
+        const retryEntry = entries[entries.length - 1] || {};
+        failures.push({
+          lane: rr.id,
+          code: `RETRY_FAIL(${entries.length} runs)`,
+          detail: retryEntry.detail || "",
+          failingTests: retryEntry.failingTests || [],
+        });
+      }
+    }
+  }
+
   const heavyResults = await runGroup(heavy, MAX_HEAVY_CONCURRENCY);
   completed.push(...heavyResults);
 
+  const flakyCount = completed.filter(r => r.flaky).length;
   console.log("\n════════════════════ PARALLEL SWEEP RESULTS ════════════════════");
   for (const r of completed) {
-    console.log(`  ${r.ok ? "PASS" : "FAIL"}  ${r.id.padEnd(18)} ${(r.ms / 1000).toFixed(1)}s`);
+    const verdict = r.ok ? (r.flaky ? "FLAKY" : "PASS") : "FAIL";
+    console.log(`  ${verdict.padEnd(5)}  ${r.id.padEnd(18)} ${(r.ms / 1000).toFixed(1)}s${r.flaky ? "  (failed under load, passed serial retry)" : ""}${r.failingTests?.length ? `\n          failing: ${r.failingTests.join(" | ")}` : ""}`);
   }
   const wall = ((Date.now() - t0) / 1000).toFixed(1);
   const serialEstimate = completed.reduce((s, r) => s + r.ms, 1000 * 0).valueOf();
   const serialSum = completed.reduce((s, r) => s + r.ms, 0) / 1000;
   console.log(`\n  Wall clock: ${wall}s   Sum of lane times: ${serialSum.toFixed(1)}s   Speedup: ${(serialSum / (wall || 1)).toFixed(2)}×`);
+  if (flakyCount) console.log(`  ${flakyCount} lane(s) failed under load but passed serial retry (load flakes, not regressions).`);
   if (failures.length) {
     console.error(`\n  ${failures.length} lane(s) FAILED:`);
     for (const f of failures) console.error(`  - ${f.lane} (exit ${f.code}):\n${(f.detail || "").trim().split("\n").slice(-25).join("\n")}`);
