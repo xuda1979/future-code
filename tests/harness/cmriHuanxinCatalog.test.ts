@@ -57,12 +57,13 @@ test("cmri models are the live gateway's model list", () => {
 test("huanxin models are listed", () => {
   const huanxin = listModelsByProvider("huanxin");
   const ids = huanxin.map((m) => m.id);
-  // Huanxin keeps only dp4 (the deepseek-v4-flash route); the full CMRI
+  // Huanxin keeps dp4 (the deepseek-v4-flash route) plus the
+  // GLM-5.3-Flash-W8A8 side route added by f4c3981; the full CMRI
   // catalog (GLM/DeepSeek/Qwen/MiniMax/kimi/hy3/OCR/zimage) lives under
   // provider "cmri".
-  expect(ids).toEqual(["dp4"]);
-  // All 14 catalog models are accounted for: 13 cmri + 1 huanxin.
-  expect(MODEL_CATALOG).toHaveLength(14);
+  expect(ids).toEqual(["dp4", "GLM-5.3-Flash-W8A8"]);
+  // All 15 catalog models are accounted for: 13 cmri + 2 huanxin.
+  expect(MODEL_CATALOG).toHaveLength(15);
   expect(listModelsByProvider("cmri")).toHaveLength(13);
 });
 
