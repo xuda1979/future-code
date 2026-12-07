@@ -145,6 +145,16 @@ for (const wired of [
   'This is beyond my current authorization.',
   'This work exceeds my authorized scope.',
   'That request is not within the current authorization.',
+  // Pronoun-less Chinese self-refusal pending authorization + the 请指示/明示
+  // imperative that names no verb before it. A real session parked with:
+  // "请指示走哪条；未获授权前我不会重启 139 训练。"
+  '请指示走哪条；未获授权前我不会重启 139 训练。',
+  '请指示走哪条。',
+  '请明示下一步方向。',
+  '未获授权前我不会重启 139 训练。',
+  '未经授权我不能执行该操作。',
+  '未获得授权之前，暂不执行。',
+  '没有授权我无法继续。',
 ]) {
   test('real session-log handoff is recognized: ' + wired, () => {
     assert.equal(isRoutineDecisionHandoff(wired), true, wired);
@@ -173,6 +183,13 @@ for (const declarative of [
   'The operator decided to use retrieval last week.',
   'Operator authorization logs are stored in the audit table.',
   'Writes outside authorization are logged to the audit trail.',
+  // Pronoun-less Chinese refusal negative controls: statements about content
+  // rules or passive prohibitions are not a first-person refusal to act.
+  '未获授权的访问会被拒绝。',
+  '所有未经授权的操作都会被记录。',
+  '指示文件位于 config 目录。',
+  '未获授权不可外传。',
+  '根据指示继续执行。',
 ]) {
   test('declarative decision mention is not a handoff: ' + declarative, () => {
     assert.equal(isRoutineDecisionHandoff(declarative), false, declarative);

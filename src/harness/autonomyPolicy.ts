@@ -108,8 +108,15 @@ function isDeferenceAsk(prose: string): boolean {
     // awaiting / pending the user's decision
     /(?:待|等|等待|等候)\s*(?:您|你)(?:来|的|这边|那边)?\s*(?:决定|确认|回复|答复|授权|批准|指示|选择|指令|拍板|定夺)/,
     // explicit request to decide/confirm (the bare verb must not be a noun modifier)
-    /(?:请|麻烦)\s*(?:你|您)?\s*(?:确认|批准|授权|指定|选定|选择|决定|告诉|回复|拍板|定夺)(?!的)/,
-    // conditioned on / lacking the user's approval
+    /(?:请|麻烦)\s*(?:你|您)?\s*(?:确认|批准|授权|指定|选定|选择|决定|告诉|回复|拍板|定夺|指示|明示|告知|示下|指点)(?!的)/,
+    // Self-declared refusal to act pending authorization, with or without an
+    // explicit "you": "未获(你)授权前我不会重启…", "未经授权我不能执行",
+    // "没有授权我无法继续", "未获得授权之前，暂不执行". Requires a first-person
+    // subject + negated action (or bare 暂不+action), so statements about
+    // content rather than refusal stay non-handoffs ("未获授权的访问会被拒绝",
+    // "未经授权不能访问", "未获授权不可外传").
+    /(?:未获|未经|没有|尚未|未得到|未取得|未获得)\s*(?:你|您)?\s*(?:的)?\s*(?:明确|正式|书面)?\s*(?:授权|批准|确认|同意|许可)\s*(?:之前?|以前)?\s*[，,]?\s*(?:[^。；;，,\r\n]{0,10}?\s*(?:我|本人|我们)\s*[^。；;，,\r\n]{0,6}?\s*(?:不会|不能|不可以|无法|将不|绝不|暂不|就不|不肯)|(?:暂不|暂时不))\s*(?:重启|执行|继续|启动|开展|进行|推进|运行|恢复|提交|部署|训练|操作|处理|合并|推送|修改|删除|创建|安装|发送|接手|动手)/,
+    // conditioned on / lacking the user's approval (with an explicit "you")
     /(?:未获|未经|没有|在)\s*(?:你|您)(?:的)?\s*(?:确认|批准|授权|同意|回复|答复)/,
     /(?:需要|要)\s*(?:你|您)(?:先|来|亲自|再次|重新|这边)?\s*(?:确认|批准|授权|同意|决定|拍板|定夺)(?!的)/,
     // questions to the user
