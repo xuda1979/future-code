@@ -121,6 +121,16 @@ for (const wired of [
   'This is pending your final sign-off before I proceed.',
   'I need your approval before I can continue.',
   'I am awaiting the go-ahead to proceed.',
+  // Paraphrase variants that the structural pass must generalize to (not the
+  // verbatim reported text). These closed real coverage gaps in the shape
+  // patterns: attribution ("from you"), conditional connector ("the moment
+  // you authorize"), the "on" connector ("waiting on your sign-off"), the
+  // "give me the word" go-signal, and "yours to pick" deference.
+  'Ready to execute; I just need a go-ahead from you to begin.',
+  'I can resume the eval run the moment you authorize it.',
+  "Released? No — it's still waiting on your sign-off, then I'll push.",
+  "Once you give me the word I'll rebuild and relaunch.",
+  'The next step is yours to pick — continue from checkpoint or re-sync first?',
 ]) {
   test('real session-log handoff is recognized: ' + wired, () => {
     assert.equal(isRoutineDecisionHandoff(wired), true, wired);

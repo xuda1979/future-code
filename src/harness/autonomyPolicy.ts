@@ -65,18 +65,22 @@ export function executionProse(text: string, preserveIndented = false): string {
  * are intentionally excluded; they are not live defereals to the user. */
 function isDeferenceAsk(prose: string): boolean {
   const en = [
-    // awaiting / pending / waiting for / blocked on the user's decision
-    /(?:await(?:s|ed|ing)?|wait(?:s|ed|ing)?|pending|hold(?:s|ing)?(?:\s+on)?|blocked\s+(?:on|by))\s+(?:for\s+)?(?:your|the(?:\s+user'?s?)?)\s+(?:final\s+)?(?:review|approval|authori[sz]ation|confirmation|decision|go-?ahead|go|sign-?off|green\s*light|permission)\b/i,
+    // awaiting / pending / waiting for|on / blocked on the user's decision
+    /(?:await(?:s|ed|ing)?|wait(?:s|ed|ing)?|pending|hold(?:s|ing)?(?:\s+on)?|blocked\s+(?:on|by)|standing\s+by)\s+(?:(?:for|on|upon)\s+)?(?:your|the(?:\s+user'?s?)?)\s+(?:final\s+)?(?:review|approval|authori[sz]ation|confirmation|decision|go-?ahead|go|word|nod|sign-?off|green\s*light|permission)\b/i,
+    // "need/want a go-ahead|approval|x from|by you" (attribution form)
+    /\b(?:need(?:s|ed)?|want(?:s|ed)?|require(?:s|d)?|could\s+use)\s+(?:a\s+|an\s+|the\s+|your\s+)?[\w-]*?(?:go-?ahead|approval|authori[sz]ation|permission|confirmation|sign-?off|green\s*light|decision)\s+(?:from|by)\s+you\b/i,
     // releasing / lifting review gates the assistant's own next step
     /\b(?:release|lift|clear|exit)\s+(?:the\s+)?review\b/i,
     // subject to / requires / needs the user's approval
-    /\b(?:subject\s+to|requires?|needs?|needed|contingent\s+on|depending\s+on)\s+your\s+(?:final\s+)?(?:review|approval|authori[sz]ation|confirmation|sign-?off|go-?ahead|go)\b/i,
+    /\b(?:subject\s+to|requires?|needs?|needed|contingent\s+on|depending\s+on)\s+your\s+(?:final\s+)?(?:review|approval|authori[sz]ation|confirmation|sign-?off|go-?ahead|go|word)\b/i,
     // the assistant's next step is conditional on the user acting
-    /\b(?:once|after|when|if|until|unless|before)\s+you\s+(?:approve|authori[sz]e|confirm|release|sign\s*off|give\s+(?:me\s+)?(?:the\s+)?go|say\s+go|choose|decide|pick)\b/i,
+    /\b(?:once|after|when|if|until|unless|before|the\s+moment|as\s+soon\s+as|right\s+after)\s+you\s+(?:approve|authori[sz]e|confirm|release|sign\s*off|give\s+(?:me\s+)?(?:the\s+)?(?:go|word|nod|ok(?:ay)?|green\s*light)|say\s+go|choose|decide|pick)\b/i,
     // cannot proceed without the user
     /\b(?:cannot|can'?t|won'?t|will\s+not|do\s+not|don'?t)\b.{0,40}\b(?:without|until|unless)\s+(?:your|you)\b.{0,24}\b(?:approve|authori[sz]e|confirm|review|go|decision|approval|authori[sz]ation|confirmation)\b/i,
     // explicit deference / questions to the user
     /\b(?:your\s+call|up\s+to\s+you|at\s+your\s+discretion|as\s+you\s+(?:prefer|decide|wish))\b/i,
+    // "it's/the next step is yours to <verb>" — deference by ownership of the choice
+    /\b(?:yours\s+to\s+(?:pick|choose|decide|select|call|determine|make)|the\s+call\s+is\s+yours)\b/i,
     /\b(?:should|shall|may|can|would)\s+(?:I|we)\s+(?:proceed|continue|start|resume|run|launch|push|commit|sync|rebuild|begin|do|pick|choose|both|either)\b/i,
     /\b(?:would|do)\s+you\s+(?:want|like|prefer)\s+(?:me\s+)?to\b/i,
     /\bhow\s+should\s+I\s+(?:proceed|continue|start|handle|approach)\b/i,
