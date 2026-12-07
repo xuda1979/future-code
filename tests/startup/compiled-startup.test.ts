@@ -21,7 +21,7 @@ beforeAll(async () => {
     console.log(JSON.stringify({ bundled: isInBundledMode(), bun: isRunningWithBun() }));`)
   writeFileSync(join(toolPath, 'rg'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "ripgrep 14.1.1"; else echo "fixture.txt"; fi\n', { mode: 0o755 })
   const production = new Set(['sandbox-adapter.ts', 'ripgrep.ts', 'ShellSnapshot.ts', 'envUtils.ts', 'which.ts'])
-  const realUtilities = /(?:bundledMode|ripgrep|envUtils|findExecutable|which|embeddedTools|stringUtils|subprocessEnv)\.js$/
+  const realUtilities = /(?:bundledMode|ripgrep|ripgrepTimeout|envUtils|findExecutable|which|embeddedTools|stringUtils|subprocessEnv)\.js$/
   const build = await Bun.build({
     entrypoints: [fixture],
     compile: { outfile: binary },
