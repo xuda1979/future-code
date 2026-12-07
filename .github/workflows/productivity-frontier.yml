@@ -18,6 +18,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22.16.0'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.2'
       - run: node --experimental-strip-types --test tests/foundry/productivity-theory.test.mjs
       - run: node --experimental-strip-types scripts/model-productivity-frontier.mjs > /tmp/productivity-frontier.json
       - name: Check forecast is not presented as observed
