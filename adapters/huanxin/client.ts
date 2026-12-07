@@ -41,6 +41,20 @@ export interface DaemonExecResult {
   [key: string]: unknown;
 }
 
+/** Daemon /kernel payload (subset). */
+export interface DaemonKernelResult {
+  ok: boolean;
+  envName: string;
+  /** Wall-clock exec latency inside the page, in ms. */
+  ms: number;
+  /** Streamed stdout/stderr captured during the exec. */
+  output: string;
+  /** Value of the final expression (execute_result text/plain), if any. */
+  result?: string;
+  err?: string;
+  error?: string;
+}
+
 export class HuanxinClientError extends Error {
   readonly kind: "unreachable" | "http" | "bad_json" | "daemon";
   readonly status?: number;
@@ -80,6 +94,18 @@ export class DaemonClient {
   /** POST /exec — runs `command` in the env's interactive shell. Bounded. */
   async exec(command: string, waitMs: number): Promise<DaemonExecResult> {
     return this.postJson<DaemonExecResult>("/exec", { command, waitMs }, waitMs + 30_000);
+  }
+
+  /**
+   * POST /kernel — executes Python in the env's Jupyter kernel fast path
+   * (~150-250ms warm vs 0.5-2.7s xterm). The kernel protocol runs inside the
+   * daemon's already-authenticated browser page, so the one-time OAuth2 login
+   * in the persistent profile is reused with no re-login. State (variables,
+   * imports) persists across calls on the env's dedicated kernel.
+   */
+  async kernel(code: string, timeoutMs?: number): Promise<DaemonKernelResult> {
+    const wait = timeoutMs ?? 60_000;
+    return this.postJson<DaemonKernelResult>("/kernel", { code, timeoutMs: wait }, wait + 60_000);
   }
 
   /** GET /terminal — current rendered terminal text (diagnostics). */
