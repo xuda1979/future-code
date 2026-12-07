@@ -37,8 +37,27 @@ import {
 const MAX_OUTPUT_BYTES = 256 * 1024;
 const MAX_READ_BYTES = 1024 * 1024;
 
+/**
+ * Stable per-process kernel session id. Each future-code session spawns its
+ * own MCP server process, so this isolates this session's Jupyter kernel
+ * (own namespace) from every other session sharing the same env. Derived from
+ * the future-code session id when present (so it is stable across MCP
+ * reconnects within one session), else a random per-process id.
+ */
+const KERNEL_SESSION_ID = (() => {
+  const fromEnv =
+    process.env.FUTURE_SESSION_ID ||
+    process.env.FUTURE_SESSION ||
+    process.env.CLAUDE_SESSION_ID ||
+    "";
+  const base = fromEnv.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40);
+  const rand = Math.random().toString(36).slice(2, 10);
+  return base ? `s-${base}` : `s-${process.pid}-${rand}`;
+})();
+
 /** The daemon surface the MCP tools rely on (structural so tests can fake it). */
-export type DaemonLike = Pick<DaemonClient, "health" | "exec">;
+export type DaemonLike = Pick<DaemonClient, "health" | "exec"> &
+  Partial<Pick<DaemonClient, "kernel" | "kernelDrop">>;
 
 function clip(text: string, limit = MAX_OUTPUT_BYTES): { text: string; truncated: boolean } {
   const buf = Buffer.from(text, "utf8");
@@ -142,6 +161,21 @@ const TOOLS = [
     },
   },
   {
+    name: "run_kernel",
+    description:
+      "FAST PATH: run Python in the environment's persistent Jupyter kernel (~150-250ms warm, vs ~0.5-2.7s for run_shell). Variables/imports persist across calls. Use for iterative ML debugging, quick data checks, and tight edit-run loops. Falls back to run_shell if the kernel fast path is unavailable (e.g. ASI3 not yet provisioned).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        env: ENV_SCHEMA,
+        code: { type: "string", description: "Python source to execute in the kernel.", maxLength: 200000 },
+        timeoutMs: { type: "integer", minimum: 1000, maximum: 3_600_000, description: "Exec timeout (default 60000)." },
+      },
+      required: ["env", "code"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "read_file",
     description: "Read a file from the environment (lossless via base64) and return its contents.",
     inputSchema: {
@@ -233,6 +267,39 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           const spec = requireEnv(a.env);
           const h = await createClient(spec).health();
           return ok({ name: spec.name, envId: spec.envId, port: spec.port, ...h });
+        }
+
+        case "run_kernel": {
+          const spec = requireEnv(a.env);
+          const code = String(a.code ?? "");
+          if (!code) return fail("code is required");
+          const timeoutMs = Math.min(Math.max(Number(a.timeoutMs ?? 60000) || 60000, 1000), 3_600_000);
+          const client = createClient(spec);
+          // Fast path: in-page Jupyter kernel. Falls back to stdin python when
+          // the kernel endpoint is missing (older daemon) or the env has no
+          // jupyter_server (e.g. ASI3 not yet provisioned → ingress 503).
+          if (typeof client.kernel === "function") {
+            try {
+              const res = await client.kernel(code, timeoutMs, KERNEL_SESSION_ID);
+              const combined = [res.output ?? "", res.result != null ? res.result : ""].filter(Boolean).join("");
+              const clipped = clip(combined);
+              return ok({
+                env: res.envName,
+                path: "kernel",
+                ok: res.ok,
+                durationMs: res.ms,
+                truncated: clipped.truncated,
+                output: clipped.text,
+                ...(res.err ? { kernelError: res.err } : {}),
+                ...(res.error ? { error: res.error } : {}),
+              });
+            } catch (e) {
+              // fall through to shell fallback; surface why the fast path failed
+              console.error(`[huanxin-mcp] kernel fast path failed for ${spec.name}: ${errorText(e)}; falling back to run_shell`);
+            }
+          }
+          const waitMs = clampWait(undefined);
+          return runInEnv(client, buildCodeCommand(code, "python3"), waitMs);
         }
 
         case "run_shell": {

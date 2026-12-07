@@ -84,6 +84,18 @@ export function isRoutineDecisionHandoff(text: string): boolean {
     /let\s+me\s+know\s+if\s+you\s+(?:want|need|would\s+like)\b/i,
     /\b(?:the\s+moment|as\s+soon\s+as|once)\s+you\s+(?:say|give)\s+(?:the\s+)?go\b/i,
     /before\s+I\s+(?:proceed|continue|start|run|begin)\b.{0,50}?\b(?:please|make\s+sure|confirm|verify|ensure|you\s+(?:are|have|register))/i,
+    // Non-anchored Chinese asks observed mid-block in real session logs. Chinese
+    // punctuation (。：，) does not split the sentence, so the whole message is one
+    // segment and a `^`-anchored pattern cannot reach these clauses. Observed:
+    // "现在自动流程处于 review：未获你确认前我不启动…请指定下一步：先跑 A，还是 B（哪个）".
+    // Each requires an addressed ask or a choice question, so declarative mentions
+    // ("未经确认的假设", "无论 A 还是 B") stay non-handoffs.
+    /请(?:你|您)?(?:指定|选定|告诉我)(?:一下)?(?:下一步|接下来的?(?:步骤|动作|方案|方向))/,
+    /(?:未获|未经|没有)(?:你|您)(?:的)?(?:确认|批准|授权|同意)/,
+    /(?:还是|或者).{0,40}(?:哪个|哪一个|哪一种)/,
+    // A standalone ask for the user to confirm/approve before acting ("需要你先确认。").
+    // The trailing boundary excludes noun modifiers ("需要你先确认的字段" → next char 的).
+    /^(?:需要|要)(?:你|您)(?:先|来|亲自)?(?:确认|批准|授权|同意)(?:后|再|才|然后|[，,。；;]|$)/,
   ];
   return executionProse(text).replace(/[\x60*_]/g, "").split(/(?:\n|(?<=[.!?;])\s+)/u)
     .some(sentence => patterns.some(pattern => pattern.test(sentence.trim().replace(/^(?:[-+]\s+|\d+[.)]\s+)/, ""))));

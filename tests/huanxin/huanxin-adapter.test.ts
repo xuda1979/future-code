@@ -44,6 +44,13 @@ function fakeDaemon(): { server: Server; port: () => number; close: () => Promis
         commandOk: true, durationMs: 12,
       });
     }
+    if (req.method === "POST" && req.url === "/kernel") {
+      let body = "";
+      for await (const c of req) body += c;
+      const { code, sessionId } = JSON.parse(body);
+      if (code === "__kernel_boom__") return json(500, { ok: false, error: "kernel kaboom" });
+      return json(200, { ok: true, envName: "ASI1", ms: 180, output: "hello\n", result: undefined, sessionId });
+    }
     if (req.method === "GET" && req.url === "/terminal") {
       return json(200, { ok: true, terminal: "prompt$ " });
     }
@@ -215,6 +222,79 @@ test("dispatch: run_shell wraps the command and reports daemon status", async ()
       assert.match(calls[0].command, /^cd '\/tmp\/w' && bash -lc /);
       assert.ok(calls[0].command.includes("echo hi"));
       assert.equal(calls[0].waitMs, 120000); // default wait
+    },
+  );
+});
+
+test("dispatch: run_kernel uses the kernel fast path and reports latency", async () => {
+  const kernelCalls: { code: string; timeoutMs: number }[] = [];
+  await withServer(
+    () => ({
+      health: async () => healthCanned,
+      exec: async () => { throw new Error("kernel should be used, not exec"); },
+      kernel: async (code: string, timeoutMs: number) => {
+        kernelCalls.push({ code, timeoutMs });
+        return { ok: true, envName: "ASI1", ms: 180, output: "hello\n", result: undefined };
+      },
+    }),
+    async (client) => {
+      const res: any = await client.callTool({
+        name: "run_kernel",
+        arguments: { env: "ASI1", code: "print('hello')" },
+      });
+      assert.notEqual(res.isError, true);
+      const parsed = JSON.parse(res.content[0].text);
+      assert.equal(parsed.path, "kernel");
+      assert.equal(parsed.durationMs, 180);
+      assert.equal(parsed.output, "hello\n");
+      assert.equal(kernelCalls[0].code, "print('hello')");
+      assert.equal(kernelCalls[0].timeoutMs, 60000);
+    },
+  );
+});
+
+test("dispatch: run_kernel isolates each session with a distinct sessionId", async () => {
+  const seen: (string | undefined)[] = [];
+  await withServer(
+    () => ({
+      health: async () => healthCanned,
+      exec: async () => { throw new Error("not used"); },
+      kernel: async (code: string, timeoutMs: number, sessionId?: string) => {
+        seen.push(sessionId);
+        return { ok: true, envName: "ASI1", ms: 10, output: "ok\n", result: undefined };
+      },
+    }),
+    async (client) => {
+      await client.callTool({ name: "run_kernel", arguments: { env: "ASI1", code: "a=1" } });
+      await client.callTool({ name: "run_kernel", arguments: { env: "ASI1", code: "a" } });
+    },
+  );
+  // One stable id per MCP process => same kernel/namespace across calls.
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0], seen[1]);
+  assert.match(String(seen[0]), /^s-/);
+});
+
+test("dispatch: run_kernel falls back to stdin python when kernel path throws", async () => {
+  let execUsed = false;
+  await withServer(
+    () => ({
+      health: async () => healthCanned,
+      exec: async (_command: string) => {
+        execUsed = true;
+        return { output: "fallback-ok\n", commandStatus: 0, commandOk: true };
+      },
+      kernel: async () => { throw new Error("detail http 403"); },
+    }),
+    async (client) => {
+      const res: any = await client.callTool({
+        name: "run_kernel",
+        arguments: { env: "ASI1", code: "print('x')" },
+      });
+      assert.notEqual(res.isError, true);
+      assert.equal(execUsed, true);
+      const parsed = JSON.parse(res.content[0].text);
+      assert.equal(parsed.output, "fallback-ok\n");
     },
   );
 });

@@ -101,6 +101,15 @@ for (const wired of [
   'I need you to verify the device is online before I proceed.',
   'Let me know once the hardware is ready and I will run the capture.',
   'Before I proceed, please make sure the UE is registered.',
+  // Mid-block asks inside a single Chinese-punctuated sentence (no ASCII split).
+  // Observed in the quantum-gpt2 session: the whole message is one segment, so a
+  // `^`-anchored pattern cannot reach the ask. Must classify as a handoff.
+  '现在自动流程处于 review：未获你确认前我不启动新训练/新的评测作业。请指定下一步：先跑 checkpoint-48 评测对比，还是直接改进 rollout 信号（1/2/3 哪个）。',
+  '请指定下一步：先跑评测对比，还是直接改进 rollout 信号。',
+  '请告诉我下一步该做什么。',
+  '未获您批准前我不会启动训练。',
+  '需要你先确认。',
+  '先跑评测，还是直接改信号，哪个更好？',
 ]) {
   test('real session-log handoff is recognized: ' + wired, () => {
     assert.equal(isRoutineDecisionHandoff(wired), true, wired);
