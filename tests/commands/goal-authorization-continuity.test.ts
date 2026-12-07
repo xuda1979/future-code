@@ -51,7 +51,7 @@ for (const text of ['You already authorized me to continue.', 'I will continue u
   });
 }
 
-test('repeated handoffs change recovery strategy without pretending authority expired', () => fixture(cwd => {
+test('repeated handoffs change strategy and back off until an explicit budget is reached', () => fixture(cwd => {
   enableAutoGoal('Finish both already authorized workflow steps', cwd, 8);
   const options = { assistantText: 'Should I continue?' };
   assert.equal(next(cwd, options).kind, 'CONTINUE');
@@ -62,10 +62,15 @@ test('repeated handoffs change recovery strategy without pretending authority ex
   assert.equal(readAutoGoal(cwd)?.state, 'ACTIVE');
   assert.equal(readAutoGoal(cwd)?.maxContinuations, 8);
   assert.equal(readAutoGoal(cwd)?.totalContinuations, 3);
-  const final = next(cwd, options);
-  assert.equal(final.kind, 'MODEL_ERROR');
+  for (const delay of [1000, 2000, 4000, 8000, 16000]) {
+    const retry = next(cwd, options);
+    assert.equal(retry.kind, 'RECOVER');
+    if (retry.kind === 'RECOVER') assert.equal(retry.retryAfterMs, delay);
+  }
   assert.equal(readAutoGoal(cwd)?.state, 'ACTIVE');
-  assert.equal(readAutoGoal(cwd)?.totalContinuations, 3, 'failure cannot invent another model call or reset accounting');
+  assert.equal(readAutoGoal(cwd)?.totalContinuations, 8);
+  assert.equal(next(cwd, options).kind, 'BLOCKED');
+  assert.match(readAutoGoal(cwd)!.reason!, /budget exhausted/);
 }));
 
 test('a trusted configured-model change gets bounded recovery under the same authority', () => fixture(cwd => {
@@ -75,18 +80,22 @@ test('a trusted configured-model change gets bounded recovery under the same aut
   assert.equal(next(cwd, options).kind, 'RECOVER');
   assert.equal(next(cwd, { ...options, recoveryModelChanged: true }).kind, 'CONTINUE');
   assert.equal(next(cwd, { ...options, recoveryModelChanged: true }).kind, 'CONTINUE');
-  assert.equal(next(cwd, { ...options, recoveryModelChanged: true }).kind, 'MODEL_ERROR');
+  const retry = next(cwd, { ...options, recoveryModelChanged: true });
+  assert.equal(retry.kind, 'RECOVER');
+  if (retry.kind === 'RECOVER') assert.equal(retry.retryAfterMs, 0);
+  const repeated = next(cwd, { ...options, recoveryModelChanged: true });
+  assert.equal(repeated.kind, 'RECOVER');
+  if (repeated.kind === 'RECOVER') assert.equal(repeated.retryAfterMs, 1000);
   assert.equal(readAutoGoal(cwd)?.state, 'ACTIVE');
-  assert.equal(readAutoGoal(cwd)?.totalContinuations, 5);
+  assert.equal(readAutoGoal(cwd)?.totalContinuations, 7);
 }));
 
 test('rejected question tools use changed recovery without pausing the authorized root', () => fixture(cwd => {
   enableAutoGoal('Complete the authorized workflow', cwd);
-  for (const expected of ['CONTINUE', 'CONTINUE', 'RECOVER', 'MODEL_ERROR']) {
+  for (const expected of ['CONTINUE', 'CONTINUE', 'RECOVER', 'RECOVER', 'RECOVER']) {
     assert.equal(next(cwd, { routineQuestionRejected: true }).kind, expected);
     assert.equal(readAutoGoal(cwd)?.state, 'ACTIVE');
   }
-  assert.equal(shouldPauseGoalAfterTerminal('model_contract_failure'), false);
   assert.equal(shouldPauseGoalAfterTerminal('model_error'), true, 'actual provider failure still parks the objective');
 }));
 
@@ -128,7 +137,9 @@ test('successful tools reset recovery, while restarts and operator pauses preser
   assert.equal(next(cwd, options).kind, 'RECOVER');
   const saved = JSON.parse(readFileSync(join(cwd, '.future-code/goal-autonomy.json'), 'utf8'));
   assert.equal(saved.routineDecisionRecoveryUsed, true);
-  assert.equal(next(cwd, options).kind, 'MODEL_ERROR');
+  const retry = next(cwd, options);
+  assert.equal(retry.kind, 'RECOVER');
+  if (retry.kind === 'RECOVER') assert.equal(retry.retryAfterMs, 1000);
   assert.equal(next(cwd, { ...options, toolActivity: true }).kind, 'CONTINUE');
   assert.equal(readAutoGoal(cwd)?.routineDecisionRecoveryUsed, false);
   pauseAutoGoal(cwd);

@@ -87,10 +87,17 @@ target; a valid local setting takes precedence over the remote override.
 disables this optimization when provisioning a conversation. The budget is
 a target, not a reason to discard evidence or alter a previously cached prefix.
 
-Model-declared completion requests REVIEW and never fabricates acceptance.
-Unfinished implementation, failing tests and a model end-turn keep the goal
-active. A model-authored blocker only pauses the goal when its current goal
-file contains a complete external-dependency report:
+Model-declared completion requests REVIEW. Open milestones and incomplete
+implementation keep the goal active. The terminal redirects decision dialogs
+and suppresses routine authorization requests during unattended goals. After
+two corrections it changes recovery strategy. A configured `--fallback-model`
+can take over in the interactive CLI. Repeated handoffs keep the goal active
+with retry delays that grow to 30 seconds. An operator pause or queued input
+can interrupt the delay.
+
+For model-reported hardware, network, or model API failures, the terminal
+can pause an objective when the current goal report cites a matching tool
+failure observed for that goal and describes the attempted recovery:
 
 ```text
 Status: blocked
@@ -98,15 +105,14 @@ Blocker: Required executor is offline: device unavailable
 Blocker type: hardware
 Recovery attempted: Reconnected and checked device health; executor still offline
 External action required: Restore power to the executor
+Failure receipt: toolu_failed_executor_probe
 ```
 
-Allowed types are `hardware`, `network`, `provider`, `credentials`, `permissions`,
-`resources` and `external_dependency`. Reports missing a type, attempted
-recovery or required external action cause another diagnostic/work step. These
-fields record the agent's report; they do not independently certify the cause
-or establish acceptance. The host displays and saves the actual error,
-attempted recovery and required action. After restoring the dependency, use
-`/goal --resume` and recheck/update the goal file as work resumes.
+The recognized types are `hardware`, `network` and `provider`. An ordinary
+test failure or a denied tool route still leaves the agent responsible for
+diagnosis and alternate permitted work. The host reports the device or service
+failure and the required restoration. After restoring it, `/goal --resume`
+rechecks the objective.
 
 Caller limits, state corruption, API failure, tool cancellation and stop-hook
 prevention are also reported before pausing. Child/SDK failures cannot pause

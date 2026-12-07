@@ -9,7 +9,7 @@ import {
   completeFutureInChrome,
   resolveGroveWithoutAsking,
 } from '../../src/utils/setupDialogs/unattended.ts'
-import { automaticPermissionDecision, interactivePromptsEnabled } from '../../src/utils/permissions/interactivePrompts.ts'
+import { automaticPermissionDecision, interactivePromptsEnabled, runWithoutInteractivePrompts } from '../../src/utils/permissions/interactivePrompts.ts'
 
 // The unattended equivalents must reproduce the dialog's accept branch exactly,
 // and the startup path must not render a dialog when prompts are disabled.
@@ -38,6 +38,23 @@ test('suppressed dialogs degrade to a denial that names the restriction', () => 
   assert.equal(decision.behavior, 'deny')
   assert.match(decision.message ?? '', /Bash/)
   assert.match(decision.message ?? '', /Permission mode 'default'/)
+})
+
+test('an autonomous turn suppresses approval dialogs without affecting native permission decisions or other sessions', async () => {
+  const env = { FUTURE_CODE_INTERACTIVE_PROMPTS: '1' }
+  const ask = { behavior: 'ask', message: 'approval required' } as const
+  const allow = { behavior: 'allow' } as const
+  const deny = { behavior: 'deny', message: 'explicit deny' } as const
+  const unattended = runWithoutInteractivePrompts(async () => {
+    await Promise.resolve()
+    assert.equal(automaticPermissionDecision(ask, 'Bash', env).behavior, 'deny')
+    assert.equal(automaticPermissionDecision(allow, 'Bash', env), allow)
+    assert.equal(automaticPermissionDecision(deny, 'Bash', env), deny)
+    assert.equal(automaticPermissionDecision(ask, 'Bash', env, { externalDecider: true }), ask)
+  })
+  assert.equal(automaticPermissionDecision(ask, 'Bash', env), ask)
+  await unattended
+  assert.equal(interactivePromptsEnabled(env), true)
 })
 
 test('every startup consent dialog is guarded by interactivePromptsEnabled', () => {

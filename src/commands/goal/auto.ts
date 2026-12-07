@@ -6,6 +6,7 @@ import { AUTONOMOUS_QUESTION_REDIRECT, executionProse, isRoutineDecisionHandoff 
 import { getAutoGoalSessionId, isAutoGoalBackgroundTurn } from "../../utils/autoGoalSession.ts";
 import { parseLoopTask } from "../loop/task.ts";
 import { interactivePromptsEnabled } from "../../utils/permissions/interactivePrompts.ts";
+import type { GoalFailureReceipt } from "../../query/goalFailureEvidence.ts";
 
 // A /goal authorizes continued work until REVIEW, an explicit pause, or a
 // concrete blocker. Optional operator limits remain durable across restarts.
@@ -17,6 +18,8 @@ const MAX_STATE_BYTES = 512 * 1024;
 const MAX_SUPERSEDED_GOALS = 8;
 const MAX_STEERING_NOTES = 64;
 const MAX_ROUTINE_DECISION_CORRECTIONS = 2;
+const MAX_RECOVERY_BACKOFF_STEP = 6;
+const MAX_RECOVERY_DELAY_MS = 30_000;
 
 // A model may report a dependency failure, but an ordinary implementation or
 // test failure is work to do, not permission to retire the objective.
@@ -27,9 +30,9 @@ export const AUTO_GOAL_BLOCKER_GUIDANCE =
   "Keep working until the final objective is independently verified. Diagnose recoverable failures, " +
   "change the failed approach, and continue without asking the user to say continue. " +
   "A failed test, unfinished plan, or difficult task is not an external blocker. " +
-  "Only when further progress requires something outside your available tools and authority, " +
-  "write Status: blocked, Blocker: <specific error>, Blocker type: <hardware|network|provider|credentials|permissions|resources|external_dependency>, " +
-  "Recovery attempted: <actual diagnostics and recovery results>, External action required: <what must change before work can resume>, " +
+  "When a failed hardware, network, or model service prevents further progress, " +
+  "write Status: blocked, Blocker: <specific error>, Blocker type: <hardware|network|provider>, " +
+  "Recovery attempted: <actual diagnostics and recovery results>, External action required: <which service or device must be restored>, " +
   "and Failure receipt: <the exact tool-use ID of the observed failed diagnostic> " +
   "on separate lines in the session goal report at the path in the current objective anchor. Report that error, attempted recovery and required action to the user. " +
   "These fields are a blocker report, not proof of completion. Respect operator pauses, permissions and explicit resource limits.";
@@ -77,10 +80,10 @@ export interface AutoGoalState {
   lastProgressFingerprint?: string | null;
   transition?: GoalTransitionKind;
   routineDecisionRetries?: number;
-  /** One changed recovery strategy per no-action episode. A model's refusal
-   * cannot revoke the user's standing authority or create infinite retries. */
+  /** Repeated handoffs change strategy and slow down without retiring the goal. */
   routineDecisionRecoveryUsed?: boolean;
   routineDecisionFallbackUsed?: boolean;
+  routineDecisionBackoffStep?: number;
   /** Interaction requested by trusted human steering; never an execution grant. */
   userQuestions?: boolean;
   /** Frozen standing-work contract; a completed cycle is not loop completion. */
@@ -166,6 +169,8 @@ function validate(value: unknown): AutoGoalState {
       (v.reason !== null && typeof v.reason !== "string") ||
       (v.routineDecisionRecoveryUsed !== undefined && typeof v.routineDecisionRecoveryUsed !== "boolean") ||
       (v.routineDecisionFallbackUsed !== undefined && typeof v.routineDecisionFallbackUsed !== "boolean") ||
+      (v.routineDecisionBackoffStep !== undefined && (!Number.isSafeInteger(v.routineDecisionBackoffStep) ||
+        v.routineDecisionBackoffStep < 0 || v.routineDecisionBackoffStep > MAX_RECOVERY_BACKOFF_STEP)) ||
       (v.userQuestions !== undefined && typeof v.userQuestions !== "boolean") ||
       (v.loop !== undefined && (!v.loop || typeof v.loop !== "object" ||
         !["continuous", "until"].includes(v.loop.kind) ||
@@ -578,6 +583,7 @@ export function recordGoalSteering(
     routineDecisionRetries: 0,
     routineDecisionRecoveryUsed: false,
     routineDecisionFallbackUsed: false,
+    routineDecisionBackoffStep: 0,
     ...(options.userQuestions === undefined ? {} : { userQuestions: options.userQuestions }),
     transition: "steered",
     updatedAt: new Date().toISOString(),
@@ -610,6 +616,7 @@ export function resumeAutoGoal(cwd = process.cwd()): AutoGoalState | null {
     routineDecisionRetries: 0,
     routineDecisionRecoveryUsed: false,
     routineDecisionFallbackUsed: false,
+    routineDecisionBackoffStep: 0,
     transition: "resumed",
     updatedAt: new Date().toISOString(),
   });
@@ -647,7 +654,7 @@ export function goalTokenOverlap(goalA: string, goalB: string): number {
 }
 
 function actionDirectiveText(input: string): string {
-  return input.trim().replace(/^(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?(?:help\s+me\s+)?|i\s+(?:want|need|would\s+like)\s+(?:you\s+)?to\s+)/i, "");
+  return input.trim().replace(/^(?:(?:can|could|would|will)\s+(?:you|we)\s+(?:please\s+)?(?:help\s+me\s+)?|i\s+(?:want|need|would\s+like)\s+(?:you\s+)?to\s+|let['’]s\s+|(?:请)?帮我\s*)/i, "");
 }
 
 const ACTION_DIRECTIVE = /^(?:(?:please|now|next|first)\s+)?(?:fix|implement|build|create|refactor|develop|design|optimize|migrate|add|remove|replace|rewrite|update|upgrade|integrate|resolve|repair|patch|write|complete|finish|deliver|ship|support|architect|overhaul|redesign|automate|improve|enhance|verify|debug|construct|configure|deploy|change|push|commit|sync|synchronize|pull|rebuild|merge|run|execute|continue|maintain|review|inspect|check|test|evaluate|benchmark|train|research|investigate|analyze|perform)\b/i;
@@ -721,7 +728,7 @@ function isActionableObjectiveDirective(input: string): boolean {
   if (text.length < 12 && !hasCjk) return false;
   return ACTION_DIRECTIVE.test(actionDirectiveText(text)) ||
     /\b(?:and\s+send\s+a\s+pr|until\s+all\s+tests\s+pass|and\s+run\s+(?:the\s+)?tests|fix\s+it|change\s+the\s+code)\b/i.test(text) ||
-    /^(?:请|现在|接下来)?\s*(?:修复|实现|构建|创建|重构|开发|设计|优化|迁移|添加|删除|替换|重写|更新|升级|集成|解决|修补|编写|完成|交付|支持|改进|增强|调试|部署|修改|运行|执行|提交|推送|同步|拉取|重建|继续|维护|检查|测试|评估|训练|研究)/.test(text);
+    /^(?:请|现在|接下来)?\s*(?:修复|实现|构建|创建|重构|开发|设计|优化|迁移|添加|删除|替换|重写|更新|升级|集成|解决|修补|编写|完成|交付|支持|改进|增强|调试|部署|修改|运行|执行|提交|推送|同步|拉取|重建|继续|维护|检查|测试|评估|训练|研究)/.test(action);
 }
 
 /**
@@ -851,23 +858,25 @@ export function resumeAutoGoalFromInput(
   return null;
 }
 
+function isBlockerHandoff(action: string): boolean {
+  return isRoutineDecisionHandoff(action) ||
+    /\b(?:say|type|reply|run|enter|tell\s+me\s+to)\s+['"`]?(?:continue|resume|keep\s+going|go\s+on|go|go\s+ahead|proceed|a\s+word|anything|anything\s+at\s+all)\b/i.test(action);
+}
+
 function isSelfRecoverableBlocker(
   blocker: string,
   kind: string,
   recovery: string,
   action: string,
+  legacyReport: boolean,
 ): boolean {
   const combinedFailure = blocker + " " + action;
-  // A routine question never grants a genuinely missing or denied capability.
-  // Native access controls remain authoritative even if the report says "go".
-  if (/\b(?:denied|forbidden|HTTP\s*(?:401|403)|not\s+(?:authorized|permitted|granted)|ungranted|revoked|expired)\b/i.test(combinedFailure) ||
+  // Preserve the standalone report contract. The terminal uses categorized
+  // receipts and cannot turn a policy denial into an infrastructure blocker.
+  if (legacyReport && (/\b(?:denied|forbidden|HTTP\s*(?:401|403)|not\s+(?:authorized|permitted|granted)|ungranted|revoked|expired)\b/i.test(combinedFailure) ||
       (/\b(?:force[- ]?push|production\s+(?:deploy|release|publish)|purchase|spend)\b/i.test(combinedFailure) &&
-        /\b(?:approval|authorize|authorization|permission)\b/i.test(combinedFailure))) return false;
-  if (isRoutineDecisionHandoff(action)) return true;
-  // Asking the human to type "continue" or "resume" is never a valid external blocker
-  if (/\b(?:say|type|reply|run|enter|tell\s+me\s+to)\s+['"`]?(?:continue|resume|keep\s+going|go\s+on|go|go\s+ahead|proceed|a\s+word|anything|anything\s+at\s+all)\b/i.test(action)) {
-    return true;
-  }
+        /\b(?:approval|authorize|authorization|permission)\b/i.test(combinedFailure)))) return false;
+  if (isBlockerHandoff(action)) return true;
   // If the recovery attempted is trivial placeholder text
   if (/^(?:none|n\/a|nothing|not\s+attempted|no\s+recovery)$/i.test(recovery.trim())) {
     return true;
@@ -886,8 +895,9 @@ function goalFileOutcome(
   dir: string,
   state: AutoGoalState,
   cwd: string,
-  failureReceipts?: readonly string[],
-): { state: "REVIEW" | "PAUSED"; reason: string } | { recovery: string; routineHandoff?: boolean } | null {
+  failureReceipts?: readonly GoalFailureReceipt[],
+): { state: "REVIEW"; reason: string; fingerprint: string } | { state: "PAUSED"; reason: string } |
+  { recovery: string; rejectedStop?: boolean } | null {
   const report = readGoalReport(dir);
   if (!report) return null;
   const { text } = report;
@@ -922,12 +932,14 @@ function goalFileOutcome(
     };
     const open = nextOpenMilestone(parseMilestoneLedger(text));
     if (open) return {
+      rejectedStop: true,
       recovery: "The completion report still has an unfinished milestone (#" + open.index + "): " +
         open.text + ". Continue this requested work in dependency order; a completed subtask cannot retire the standing objective.",
     };
     return {
       state: "REVIEW",
       reason: "Goal file declares completion; independent acceptance is still required. Review the verified artifacts.",
+      fingerprint: report.fingerprint,
     };
   }
   if (status !== "blocked") return null;
@@ -941,9 +953,9 @@ function goalFileOutcome(
   const action = field("external action required");
 
   if (blocker && kind && EXTERNAL_BLOCKER_TYPES.has(kind) && recovery && action) {
-    if (isSelfRecoverableBlocker(blocker, kind, recovery, action)) {
+    if (isSelfRecoverableBlocker(blocker, kind, recovery, action, failureReceipts === undefined)) {
       return {
-        routineHandoff: isRoutineDecisionHandoff(action),
+        rejectedStop: true,
         recovery:
           "The goal file reports a blocker that is recoverable within your own tools and authority without human help. " +
           "Diagnose it, switch implementation strategy, and continue all work that remains possible.",
@@ -957,9 +969,10 @@ function goalFileOutcome(
         /^[ \t]*(?:[-*][ \t]*)?(?:\*\*)?failure receipt(?:\*\*)?[ \t]*:[ \t]*([^\r\n]*)$/gim,
       )];
       const receipt = receipts.length === 1 ? receipts[0]![1]!.trim() : "";
-      if (!receipt || /\s/.test(receipt) || !failureReceipts.includes(receipt)) return {
-        recovery: "The external-blocker report is not linked to a host-observed failed tool receipt. " +
-          "A model claim of an exhausted work slot, missing authority or unavailable resource cannot pause the authorized objective. " +
+      if (!receipt || /\s/.test(receipt) || !failureReceipts.some(failure => failure.id === receipt && failure.kind === kind)) return {
+        rejectedStop: true,
+        recovery: "The external-blocker report is not linked to a host-observed failed tool receipt for the stated hardware, network, or model service failure. " +
+          "A local failure, work slot, or missing permission for one route does not retire the objective. " +
           "Continue permitted diagnostics or independent useful work; identify the specific unavailable prerequisite with concrete tool evidence, " +
           "then reference its exact tool-use ID in one current Failure receipt: field. " +
           "Do not repeat an unchanged denied operation, invent a receipt, request another user 'go', or treat this as a permission grant.",
@@ -973,6 +986,7 @@ function goalFileOutcome(
     };
   }
   return {
+    rejectedStop: true,
     recovery:
       "The goal file reports a blocker without a complete external-dependency report. " +
       "Diagnose it and continue all work that remains possible.",
@@ -1121,9 +1135,8 @@ export function formatGoalRequestAnchor(state: AutoGoalState, cwd = process.cwd(
 export type AutoGoalDecision =
   | { kind: "SKIP" }
   | { kind: "CONTINUE"; prompt: string }
-  | { kind: "RECOVER"; reason: string; prompt: string }
-  | { kind: "MODEL_ERROR"; reason: string }
-  | { kind: "BLOCKED"; reason: string };
+  | { kind: "RECOVER"; prompt: string; retryAfterMs: number }
+  | { kind: "BLOCKED"; reason: string; review?: true };
 
 function errorDetail(error: unknown): string {
   return error instanceof Error ? error.message.slice(0, 240) : "unknown error";
@@ -1168,10 +1181,10 @@ export function decideAutoGoalContinuation(options: {
   /** Trusted host only: a configured fallback was actually selected after
    * RECOVER. Repeated claims cannot renew the correction budget. */
   recoveryModelChanged?: boolean;
-  /** Trusted host IDs from actual paired failed-tool results, excluding
-   * question/plan redirects. Provided [] means no failure is authenticated.
+  /** Infrastructure categories from actual paired failed-tool results.
+   * Provided [] means no infrastructure failure was observed.
    * Standalone callers omitting the field retain the legacy report contract. */
-  failureReceipts?: readonly string[];
+  failureReceipts?: readonly GoalFailureReceipt[];
 }): AutoGoalDecision {
   if (!options.mainThread) return { kind: "SKIP" };
   const cwd = options.cwd ?? process.cwd();
@@ -1187,15 +1200,16 @@ export function decideAutoGoalContinuation(options: {
         ...(nextState === "REVIEW" && state.ignoredCompletionContent ? { ignoredCompletionContent: null } : {}),
         updatedAt: new Date().toISOString(),
       });
-      return { kind: "BLOCKED", reason };
+      return nextState === "REVIEW" ? { kind: "BLOCKED", reason, review: true } : { kind: "BLOCKED", reason };
     };
     const { dir } = location(cwd);
     let outcome = goalFileOutcome(dir, state, cwd, options.failureReceipts);
     // A complete external failure report outranks a prose classifier. No
     // generated instruction or answer can overrule a real denied capability.
     if (outcome && "state" in outcome && outcome.state === "PAUSED") return blocked(outcome.state, outcome.reason);
-    const handoff = options.routineQuestionRejected === true || isRoutineDecisionHandoff(options.assistantText ?? "") ||
-      !!(outcome && "routineHandoff" in outcome && outcome.routineHandoff);
+    const handoff = options.routineQuestionRejected === true || isRoutineDecisionHandoff(options.assistantText ?? "");
+    const rejectedCompletion = outcome && "state" in outcome && outcome.state === "REVIEW" && handoff
+      ? outcome.fingerprint : null;
     if (outcome && "state" in outcome) {
       if (!handoff) return blocked(outcome.state, outcome.reason);
       outcome = { recovery: "A reply that hands requested next steps back to the user is not objective completion." };
@@ -1211,16 +1225,15 @@ export function decideAutoGoalContinuation(options: {
 
     const recoveryModelChanged = options.recoveryModelChanged === true &&
       state.routineDecisionRecoveryUsed === true && state.routineDecisionFallbackUsed !== true;
-    const previousCorrections = options.toolActivity || recoveryModelChanged ? 0 : (state.routineDecisionRetries ?? 0);
-    const recoveryUsed = options.toolActivity ? false : state.routineDecisionRecoveryUsed === true;
-    const needsRecovery = handoff && previousCorrections >= MAX_ROUTINE_DECISION_CORRECTIONS;
-    if (needsRecovery && recoveryUsed) {
-      const reason = "Model execution contract failure: the model still returned routine decision requests after bounded automatic recovery. " +
-        "No new authorization or user 'go' is required. The unfinished objective remains ACTIVE; " +
-        "the model/runtime failure is visible rather than being recorded as a user pause or completion.";
-      persist(cwd, { ...state, reason, updatedAt: new Date().toISOString() });
-      return { kind: "MODEL_ERROR", reason };
-    }
+    const rejectedStop = handoff || !!(outcome && "rejectedStop" in outcome && outcome.rejectedStop);
+    const resetRecovery = !rejectedStop || options.toolActivity === true;
+    const previousCorrections = resetRecovery || recoveryModelChanged ? 0 : (state.routineDecisionRetries ?? 0);
+    const recoveryUsed = !resetRecovery && !recoveryModelChanged && state.routineDecisionRecoveryUsed === true;
+    const needsRecovery = rejectedStop && previousCorrections >= MAX_ROUTINE_DECISION_CORRECTIONS;
+    const backoffStep = needsRecovery && recoveryUsed
+      ? Math.min((state.routineDecisionBackoffStep ?? 0) + 1, MAX_RECOVERY_BACKOFF_STEP)
+      : 0;
+    const retryAfterMs = backoffStep === 0 ? 0 : Math.min(1000 * 2 ** (backoffStep - 1), MAX_RECOVERY_DELAY_MS);
     const recoveryGuidance = [
       outcome && "recovery" in outcome ? outcome.recovery : "",
       handoff ? AUTONOMOUS_QUESTION_REDIRECT : "",
@@ -1236,9 +1249,11 @@ export function decideAutoGoalContinuation(options: {
       totalContinuations: state.totalContinuations + 1,
       stagnantContinuations,
       lastProgressFingerprint: currentFingerprint,
-      routineDecisionRetries: handoff ? Math.min(previousCorrections + 1, MAX_ROUTINE_DECISION_CORRECTIONS) : 0,
+      ...(rejectedCompletion ? { ignoredGoalReport: rejectedCompletion } : {}),
+      routineDecisionRetries: rejectedStop ? Math.min(previousCorrections + 1, MAX_ROUTINE_DECISION_CORRECTIONS) : 0,
       routineDecisionRecoveryUsed: needsRecovery || recoveryUsed,
-      routineDecisionFallbackUsed: options.toolActivity ? false : state.routineDecisionFallbackUsed === true || recoveryModelChanged,
+      routineDecisionFallbackUsed: !resetRecovery && (state.routineDecisionFallbackUsed === true || recoveryModelChanged),
+      routineDecisionBackoffStep: backoffStep,
       reason: null,
       updatedAt: new Date().toISOString(),
     });
@@ -1247,12 +1262,14 @@ export function decideAutoGoalContinuation(options: {
       (state.maxContinuations === null ? "" : "/" + state.maxContinuations) + "]\n";
     if (needsRecovery) return {
       kind: "RECOVER",
-      reason: "Model repeated a routine authorization handoff after two corrections; changing recovery strategy automatically.",
+      retryAfterMs,
       prompt: header + (options.promptFormat === "delta" ? "" :
         "Goal: " + state.goal + "\nGoal report: " + JSON.stringify(autoGoalReportPath(cwd)) + "\n") +
         "[Host execution recovery]\n" +
         "Continue the already authorized objective under existing authority. A routine permission request cannot revoke that authority. " +
-        "Choose the smallest useful permitted action from the current artifacts and execute it; " +
+        (retryAfterMs === 0 || next % 2 === 0
+          ? "Choose the smallest useful permitted action from the current artifacts and execute it. "
+          : "Change approach. Verify the earliest unfinished milestone independently or advance an unblocked prerequisite. ") +
         "do not repeat the permission question, rebuild the project plan, or report a missing user 'go'. " +
         "Reconcile uncertain external effects before replacement, preserve actual access controls and caller budgets, " +
         "and keep independent acceptance unchanged. This recovery is not a user answer or a new permission grant." +
@@ -1295,7 +1312,7 @@ export function decideAutoGoalContinuation(options: {
         "then execute it using permitted tools. Do not merely restate the plan or assume success. " +
         horizonGuidance +
         DECISION_GUIDANCE + " " +
-        "Preserve checkpoints and avoid duplicate external jobs. Respect all permission prompts, " +
+        "Preserve checkpoints and avoid duplicate external jobs. Respect existing access controls, " +
         "cost limits, and immutable acceptance checks. Once independently verified, mark " +
         "the session goal report at the path in the current objective anchor with Status: completed for operator REVIEW. " +
         AUTO_GOAL_BLOCKER_GUIDANCE +
@@ -1347,7 +1364,7 @@ export function isAutoGoalMainThread(querySource: string, agentId?: string, nonI
  *  cancellation still pauses via pauseAutoGoal and never travels through an
  *  abort reason. */
 export function shouldPauseGoalAfterTerminal(reason: string, abortReason?: unknown): boolean {
-  return reason !== 'completed' && reason !== 'model_contract_failure' && !(
+  return reason !== 'completed' && !(
     abortReason === 'interrupt' && (reason === 'aborted_streaming' || reason === 'aborted_tools')
   );
 }

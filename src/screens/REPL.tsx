@@ -34,7 +34,7 @@ import { asSessionId, asAgentId } from '../types/ids.js';
 import { logForDebugging } from '../utils/debug.js';
 import { QueryGuard } from '../utils/QueryGuard.js';
 import { waitForForegroundPreparation } from '../utils/foregroundPreparation.js';
-import { parkActiveAutoGoal, resumeAutoGoalFromInput } from '../commands/goal/auto.js';
+import { parkActiveAutoGoal, readAutoGoal, resumeAutoGoalFromInput } from '../commands/goal/auto.js';
 import { runWithAutoGoalSession } from '../utils/autoGoalSession.js';
 import { isEnvTruthy } from '../utils/envUtils.js';
 import { formatTokens, truncateToWidth } from '../utils/format.js';
@@ -126,7 +126,7 @@ import type { ToolPermissionContext, Tool } from '../Tool.js';
 import { applyPermissionUpdate, applyPermissionUpdates, persistPermissionUpdate } from '../utils/permissions/PermissionUpdate.js';
 import { buildPermissionUpdates } from '../components/permissions/ExitPlanModePermissionRequest/ExitPlanModePermissionRequest.js';
 import { stripDangerousPermissionsForAutoMode } from '../utils/permissions/permissionSetup.js';
-import { interactivePromptsEnabled } from '../utils/permissions/interactivePrompts.js';
+import { interactivePromptsEnabled, runWithoutInteractivePrompts } from '../utils/permissions/interactivePrompts.js';
 import { getScratchpadDir, isScratchpadEnabled } from '../utils/permissions/filesystem.js';
 import { WEB_FETCH_TOOL_NAME } from '../tools/WebFetchTool/prompt.js';
 import { SLEEP_TOOL_NAME } from '../tools/SleepTool/prompt.js';
@@ -572,6 +572,7 @@ export type Props = {
   sshSession?: SSHSession;
   // Thinking configuration to use when thinking is enabled
   thinkingConfig: ThinkingConfig;
+  fallbackModel?: string;
 };
 export type Screen = 'prompt' | 'transcript';
 export function REPL({
@@ -599,7 +600,8 @@ export function REPL({
   remoteSessionConfig,
   directConnectConfig,
   sshSession,
-  thinkingConfig
+  thinkingConfig,
+  fallbackModel
 }: Props): React.ReactNode {
   const isRemoteSession = !!remoteSessionConfig;
 
@@ -2854,6 +2856,7 @@ export function REPL({
       canUseTool,
       toolUseContext,
       querySource: getQuerySourceForREPL(),
+      fallbackModel,
       onActivity: event => queryActivityRef.current?.observe(event)
     })) {
       onQueryEvent(event);
@@ -2909,7 +2912,7 @@ export function REPL({
     // Signal that a query turn has completed successfully
     const completedMessages = messagesRef.current;
     void Promise.resolve().then(() => onTurnComplete?.(completedMessages)).catch(reportRequestError);
-  }, [initialMcpClients, resetLoadingState, getToolUseContext, toolPermissionContext, setAppState, customSystemPrompt, onTurnComplete, appendSystemPrompt, canUseTool, mainThreadAgentDefinition, onQueryEvent, sessionTitle, titleDisabled, reportRequestError]);
+  }, [initialMcpClients, resetLoadingState, getToolUseContext, toolPermissionContext, setAppState, customSystemPrompt, onTurnComplete, appendSystemPrompt, canUseTool, mainThreadAgentDefinition, onQueryEvent, sessionTitle, titleDisabled, reportRequestError, fallbackModel]);
   const onQuery = useCallback(async (newMessages: MessageType[], abortController: AbortController, shouldQuery: boolean, additionalAllowedTools: string[], mainLoopModelParam: string, onBeforeQueryCallback?: (input: string, newMessages: MessageType[]) => Promise<boolean>, input?: string, effort?: EffortValue, trustedHumanInputs?: string[]): Promise<void> => runWithAutoGoalSession(async () => {
     // If this is a teammate, mark them as active when starting a turn
     if (isAgentSwarmsEnabled()) {
@@ -3015,7 +3018,13 @@ export function REPL({
           return;
         }
       }
-      await onQueryImpl(latestMessages, newMessages, abortController, shouldQuery, additionalAllowedTools, mainLoopModelParam, effort);
+      const goal = shouldQuery ? readAutoGoal() : null;
+      const run = () => onQueryImpl(latestMessages, newMessages, abortController, shouldQuery, additionalAllowedTools, mainLoopModelParam, effort);
+      if (goal?.state === 'ACTIVE' && goal.userQuestions !== true && store.getState().toolPermissionContext.mode !== 'plan') {
+        await runWithoutInteractivePrompts(run);
+      } else {
+        await run();
+      }
     } catch (error) {
       if (queryGuard.generation === thisGeneration && !abortController.signal.aborted) {
         parkActiveAutoGoal('Foreground request failed: ' + errorMessage(error).slice(0, 800));

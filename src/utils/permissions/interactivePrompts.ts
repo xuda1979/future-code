@@ -1,9 +1,18 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import type { PermissionDecision, PermissionDecisionReason } from './PermissionResult.js'
+
+const unattendedPrompts = new AsyncLocalStorage<true>()
+
+/** Scope suppression to an autonomous turn and its tools, without mutating
+ * settings or affecting a concurrent turn in a different session. */
+export function runWithoutInteractivePrompts<T>(run: () => T): T {
+  return unattendedPrompts.run(true, run)
+}
 
 /** Unattended by default. Explicit owner configuration can restore dialogs.
  * Suppressing a dialog never grants a missing capability or fabricates input. */
 export function interactivePromptsEnabled(env: Readonly<Record<string, string | undefined>> = process.env): boolean {
-  return /^(1|true|yes|on)$/i.test(env.FUTURE_CODE_INTERACTIVE_PROMPTS ?? '')
+  return unattendedPrompts.getStore() !== true && /^(1|true|yes|on)$/i.test(env.FUTURE_CODE_INTERACTIVE_PROMPTS ?? '')
 }
 
 /** Keep Git from parking a shell on terminal/GUI credential input. Existing

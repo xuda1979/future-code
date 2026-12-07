@@ -25,7 +25,7 @@ export const AUTONOMOUS_QUESTION_REDIRECT =
   "If an unavailable external prerequisite really prevents all progress, use the existing goal.md blocker report " +
   "with these separate lines and one actual allowed type:\n" +
   "Status: blocked\nBlocker: <exact failure>\n" +
-  "Blocker type: <hardware|network|provider|credentials|permissions|resources|external_dependency>\n" +
+  "Blocker type: <hardware|network|provider>\n" +
   "Recovery attempted: <actual diagnostics and results>\nExternal action required: <missing external capability>\n" +
   "Failure receipt: <exact tool-use ID of the observed failed diagnostic>\n" +
   "An implementation choice, an unfinished task, or a request to say go is not an external blocker.";
@@ -84,9 +84,9 @@ function isDeferenceAsk(prose: string): boolean {
     /\b(?:should|shall|may|can|would)\s+(?:I|we)\s+(?:proceed|continue|start|resume|run|launch|push|commit|sync|rebuild|begin|do|pick|choose|both|either)\b/i,
     /\b(?:would|do)\s+you\s+(?:want|like|prefer)\s+(?:me\s+)?to\b/i,
     /\bhow\s+should\s+I\s+(?:proceed|continue|start|handle|approach)\b/i,
-    /\blet\s+me\s+know\b/i,
     /\b(?:say|reply|type|respond\s+with|enter)\s+["'“‘]?(?:go|continue|resume|proceed|yes|okay|ok|start)\b/i,
-    /\bplease\s+(?:confirm|approve|authori[sz]e|choose|pick|select|decide|review)\b/i,
+    /\bplease\s+(?:confirm|approve|authori[sz]e|choose|pick|select|decide)\b/i,
+    /\bplease\s+review\b.{0,100}\b(?:before\s+I|so\s+(?:that\s+)?I\s+can)\b/i,
     // Deferral to a human *operator/owner* rather than "you" — the same party in
     // this tool, but named a third way: "requires an operator decision", "pending
     // operator sign-off", "needs approval from the operator", "awaiting the
@@ -164,7 +164,7 @@ export function isRoutineDecisionHandoff(text: string): boolean {
     /\bhow\s+should\s+I\s+(?:proceed|continue|start|handle)\b/i,
     /I\s+(?:need|require|want)\s+you\s+to\b.{0,120}?\b(?:before\s+I|so\s+(?:that\s+)?I\s+can)\b/i,
     /let\s+me\s+know\s+(?:once|when|if|whether|which)\b.{0,160}?\b(?:I(?:'ll|\s+will|\s+can|'m)|ready|done|finished)\b/i,
-    /let\s+me\s+know\s+if\s+you\s+(?:want|need|would\s+like)\b/i,
+    /let\s+me\s+know\s+if\s+you\s+(?:want|need|would\s+like)\s+(?:me\s+)?to\s+(?:continue|resume|proceed|start|run|push|commit|sync|pick|choose)\b/i,
     /\b(?:the\s+moment|as\s+soon\s+as|once)\s+you\s+(?:say|give)\s+(?:the\s+)?go\b/i,
     /before\s+I\s+(?:proceed|continue|start|run|begin)\b.{0,50}?\b(?:please|make\s+sure|confirm|verify|ensure|you\s+(?:are|have|register))/i,
     // Non-anchored Chinese asks observed mid-block in real session logs. Chinese
