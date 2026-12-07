@@ -131,6 +131,20 @@ for (const wired of [
   "Released? No — it's still waiting on your sign-off, then I'll push.",
   "Once you give me the word I'll rebuild and relaunch.",
   'The next step is yours to pick — continue from checkpoint or re-sync first?',
+  // Deferral to a human *operator/owner* named as a third party (not "you"),
+  // and the "outside current authorization" stop shape. A real session parked
+  // with: "… requires an operator立项 decision …, outside current authorization."
+  'No actionable main-line work remains. The only open item requires an operator立项 decision (stronger base or retrieval), outside current authorization.',
+  'The next step requires an operator decision.',
+  'This needs operator approval before proceeding.',
+  'This needs a decision from the operator.',
+  'The release requires operator sign-off.',
+  'Awaiting an operator decision on the base model.',
+  'Merging to main awaits the maintainer’s review.',
+  'That change is outside current authorization.',
+  'This is beyond my current authorization.',
+  'This work exceeds my authorized scope.',
+  'That request is not within the current authorization.',
 ]) {
   test('real session-log handoff is recognized: ' + wired, () => {
     assert.equal(isRoutineDecisionHandoff(wired), true, wired);
@@ -153,6 +167,12 @@ for (const declarative of [
   'Tests pass and I am continuing to the next milestone.',
   'The review of the code is complete; moving on to the next file.',
   'The docs say "Say go for both".',
+  // Third-party-operator negative controls: a past operator decision, a schema
+  // mention, and a generic (unscoped) authorization policy sentence are facts
+  // or documentation, not a live deferral to a human.
+  'The operator decided to use retrieval last week.',
+  'Operator authorization logs are stored in the audit table.',
+  'Writes outside authorization are logged to the audit trail.',
 ]) {
   test('declarative decision mention is not a handoff: ' + declarative, () => {
     assert.equal(isRoutineDecisionHandoff(declarative), false, declarative);

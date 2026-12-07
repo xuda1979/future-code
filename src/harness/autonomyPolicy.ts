@@ -87,6 +87,22 @@ function isDeferenceAsk(prose: string): boolean {
     /\blet\s+me\s+know\b/i,
     /\b(?:say|reply|type|respond\s+with|enter)\s+["'“‘]?(?:go|continue|resume|proceed|yes|okay|ok|start)\b/i,
     /\bplease\s+(?:confirm|approve|authori[sz]e|choose|pick|select|decide|review)\b/i,
+    // Deferral to a human *operator/owner* rather than "you" — the same party in
+    // this tool, but named a third way: "requires an operator decision", "pending
+    // operator sign-off", "needs approval from the operator", "awaiting the
+    // maintainer's review". The deciding noun may sit next to non-English words
+    // ("operator立项决定"), so a short non-sentence gap is allowed.
+    /(?:await(?:s|ed|ing)?|wait(?:s|ed|ing)?|pending|hold(?:s|ing)?(?:\s+on)?|blocked\s+(?:on|by)|standing\s+by)\s+(?:(?:for|on|upon)\s+)?(?:an?\s+|the\s+)?(?:operator|human|supervisor|maintainer|owner|reviewer)s?['’]?s?\s+(?:final\s+)?(?:review|approval|authori[sz]ation|confirmation|decision|go-?ahead|go|sign-?off|green\s*light|permission)\b/i,
+    /(?:need(?:s|ed)?|want(?:s|ed)?|require(?:s|d)?|could\s+use)\s+(?:a\s+|an\s+|the\s+)?(?:operator|human|supervisor|maintainer|owner|reviewer)s?['’]?\b[^.\r\n]{0,16}?(?:go-?ahead|approval|authori[sz]ation|permission|confirmation|sign-?off|green\s*light|decision)\b/i,
+    /(?:requires?|needs?|depends?\s+on)\s+(?:a\s+|an\s+|the\s+)?(?:decision|approval|authori[sz]ation|sign-?off|go-?ahead|green\s*light)\s+(?:from|by)\s+(?:an?\s+|the\s+)?(?:operator|human|supervisor|maintainer|owner|reviewer)\b/i,
+    // The next step is declared beyond the *current* authority: "outside current
+    // authorization", "beyond my authority", "not within its authorized scope",
+    // "exceeds current authorization". A scope qualifier (current/my/its) is
+    // required, so a generic policy sentence ("writes outside authorization are
+    // logged") is not treated as a handoff.
+    /\b(?:outside|beyond|past)\s+(?:of\s+)?(?:the\s+|my\s+|its\s+)?(?:current|existing)\s+(?:authori[sz]ation|authority|authori[sz]ed\s+scope)\b/i,
+    /\b(?:outside|beyond|past)\s+(?:the\s+scope\s+of\s+)?(?:my|its)\s+(?:authori[sz]ation|authority|authori[sz]ed\s+scope)\b/i,
+    /\b(?:not\s+(?:within|in)|exceeds?)\s+(?:my|its|the\s+current)\s+(?:authori[sz]ation|authority|authori[sz]ed\s+scope)\b/i,
   ];
   const zh = [
     // awaiting / pending the user's decision
