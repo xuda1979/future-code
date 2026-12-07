@@ -55,6 +55,22 @@ for (const input of ['go', 'go for both', 'do both', 'proceed', '继续执行', 
   }));
 }
 
+for (const input of ['go', 'continue', '继续执行']) {
+  test('bare resume un-sticks a stale review whose report no longer declares completion: ' + input, () => fixture(cwd => {
+    enableAutoGoal('Complete the requested edit', cwd);
+    report(cwd, '# Complete the requested edit\nStatus: completed\n');
+    assert.equal(next(cwd).kind, 'BLOCKED');
+    assert.equal(readAutoGoal(cwd)?.state, 'REVIEW', 'genuine completion parks the goal in review');
+    // The operator rewrote the report to reflect unfinished work; the frozen
+    // REVIEW state is now stale and a bare resume must reopen the goal.
+    report(cwd, '# Complete the requested edit\nStatus: in_progress\n');
+    const state = resumeAutoGoalFromInput(input, { mainThread: true, cwd });
+    assert.equal(state?.state, 'ACTIVE');
+    assert.equal(readAutoGoal(cwd)?.state, 'ACTIVE');
+    assert.equal(next(cwd).kind, 'CONTINUE', 'resumed goal drives work again');
+  }));
+}
+
 test('known unfinished milestones prevent premature review and preserve their order', () => fixture(cwd => {
   const goal = 'Push verified changes and maintain standing sync cycles';
   enableAutoGoal(goal, cwd);

@@ -779,7 +779,21 @@ export function resumeAutoGoalFromInput(
   if (/^(?:continue|resume|keep going|go on|go(?: ahead| for both)?|carry on|do both|proceed|继续|继续工作|继续执行|两个都做)[.!。！]?$/i.test(trimmed)) {
     let current: AutoGoalState | null = null;
     try { current = readAutoGoal(cwd); } catch { return null; }
-    if (current?.state !== "PAUSED") return null;
+    if (current?.state === "PAUSED") return resumeAutoGoal(cwd);
+    if (current?.state !== "REVIEW") return null;
+    // A REVIEW boundary freezes the goal until the operator acts. A bare resume
+    // must not reopen a goal whose report STILL genuinely declares completion
+    // (independent acceptance outstanding) — that would bypass the acceptance
+    // gate. But REVIEW can also go stale: the operator may have rewritten the
+    // report to in_progress, added an unfinished milestone, or the objective may
+    // have drifted after the review state was set. Re-evaluate against the
+    // current report bytes and resume only when completion no longer holds, so
+    // an authorized "go"/"continue" un-sticks a stale review instead of looping
+    // forever asking the operator again.
+    try {
+      const outcome = goalFileOutcome(location(cwd).dir, current, cwd);
+      if (outcome && "state" in outcome) return null; // genuine REVIEW or external blocker: keep it
+    } catch { return null; }
     return resumeAutoGoal(cwd);
   }
 
