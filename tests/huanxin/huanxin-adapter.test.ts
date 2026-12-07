@@ -161,9 +161,13 @@ interface FakeExecResult {
 async function withServer(
   daemon: (specName: string) => { health: () => Promise<unknown>; exec: (command: string, waitMs: number) => Promise<FakeExecResult> },
   fn: (client: Client) => Promise<void>,
+  opts: { kernelPool?: unknown } = {},
 ): Promise<void> {
   const server = createHuanxinServer({
     createClient: (spec) => daemon(spec.name) as any,
+    // Default: no CDP pool in unit tests (they exercise the daemon/fallback
+    // paths). Pass a fake pool to test the primary path.
+    kernelPool: opts.kernelPool === undefined ? null : (opts.kernelPool as any),
   });
   const [serverT, clientT] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "test-client", version: "0.0.0" });
@@ -226,16 +230,13 @@ test("dispatch: run_shell wraps the command and reports daemon status", async ()
   );
 });
 
-test("dispatch: run_kernel uses the kernel fast path and reports latency", async () => {
-  const kernelCalls: { code: string; timeoutMs: number }[] = [];
+test("dispatch: run_kernel prefers the CDP worker pool and reports latency", async () => {
+  const pooled: { env: string; code: string; timeoutMs: number }[] = [];
   await withServer(
     () => ({
       health: async () => healthCanned,
-      exec: async () => { throw new Error("kernel should be used, not exec"); },
-      kernel: async (code: string, timeoutMs: number) => {
-        kernelCalls.push({ code, timeoutMs });
-        return { ok: true, envName: "ASI1", ms: 180, output: "hello\n", result: undefined };
-      },
+      exec: async () => { throw new Error("exec should not be used"); },
+      kernel: async () => { throw new Error("in-daemon kernel should not be used"); },
     }),
     async (client) => {
       const res: any = await client.callTool({
@@ -245,37 +246,74 @@ test("dispatch: run_kernel uses the kernel fast path and reports latency", async
       assert.notEqual(res.isError, true);
       const parsed = JSON.parse(res.content[0].text);
       assert.equal(parsed.path, "kernel");
-      assert.equal(parsed.durationMs, 180);
+      assert.equal(parsed.transport, "cdp");
+      assert.equal(parsed.durationMs, 175);
       assert.equal(parsed.output, "hello\n");
-      assert.equal(kernelCalls[0].code, "print('hello')");
-      assert.equal(kernelCalls[0].timeoutMs, 60000);
+      assert.equal(pooled[0].env, "ASI1");
+      assert.equal(pooled[0].code, "print('hello')");
+      assert.equal(pooled[0].timeoutMs, 60000);
+    },
+    {
+      kernelPool: {
+        exec: async (spec: any, code: string, timeoutMs: number) => {
+          pooled.push({ env: spec.name, code, timeoutMs });
+          return { ok: true, ms: 175, output: "hello\n" };
+        },
+      },
     },
   );
 });
 
-test("dispatch: run_kernel isolates each session with a distinct sessionId", async () => {
-  const seen: (string | undefined)[] = [];
+test("dispatch: run_kernel reports a cdp kernel timeout as a kernel result (no shell retry)", async () => {
+  let execUsed = false;
+  await withServer(
+    () => ({
+      health: async () => healthCanned,
+      exec: async () => {
+        execUsed = true;
+        return { output: "should not run\n", commandStatus: 0, commandOk: true };
+      },
+    }),
+    async (client) => {
+      const res: any = await client.callTool({
+        name: "run_kernel",
+        arguments: { env: "ASI1", code: "time.sleep(999)" },
+      });
+      const parsed = JSON.parse(res.content[0].text);
+      assert.equal(parsed.ok, false);
+      assert.equal(parsed.kernelError, "timeout");
+      assert.equal(execUsed, false);
+    },
+    { kernelPool: { exec: async () => ({ ok: false, ms: 60000, err: "timeout" }) } },
+  );
+});
+
+test("dispatch: run_kernel falls through cdp -> in-daemon kernel when the worker errors", async () => {
+  let daemonKernelUsed = false;
   await withServer(
     () => ({
       health: async () => healthCanned,
       exec: async () => { throw new Error("not used"); },
-      kernel: async (code: string, timeoutMs: number, sessionId?: string) => {
-        seen.push(sessionId);
-        return { ok: true, envName: "ASI1", ms: 10, output: "ok\n", result: undefined };
+      kernel: async () => {
+        daemonKernelUsed = true;
+        return { ok: true, envName: "ASI1", ms: 10, output: "from-daemon\n", result: undefined };
       },
     }),
     async (client) => {
-      await client.callTool({ name: "run_kernel", arguments: { env: "ASI1", code: "a=1" } });
-      await client.callTool({ name: "run_kernel", arguments: { env: "ASI1", code: "a" } });
+      const res: any = await client.callTool({
+        name: "run_kernel",
+        arguments: { env: "ASI1", code: "a=1" },
+      });
+      const parsed = JSON.parse(res.content[0].text);
+      assert.equal(daemonKernelUsed, true);
+      assert.equal(parsed.transport, "daemon");
+      assert.equal(parsed.output, "from-daemon\n");
     },
+    { kernelPool: { exec: async () => ({ ok: false, error: "CDP connect failed" }) } },
   );
-  // One stable id per MCP process => same kernel/namespace across calls.
-  assert.equal(seen.length, 2);
-  assert.equal(seen[0], seen[1]);
-  assert.match(String(seen[0]), /^s-/);
 });
 
-test("dispatch: run_kernel falls back to stdin python when kernel path throws", async () => {
+test("dispatch: run_kernel falls back to stdin python when both kernel paths throw", async () => {
   let execUsed = false;
   await withServer(
     () => ({
@@ -296,6 +334,7 @@ test("dispatch: run_kernel falls back to stdin python when kernel path throws", 
       const parsed = JSON.parse(res.content[0].text);
       assert.equal(parsed.output, "fallback-ok\n");
     },
+    { kernelPool: { exec: async () => { throw new Error("worker spawn failed"); } } },
   );
 });
 

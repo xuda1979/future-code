@@ -25,6 +25,7 @@ import {
 
 import { DaemonClient, HuanxinClientError } from "./client.ts";
 import { ENVS, ENV_NAMES, requireEnv, type EnvSpec } from "./envs.ts";
+import { KernelWorkerPool } from "./kernel-worker-client.ts";
 import {
   buildCodeCommand,
   buildReadFileCommand,
@@ -208,9 +209,26 @@ const TOOLS = [
   },
 ] as const;
 
+/** Minimal surface of the CDP kernel worker pool used by run_kernel. */
+export interface KernelPoolLike {
+  exec(spec: EnvSpec, code: string, timeoutMs: number): Promise<{
+    ok: boolean;
+    ms?: number;
+    output?: string;
+    result?: string;
+    err?: string;
+    error?: string;
+  }>;
+}
+
 export interface HuanxinServerOptions {
   /** Daemon client factory; defaults to the real 127.0.0.1 DaemonClient. */
   createClient?: (spec: EnvSpec) => DaemonLike;
+  /**
+   * CDP dedicated-page kernel pool (fast + stable path). Defaults to a real
+   * pool; pass `null` to disable (tests) or a fake to stub it.
+   */
+  kernelPool?: KernelPoolLike | null;
 }
 
 /**
@@ -219,6 +237,11 @@ export interface HuanxinServerOptions {
  */
 export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
   const createClient = opts.createClient ?? ((spec: EnvSpec) => new DaemonClient(spec));
+  // CDP dedicated-page worker pool is the primary run_kernel transport. It is
+  // immune to the daemon's shell lock (verified ~0.4s while a long command
+  // holds the daemon) and gives each session its own kernel on a shared env.
+  const kernelPool: KernelPoolLike | null =
+    opts.kernelPool === undefined ? new KernelWorkerPool() : opts.kernelPool;
 
   const server = new Server(
     { name: "future-code-huanxin", version: "0.1.0" },
@@ -275,9 +298,41 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           if (!code) return fail("code is required");
           const timeoutMs = Math.min(Math.max(Number(a.timeoutMs ?? 60000) || 60000, 1000), 3_600_000);
           const client = createClient(spec);
-          // Fast path: in-page Jupyter kernel. Falls back to stdin python when
-          // the kernel endpoint is missing (older daemon) or the env has no
-          // jupyter_server (e.g. ASI3 not yet provisioned → ingress 503).
+
+          // Path 1 (fast + stable): CDP dedicated-page kernel. A dedicated
+          // page/tab per env sidesteps the daemon's shell lock, so execs stay
+          // fast even while a long shell/training command holds the daemon.
+          if (kernelPool) {
+            try {
+              const res = await kernelPool.exec(spec, code, timeoutMs);
+              if (res.ok || res.err === "timeout" || res.err === "worker_timeout") {
+                const combined = [res.output ?? "", res.result != null ? res.result : ""]
+                  .filter(Boolean)
+                  .join("");
+                const clipped = clip(combined);
+                return ok({
+                  env: spec.name,
+                  path: "kernel",
+                  transport: "cdp",
+                  ok: res.ok,
+                  durationMs: res.ms,
+                  truncated: clipped.truncated,
+                  output: clipped.text,
+                  ...(res.err ? { kernelError: res.err } : {}),
+                  ...(res.error ? { error: res.error } : {}),
+                });
+              }
+              console.error(
+                `[huanxin-mcp] cdp kernel failed for ${spec.name}: ${res.error ?? res.err ?? "unknown"}; trying in-daemon kernel`,
+              );
+            } catch (e) {
+              console.error(
+                `[huanxin-mcp] cdp kernel transport failed for ${spec.name}: ${errorText(e)}; trying in-daemon kernel`,
+              );
+            }
+          }
+
+          // Path 2: in-daemon /kernel (serialized with the shell lock).
           if (typeof client.kernel === "function") {
             try {
               const res = await client.kernel(code, timeoutMs, KERNEL_SESSION_ID);
@@ -286,6 +341,7 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
               return ok({
                 env: res.envName,
                 path: "kernel",
+                transport: "daemon",
                 ok: res.ok,
                 durationMs: res.ms,
                 truncated: clipped.truncated,
@@ -294,10 +350,11 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
                 ...(res.error ? { error: res.error } : {}),
               });
             } catch (e) {
-              // fall through to shell fallback; surface why the fast path failed
-              console.error(`[huanxin-mcp] kernel fast path failed for ${spec.name}: ${errorText(e)}; falling back to run_shell`);
+              console.error(`[huanxin-mcp] in-daemon kernel failed for ${spec.name}: ${errorText(e)}; falling back to run_shell`);
             }
           }
+
+          // Path 3: stdin python over the shell (slow but always available).
           const waitMs = clampWait(undefined);
           return runInEnv(client, buildCodeCommand(code, "python3"), waitMs);
         }

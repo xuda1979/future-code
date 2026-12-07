@@ -1,0 +1,232 @@
+#!/usr/bin/env node
+/**
+ * CDP Jupyter-kernel worker (stable + fast path).
+ *
+ * Attaches over CDP to the daemon's ALREADY-AUTHENTICATED Chrome (same profile
+ * that holds the OAuth2-proxy cookie), opens a DEDICATED page/tab for the
+ * kernel, and runs Jupyter code there. Because it uses its own page — never the
+ * daemon's xterm page — kernel execs do NOT contend with the daemon's shell
+ * lock: verified ~0.4s while a long shell/training command holds the daemon,
+ * vs the in-daemon /kernel endpoint blocking 16s+.
+ *
+ * Protocol (length-safe newline JSON over stdio):
+ *   stdin  -> {"id":<n>,"op":"exec"|"ping"|"drop"|"reset","code":"...","timeoutMs":...}
+ *   stdout -> {"id":<n>,"ok":true,"ms":...,"output":"...","result":"..."} | {"id":<n>,"ok":false,"error":"..."}
+ *
+ * Configured via argv/env:
+ *   HX_CDP_PORT   (or argv[2])  Chrome remote-debugging port  (e.g. 9224)
+ *   HX_ENV_ID     (or argv[3])  train-dev env id (dl-…)        (e.g. dl-9a5a…)
+ *   HX_ORIGIN     default https://aihuanxin.cn
+ *   HX_INGRESS_ID default 68b329
+ *   HX_PROJECT_ID default 21b4208dde424e96b159362ef49c9c96
+ *
+ * Autonomy note: this only drives a browser the user already runs for this
+ * purpose; it takes no new credentials and performs no writes outside the env.
+ */
+const readline = require('readline');
+
+const fs = require('fs');
+const path = require('path');
+
+/**
+ * Locate a playwright-core without depending on any particular repo. The
+ * globally-installed playwright MCP server bundles one; we also accept a
+ * vendored copy beside this adapter or an explicit HX_PLAYWRIGHT override.
+ */
+function resolvePlaywright() {
+  const candidates = [process.env.HX_PLAYWRIGHT];
+  // vendored next to this adapter (if present)
+  candidates.push(path.join(__dirname, 'node_modules', 'playwright-core'));
+  // globally-installed @playwright/mcp ships playwright-core (any fnm version)
+  const fnmRoot = path.join(process.env.HOME || '', '.local/share/fnm/node-versions');
+  try {
+    for (const v of fs.readdirSync(fnmRoot)) {
+      candidates.push(path.join(fnmRoot, v, 'installation/lib/node_modules/@playwright/mcp/node_modules/playwright-core'));
+    }
+  } catch {}
+  // bun global installs
+  candidates.push(path.join(process.env.HOME || '', '.bun/install/global/node_modules/playwright-core'));
+
+  for (const c of candidates.filter(Boolean)) {
+    try {
+      return require(c);
+    } catch {}
+  }
+  try {
+    return require('playwright-core');
+  } catch {}
+  try {
+    return require('playwright');
+  } catch {}
+  throw new Error('playwright-core not found (set HX_PLAYWRIGHT to its path)');
+}
+
+const CDP_PORT = Number(process.env.HX_CDP_PORT || process.argv[2] || 9224);
+const ENV_ID = process.env.HX_ENV_ID || process.argv[3] || 'dl-9a5a098accce31c28cf4c6ca23391341';
+const ORIGIN = process.env.HX_ORIGIN || 'https://aihuanxin.cn';
+const INGRESS = process.env.HX_INGRESS_ID || '68b329';
+const PROJECT = process.env.HX_PROJECT_ID || '21b4208dde424e96b159362ef49c9c96';
+const BASE = `/kunlun/ingress/${INGRESS}/${PROJECT}/${ENV_ID}-0`;
+
+const { chromium } = resolvePlaywright();
+
+let browser = null;
+let page = null;
+let booting = null;
+
+async function ensurePage() {
+  if (page && !page.isClosed()) return page;
+  if (booting) return booting;
+  booting = (async () => {
+    browser = await chromium.connectOverCDP(`http://127.0.0.1:${CDP_PORT}`, { timeout: 15000 });
+    const ctx = browser.contexts()[0] || (await browser.newContext());
+    // Dedicated tab on the platform origin; shares the context cookies (OAuth).
+    page = await ctx.newPage();
+    await page
+      .goto(`${ORIGIN}/kunlun/kl-web`, { waitUntil: 'domcontentloaded', timeout: 30000 })
+      .catch(() => {});
+    await installClient(page);
+    return page;
+  })();
+  try {
+    return await booting;
+  } finally {
+    booting = null;
+  }
+}
+
+// Page-resident engine: persistent channels WebSocket, serial execs on it.
+async function installClient(pg) {
+  await pg.evaluate(({ base, envId }) => {
+    if (window.__hxw && window.__hxw.ready) return;
+    const K = { ready: false, base, envId, kernelId: null, ws: null, pending: new Map() };
+    window.__hxw = K;
+
+    K.api = (path, opts) =>
+      fetch(base + '/api' + path, Object.assign({ credentials: 'include' }, opts || {}));
+
+    K.open = async () => {
+      if (K.ws && K.ws.readyState === 1) return K.ws;
+      if (!K.kernelId) {
+        // Own a DEDICATED kernel. Never adopt kernels[0]: on a shared env that
+        // is usually another session's kernel (possibly busy on a long training
+        // cell), and execs would queue behind it.
+        const k = await K.api('/kernels', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ name: 'python3' }),
+        }).then((r) => r.json());
+        if (!k || !k.id) throw new Error('kernel create failed: ' + JSON.stringify(k));
+        K.kernelId = k.id;
+      }
+      const url = location.origin.replace(/^http/, 'ws') + base + '/api/kernels/' + K.kernelId + '/channels';
+      const ws = new WebSocket(url);
+      await new Promise((res, rej) => {
+        const to = setTimeout(() => rej(new Error('ws open timeout')), 20000);
+        ws.onopen = () => { clearTimeout(to); res(); };
+        ws.onerror = () => { clearTimeout(to); rej(new Error('ws error')); };
+      });
+      ws.onmessage = (ev) => {
+        let m; try { m = JSON.parse(ev.data); } catch { return; }
+        const pid = m.parent_header && m.parent_header.msg_id;
+        if (!pid || !K.pending.has(pid)) return;
+        const st = K.pending.get(pid);
+        const ty = m.header && m.header.msg_type;
+        if (ty === 'status' && m.content && m.content.execution_state === 'idle') {
+          clearTimeout(st.timer); K.pending.delete(pid);
+          st.resolve({ ok: true, ms: Math.round(performance.now() - st.t0), output: st.output, result: st.result });
+          return;
+        }
+        if (ty === 'stream') st.output += (m.content && m.content.text) || '';
+        else if (ty === 'execute_result') { const t = m.content && m.content.data && m.content.data['text/plain']; if (t != null) st.result = String(t); }
+        else if (ty === 'error') st.output += 'ERR:' + (m.content && m.content.ename) + ':' + (m.content && m.content.evalue) + '\n';
+      };
+      ws.onclose = () => { if (K.ws === ws) K.ws = null; };
+      K.ws = ws;
+      return ws;
+    };
+
+    K.exec = async (code, timeoutMs) => {
+      const ws = await K.open();
+      const id = 'w' + Math.random().toString(36).slice(2);
+      return new Promise((resolve) => {
+        const st = { output: '', result: undefined, t0: performance.now() };
+        st.timer = setTimeout(() => { K.pending.delete(id); resolve({ ok: false, err: 'timeout', output: st.output, ms: Math.round(performance.now() - st.t0) }); }, timeoutMs || 60000);
+        st.resolve = resolve;
+        K.pending.set(id, st);
+        ws.send(JSON.stringify({
+          header: { msg_id: id, username: '', session: 'hxw', msg_type: 'execute_request', version: '5.3' },
+          parent_header: {}, metadata: {},
+          content: { code, silent: false, store_history: false, allow_stdin: false, stop_on_error: true },
+          channel: 'shell', buffers: [],
+        }));
+      });
+    };
+
+    K.drop = () => {
+      try { if (K.ws) K.ws.close(); } catch {}
+      if (K.kernelId) K.api('/kernels/' + K.kernelId, { method: 'DELETE' }).catch(() => {});
+      K.ws = null; K.kernelId = null;
+    };
+
+    K.ready = true;
+  }, { base: BASE, envId: ENV_ID });
+}
+
+async function doExec(code, timeoutMs) {
+  const pg = await ensurePage();
+  const wrapMs = Math.max(30000, (timeoutMs || 60000) + 15000);
+  const runner = pg.evaluate(({ c, t }) => window.__hxw.exec(c, t), { c: String(code || ''), t: timeoutMs || 60000 });
+  let timer;
+  const to = new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('page timeout')), wrapMs); });
+  try {
+    return await Promise.race([runner, to]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function handle(msg) {
+  if (msg.op === 'ping') {
+    await ensurePage();
+    return { ok: true };
+  }
+  if (msg.op === 'drop') {
+    if (page && !page.isClosed()) await page.evaluate(() => window.__hxw && window.__hxw.drop()).catch(() => {});
+    return { ok: true };
+  }
+  if (msg.op === 'reset') {
+    if (page && !page.isClosed()) await page.evaluate(() => window.__hxw && window.__hxw.drop()).catch(() => {});
+    if (page && !page.isClosed()) await installClient(page);
+    return { ok: true };
+  }
+  // default: exec
+  const r = await doExec(msg.code, msg.timeoutMs);
+  return Object.assign({ ok: r.ok !== false }, r);
+}
+
+const rl = readline.createInterface({ input: process.stdin });
+let inflight = 0;
+let closing = false;
+
+function maybeExit() {
+  if (closing && inflight === 0) exitNow();
+}
+function exitNow() {
+  try { if (browser) browser.close(); } catch {}
+  process.exit(0);
+}
+
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  let msg;
+  try { msg = JSON.parse(line); } catch { return; }
+  const id = msg.id;
+  inflight++;
+  handle(msg)
+    .then((res) => process.stdout.write(JSON.stringify(Object.assign({ id }, res)) + '\n'))
+    .catch((e) => process.stdout.write(JSON.stringify({ id, ok: false, error: e && e.message ? e.message : String(e) }) + '\n'))
+    .finally(() => { inflight--; maybeExit(); });
+});
+// stdin EOF: finish in-flight requests, then exit (one-shot pipe friendly).
+rl.on('close', () => { closing = true; maybeExit(); });
