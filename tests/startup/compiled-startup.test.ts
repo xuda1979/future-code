@@ -130,6 +130,9 @@ test('search fails explicitly with no rg instead of claiming no matches', () => 
   expect(result.stderr).toContain('PATH')
   expect(result.stderr).not.toContain('/$bunfs/root/vendor')
 })
+test('compiled ripgrep uses the configured search timeout', () => {
+  expect(read('timeout', {}, { FUTURE_CODE_GLOB_TIMEOUT_SECONDS: '37' })).toBe(37_000)
+})
 test('real executable on PATH still resolves and search spawns it', () => {
   expect(read('command', {}, { PATH: toolPath })).toEqual({ rgPath: 'rg', rgArgs: [] })
   expect(read('shell', {}, { PATH: toolPath }).type).toBe('alias')

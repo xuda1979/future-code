@@ -1,6 +1,6 @@
 import { isInBundledMode } from '../../src/utils/bundledMode.ts'
 import { SandboxManager, convertToSandboxRuntimeConfig } from '../../src/utils/sandbox/sandbox-adapter.ts'
-import { getRipgrepStatus, ripgrepCommand, ripGrep } from '../../src/utils/ripgrep.ts'
+import { getRipgrepStatus, getRipgrepTimeoutMs, ripgrepCommand, ripGrep } from '../../src/utils/ripgrep.ts'
 import { createRipgrepShellIntegration } from '../../src/utils/bash/ShellSnapshot.ts'
 import { calls, settings, replaceSettings } from './dependencies.ts'
 
@@ -29,6 +29,8 @@ if (action === 'mode') {
   result = createRipgrepShellIntegration()
 } else if (action === 'command') {
   result = ripgrepCommand()
+} else if (action === 'timeout') {
+  result = getRipgrepTimeoutMs()
 } else if (action === 'search') {
   result = await ripGrep(['--files'], process.cwd(), new AbortController().signal)
 } else {
