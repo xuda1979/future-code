@@ -424,3 +424,80 @@ test("dispatch: unknown tool fails closed", async () => {
     },
   );
 });
+
+/**
+ * Regression: the adapter must load under `node --experimental-strip-types`
+ * (strip-only mode). Several project `.mcp.json` files launch it that way, and
+ * strip-only REJECTS TypeScript syntax that requires code generation — notably
+ * parameter properties (`constructor(private readonly x: T)`) and enums. A
+ * violation makes the whole MCP server crash on import, so every huanxin tool
+ * silently disappears from the session. Bun/tsc transpile these happily, so a
+ * normal unit run cannot catch it; this test spawns the real node loader.
+ */
+test("portability: adapter loads under node --experimental-strip-types", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const entry = path.join(here, "../../adapters/huanxin/mcp-server.ts");
+
+  // process.execPath is BUN under the test runner, and bun ignores the
+  // strip-types flag — so it would not exercise the failure. Resolve a real
+  // node (fnm/homebrew/PATH) and skip only if none is installed.
+  const fnmNodes = (() => {
+    const root = path.join(process.env.HOME ?? "", ".local/share/fnm/node-versions");
+    try {
+      return fs
+        .readdirSync(root)
+        .sort()
+        .reverse()
+        .map((v) => path.join(root, v, "installation/bin/node"));
+    } catch {
+      return [];
+    }
+  })();
+  const nodeCandidates = [
+    process.env.HX_NODE,
+    ...fnmNodes,
+    "/opt/homebrew/bin/node",
+    "/usr/local/bin/node",
+  ].filter((c): c is string => Boolean(c) && fs.existsSync(c as string));
+  const realNode = nodeCandidates.find((c) => {
+    const v = spawnSync(c, ["--version"], { encoding: "utf8" });
+    return v.status === 0;
+  });
+  if (!realNode) return; // no node to check against; nothing to assert
+
+  // Probe: send only `initialize`; a strip-only syntax error crashes before
+  // any response, so a clean JSON-RPC reply proves the module graph parsed.
+  const r = spawnSync(
+    realNode,
+    ["--experimental-strip-types", entry],
+    {
+      input:
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "initialize",
+          params: {
+            protocolVersion: "2024-11-05",
+            capabilities: {},
+            clientInfo: { name: "t", version: "1" },
+          },
+        }) + "\n",
+      encoding: "utf8",
+      timeout: 30_000,
+      env: { ...process.env, HX_WORKER_IDLE_MS: "1" },
+    },
+  );
+  const stderr = r.stderr || "";
+  assert.ok(
+    !/ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX|TypeScript.*not supported/i.test(stderr),
+    `strip-only parse failure (${realNode}):\n${stderr}`,
+  );
+  assert.ok(
+    (r.stdout || "").includes('"serverInfo"'),
+    `no initialize response from ${realNode}; stderr:\n${stderr}`,
+  );
+});

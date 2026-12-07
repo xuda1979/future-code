@@ -59,11 +59,13 @@ class EnvWorker {
   private buf = "";
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
+  private readonly spec: EnvSpec;
+  private readonly idleMs: number;
 
-  constructor(
-    private readonly spec: EnvSpec,
-    private readonly idleMs: number,
-  ) {}
+  constructor(spec: EnvSpec, idleMs: number) {
+    this.spec = spec;
+    this.idleMs = idleMs;
+  }
 
   private ensureChild(): ChildProcessWithoutNullStreams {
     if (this.child && this.child.exitCode === null) return this.child;
