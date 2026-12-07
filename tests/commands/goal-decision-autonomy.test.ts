@@ -110,6 +110,17 @@ for (const wired of [
   '未获您批准前我不会启动训练。',
   '需要你先确认。',
   '先跑评测，还是直接改信号，哪个更好？',
+  // The exact reported quantum-gpt2 sentences that an enumerated allowlist missed.
+  // These are classified by the structural deference pass, not by a phrase match,
+  // so they generalize across wording and language.
+  "Decided route is stable — the only thing left is execution. Automatic work is awaiting your review. When you release review and authorize, I'll immediately: self-test the fixed grader → sync → launch partial-credit SAPO from c10 on hard_instruction, then evaluate checkpoints against the 24/139 baseline.",
+  'Automatic work is awaiting your review.',
+  "When you release review and authorize, I'll immediately start the run.",
+  'The work is ready and awaiting your approval.',
+  'Once you authorize, I will launch the training.',
+  'This is pending your final sign-off before I proceed.',
+  'I need your approval before I can continue.',
+  'I am awaiting the go-ahead to proceed.',
 ]) {
   test('real session-log handoff is recognized: ' + wired, () => {
     assert.equal(isRoutineDecisionHandoff(wired), true, wired);
@@ -124,6 +135,14 @@ for (const declarative of [
   '根据日志，请确认的字段在响应体中缺失。',
   'The report includes a 是否继续 execution flag.',
   '我还在研究你提出的方案，稍后汇报结果。',
+  // Structural-pass negative controls: a past approval, awaiting an artifact, or
+  // in-progress autonomous action must NOT be mistaken for a live deferral.
+  'Based on your earlier approval, I will now run the tests.',
+  'The config file you mentioned is still missing; I will keep working on the parts I can test.',
+  'I released the review stage earlier; continuing with the build now.',
+  'Tests pass and I am continuing to the next milestone.',
+  'The review of the code is complete; moving on to the next file.',
+  'The docs say "Say go for both".',
 ]) {
   test('declarative decision mention is not a handoff: ' + declarative, () => {
     assert.equal(isRoutineDecisionHandoff(declarative), false, declarative);

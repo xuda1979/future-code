@@ -52,6 +52,62 @@ export function executionProse(text: string, preserveIndented = false): string {
   return prose.join("\n");
 }
 
+/** Detects the *shape* of a handoff rather than a fixed list of phrasings: the
+ * assistant defers a decision to the user ("awaiting your review", "pending
+ * your approval", "once you authorize", "should I proceed", "let me know",
+ * "待您决定", "请确认", "未获你授权") in any wording or language. This is what
+ * makes the classifier generalize, so novel phrasings no longer escape the way
+ * an enumerated allowlist did (the original bug: "awaiting your review / release
+ * review and authorize / I'll immediately…" matched nothing).
+ *
+ * A past-tense reference ("based on your earlier approval") and awaiting an
+ * artifact rather than a decision ("waiting for the config file you mentioned")
+ * are intentionally excluded; they are not live defereals to the user. */
+function isDeferenceAsk(prose: string): boolean {
+  const en = [
+    // awaiting / pending / waiting for / blocked on the user's decision
+    /(?:await(?:s|ed|ing)?|wait(?:s|ed|ing)?|pending|hold(?:s|ing)?(?:\s+on)?|blocked\s+(?:on|by))\s+(?:for\s+)?(?:your|the(?:\s+user'?s?)?)\s+(?:final\s+)?(?:review|approval|authori[sz]ation|confirmation|decision|go-?ahead|go|sign-?off|green\s*light|permission)\b/i,
+    // releasing / lifting review gates the assistant's own next step
+    /\b(?:release|lift|clear|exit)\s+(?:the\s+)?review\b/i,
+    // subject to / requires / needs the user's approval
+    /\b(?:subject\s+to|requires?|needs?|needed|contingent\s+on|depending\s+on)\s+your\s+(?:final\s+)?(?:review|approval|authori[sz]ation|confirmation|sign-?off|go-?ahead|go)\b/i,
+    // the assistant's next step is conditional on the user acting
+    /\b(?:once|after|when|if|until|unless|before)\s+you\s+(?:approve|authori[sz]e|confirm|release|sign\s*off|give\s+(?:me\s+)?(?:the\s+)?go|say\s+go|choose|decide|pick)\b/i,
+    // cannot proceed without the user
+    /\b(?:cannot|can'?t|won'?t|will\s+not|do\s+not|don'?t)\b.{0,40}\b(?:without|until|unless)\s+(?:your|you)\b.{0,24}\b(?:approve|authori[sz]e|confirm|review|go|decision|approval|authori[sz]ation|confirmation)\b/i,
+    // explicit deference / questions to the user
+    /\b(?:your\s+call|up\s+to\s+you|at\s+your\s+discretion|as\s+you\s+(?:prefer|decide|wish))\b/i,
+    /\b(?:should|shall|may|can|would)\s+(?:I|we)\s+(?:proceed|continue|start|resume|run|launch|push|commit|sync|rebuild|begin|do|pick|choose|both|either)\b/i,
+    /\b(?:would|do)\s+you\s+(?:want|like|prefer)\s+(?:me\s+)?to\b/i,
+    /\bhow\s+should\s+I\s+(?:proceed|continue|start|handle|approach)\b/i,
+    /\blet\s+me\s+know\b/i,
+    /\b(?:say|reply|type|respond\s+with|enter)\s+["'“‘]?(?:go|continue|resume|proceed|yes|okay|ok|start)\b/i,
+    /\bplease\s+(?:confirm|approve|authori[sz]e|choose|pick|select|decide|review)\b/i,
+  ];
+  const zh = [
+    // awaiting / pending the user's decision
+    /(?:待|等|等待|等候)\s*(?:您|你)(?:来|的|这边|那边)?\s*(?:决定|确认|回复|答复|授权|批准|指示|选择|指令|拍板|定夺)/,
+    // explicit request to decide/confirm (the bare verb must not be a noun modifier)
+    /(?:请|麻烦)\s*(?:你|您)?\s*(?:确认|批准|授权|指定|选定|选择|决定|告诉|回复|拍板|定夺)(?!的)/,
+    // conditioned on / lacking the user's approval
+    /(?:未获|未经|没有|在)\s*(?:你|您)(?:的)?\s*(?:确认|批准|授权|同意|回复|答复)/,
+    /(?:需要|要)\s*(?:你|您)(?:先|来|亲自|再次|重新|这边)?\s*(?:确认|批准|授权|同意|决定|拍板|定夺)(?!的)/,
+    // questions to the user
+    /(?:是否|需不需要)\s*(?:要|需要|让|由)\s*我/,
+    /(?:你|您)\s*(?:要|想|希望|决定|来)\s*我/,
+    /(?:还是|或者).{0,40}(?:哪个|哪一个|哪一种)/,
+    // the user's decision/authorization is the gating factor
+    /(?:你|您)(?:的)?\s*(?:决定|确认|授权|批准|指令|指示|回复|答复|拍板|定夺)/,
+  ];
+  // A past, already-given approval is a fact, not a live deferral. Inline quoted
+  // spans are data (a quoted instruction is not the assistant's own ask), so a
+  // mention like `The docs say "Say go for both".` is not a handoff.
+  const past = /\b(?:your|the)\s+(?:earlier|previous(?:ly)?|prior|already[-\s]given|recent)\s+(?:review|approval|authori[sz]ation|confirmation)\b/i;
+  let probe = prose.replace(/"[^"\n]*"/g, " ").replace(/“[^”\n]*”/g, " ");
+  if (past.test(probe)) probe = probe.replace(past, " ");
+  return [...en, ...zh].some(re => re.test(probe));
+}
+
 export function isRoutineDecisionHandoff(text: string): boolean {
   const patterns = [
     /^(?:[-+]\s*)?(?:please\s+|just\s+)?(?:say|type|reply(?:\s+with)?|respond(?:\s+with)?|enter|tell\s+me\s+to)\s+["'“‘]?(?:go|continue|resume|proceed|yes|okay|ok|start)\b/i,
@@ -97,6 +153,12 @@ export function isRoutineDecisionHandoff(text: string): boolean {
     // The trailing boundary excludes noun modifiers ("需要你先确认的字段" → next char 的).
     /^(?:需要|要)(?:你|您)(?:先|来|亲自)?(?:确认|批准|授权|同意)(?:后|再|才|然后|[，,。；;]|$)/,
   ];
-  return executionProse(text).replace(/[\x60*_]/g, "").split(/(?:\n|(?<=[.!?;])\s+)/u)
+  const prose = executionProse(text).replace(/[\x60*_]/g, "");
+  // Structural pass: classify by the shape of a deferral to the user, not only
+  // by the enumerated phrasings above. This runs on the whole stripped prose
+  // (not just ASCII-split sentences) so Chinese-punctuated mid-block asks are
+  // reachable. It generalizes to wording and language no allowlist entry covers.
+  if (isDeferenceAsk(prose)) return true;
+  return prose.split(/(?:\n|(?<=[.!?;])\s+)/u)
     .some(sentence => patterns.some(pattern => pattern.test(sentence.trim().replace(/^(?:[-+]\s+|\d+[.)]\s+)/, ""))));
 }
