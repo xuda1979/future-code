@@ -155,6 +155,14 @@ for (const wired of [
   '未经授权我不能执行该操作。',
   '未获得授权之前，暂不执行。',
   '没有授权我无法继续。',
+  // English "awaiting your <explicit> authorization" qualifier variants and a
+  // numbered-list "reply with … \"go\"" handoff. A real session parked with:
+  // "Awaiting your explicit authorization for the actual run… To proceed, reply
+  // with: 1. Route confirm… 2. \"go\" — and I'll expand…".
+  'Awaiting your explicit authorization for the actual run (>60-min ASI4 job).',
+  'Awaiting your formal authorization for the run.',
+  'Awaiting your explicit authorization. To proceed, reply with "go".',
+  'To proceed, reply with:\n 1. Route confirm for Qwen2.5-14B, or grant an override.\n 2. "go" — and I\'ll expand the corpus and launch round 1 training.',
 ]) {
   test('real session-log handoff is recognized: ' + wired, () => {
     assert.equal(isRoutineDecisionHandoff(wired), true, wired);
@@ -190,6 +198,10 @@ for (const declarative of [
   '指示文件位于 config 目录。',
   '未获授权不可外传。',
   '根据指示继续执行。',
+  // "reply with" that requests data, not an approval token, is not a handoff.
+  'Please reply with your order number and I will look up the record.',
+  'Reply with the failing test output so I can diagnose the regression.',
+  'Reply with which files you changed, and I will review the diff.',
 ]) {
   test('declarative decision mention is not a handoff: ' + declarative, () => {
     assert.equal(isRoutineDecisionHandoff(declarative), false, declarative);

@@ -66,7 +66,7 @@ export function executionProse(text: string, preserveIndented = false): string {
 function isDeferenceAsk(prose: string): boolean {
   const en = [
     // awaiting / pending / waiting for|on / blocked on the user's decision
-    /(?:await(?:s|ed|ing)?|wait(?:s|ed|ing)?|pending|hold(?:s|ing)?(?:\s+on)?|blocked\s+(?:on|by)|standing\s+by)\s+(?:(?:for|on|upon)\s+)?(?:your|the(?:\s+user'?s?)?)\s+(?:final\s+)?(?:review|approval|authori[sz]ation|confirmation|decision|go-?ahead|go|word|nod|sign-?off|green\s*light|permission)\b/i,
+    /(?:await(?:s|ed|ing)?|wait(?:s|ed|ing)?|pending|hold(?:s|ing)?(?:\s+on)?|blocked\s+(?:on|by)|standing\s+by)\s+(?:(?:for|on|upon)\s+)?(?:your|the(?:\s+user'?s?)?)\s+(?:(?:final|explicit|formal|written|renewed|immediate|specific|express|active)\s+)?(?:review|approval|authori[sz]ation|confirmation|decision|go-?ahead|go|word|nod|sign-?off|green\s*light|permission)\b/i,
     // "need/want a go-ahead|approval|x from|by you" (attribution form)
     /\b(?:need(?:s|ed)?|want(?:s|ed)?|require(?:s|d)?|could\s+use)\s+(?:a\s+|an\s+|the\s+|your\s+)?[\w-]*?(?:go-?ahead|approval|authori[sz]ation|permission|confirmation|sign-?off|green\s*light|decision)\s+(?:from|by)\s+you\b/i,
     // releasing / lifting review gates the assistant's own next step
@@ -186,6 +186,14 @@ export function isRoutineDecisionHandoff(text: string): boolean {
   // (not just ASCII-split sentences) so Chinese-punctuated mid-block asks are
   // reachable. It generalizes to wording and language no allowlist entry covers.
   if (isDeferenceAsk(prose)) return true;
+  // A "reply/respond with …" lead-in that introduces the go-word the user is
+  // meant to send back, even when the options are a numbered list and the
+  // go-word sits a sentence away ("To proceed, reply with:\n 1. Route confirm…
+  // \n 2. \"go\""). Runs on whole prose so list items cross the sentence split,
+  // and requires the go-word, so a data request ("reply with your order
+  // number") or a quoted instruction ("The docs say \"Say go for both\"") is
+  // not matched.
+  if (/\b(?:reply|respond|answer)\s+(?:back\s+)?with\b[^]{0,200}?(?:^|[^a-z])["'“‘]?(?:go|proceed|continue|authori[sz]ed|approved|yes|ok(?:ay)?)\b/im.test(prose)) return true;
   return prose.split(/(?:\n|(?<=[.!?;])\s+)/u)
     .some(sentence => patterns.some(pattern => pattern.test(sentence.trim().replace(/^(?:[-+]\s+|\d+[.)]\s+)/, ""))));
 }
