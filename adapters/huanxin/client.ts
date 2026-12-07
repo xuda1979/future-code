@@ -100,12 +100,25 @@ export class DaemonClient {
    * POST /kernel — executes Python in the env's Jupyter kernel fast path
    * (~150-250ms warm vs 0.5-2.7s xterm). The kernel protocol runs inside the
    * daemon's already-authenticated browser page, so the one-time OAuth2 login
-   * in the persistent profile is reused with no re-login. State (variables,
-   * imports) persists across calls on the env's dedicated kernel.
+   * in the persistent profile is reused with no re-login.
+   *
+   * Multi-session: each future-code session passes a stable `sessionId` and
+   * gets its OWN kernel (isolated namespace), so many sessions can share one
+   * env concurrently without clobbering each other's variables or blocking on
+   * a shared lock. State persists across calls within the same sessionId.
    */
-  async kernel(code: string, timeoutMs?: number): Promise<DaemonKernelResult> {
+  async kernel(code: string, timeoutMs?: number, sessionId?: string): Promise<DaemonKernelResult> {
     const wait = timeoutMs ?? 60_000;
-    return this.postJson<DaemonKernelResult>("/kernel", { code, timeoutMs: wait }, wait + 60_000);
+    return this.postJson<DaemonKernelResult>(
+      "/kernel",
+      { code, timeoutMs: wait, ...(sessionId ? { sessionId } : {}) },
+      wait + 60_000,
+    );
+  }
+
+  /** POST /kernel/drop — release this session's kernel (session cleanup). */
+  async kernelDrop(sessionId: string): Promise<void> {
+    await this.postJson<{ ok: boolean }>("/kernel/drop", { sessionId }, 15_000).catch(() => {});
   }
 
   /** GET /terminal — current rendered terminal text (diagnostics). */

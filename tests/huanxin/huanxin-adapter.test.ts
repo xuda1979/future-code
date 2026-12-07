@@ -47,9 +47,9 @@ function fakeDaemon(): { server: Server; port: () => number; close: () => Promis
     if (req.method === "POST" && req.url === "/kernel") {
       let body = "";
       for await (const c of req) body += c;
-      const { code } = JSON.parse(body);
+      const { code, sessionId } = JSON.parse(body);
       if (code === "__kernel_boom__") return json(500, { ok: false, error: "kernel kaboom" });
-      return json(200, { ok: true, envName: "ASI1", ms: 180, output: "hello\n", result: undefined });
+      return json(200, { ok: true, envName: "ASI1", ms: 180, output: "hello\n", result: undefined, sessionId });
     }
     if (req.method === "GET" && req.url === "/terminal") {
       return json(200, { ok: true, terminal: "prompt$ " });
@@ -251,6 +251,28 @@ test("dispatch: run_kernel uses the kernel fast path and reports latency", async
       assert.equal(kernelCalls[0].timeoutMs, 60000);
     },
   );
+});
+
+test("dispatch: run_kernel isolates each session with a distinct sessionId", async () => {
+  const seen: (string | undefined)[] = [];
+  await withServer(
+    () => ({
+      health: async () => healthCanned,
+      exec: async () => { throw new Error("not used"); },
+      kernel: async (code: string, timeoutMs: number, sessionId?: string) => {
+        seen.push(sessionId);
+        return { ok: true, envName: "ASI1", ms: 10, output: "ok\n", result: undefined };
+      },
+    }),
+    async (client) => {
+      await client.callTool({ name: "run_kernel", arguments: { env: "ASI1", code: "a=1" } });
+      await client.callTool({ name: "run_kernel", arguments: { env: "ASI1", code: "a" } });
+    },
+  );
+  // One stable id per MCP process => same kernel/namespace across calls.
+  assert.equal(seen.length, 2);
+  assert.equal(seen[0], seen[1]);
+  assert.match(String(seen[0]), /^s-/);
 });
 
 test("dispatch: run_kernel falls back to stdin python when kernel path throws", async () => {

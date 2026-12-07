@@ -37,9 +37,27 @@ import {
 const MAX_OUTPUT_BYTES = 256 * 1024;
 const MAX_READ_BYTES = 1024 * 1024;
 
+/**
+ * Stable per-process kernel session id. Each future-code session spawns its
+ * own MCP server process, so this isolates this session's Jupyter kernel
+ * (own namespace) from every other session sharing the same env. Derived from
+ * the future-code session id when present (so it is stable across MCP
+ * reconnects within one session), else a random per-process id.
+ */
+const KERNEL_SESSION_ID = (() => {
+  const fromEnv =
+    process.env.FUTURE_SESSION_ID ||
+    process.env.FUTURE_SESSION ||
+    process.env.CLAUDE_SESSION_ID ||
+    "";
+  const base = fromEnv.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40);
+  const rand = Math.random().toString(36).slice(2, 10);
+  return base ? `s-${base}` : `s-${process.pid}-${rand}`;
+})();
+
 /** The daemon surface the MCP tools rely on (structural so tests can fake it). */
 export type DaemonLike = Pick<DaemonClient, "health" | "exec"> &
-  Partial<Pick<DaemonClient, "kernel">>;
+  Partial<Pick<DaemonClient, "kernel" | "kernelDrop">>;
 
 function clip(text: string, limit = MAX_OUTPUT_BYTES): { text: string; truncated: boolean } {
   const buf = Buffer.from(text, "utf8");
@@ -262,7 +280,7 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           // jupyter_server (e.g. ASI3 not yet provisioned → ingress 503).
           if (typeof client.kernel === "function") {
             try {
-              const res = await client.kernel(code, timeoutMs);
+              const res = await client.kernel(code, timeoutMs, KERNEL_SESSION_ID);
               const combined = [res.output ?? "", res.result != null ? res.result : ""].filter(Boolean).join("");
               const clipped = clip(combined);
               return ok({
