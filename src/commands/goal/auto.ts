@@ -251,7 +251,7 @@ function goalReportPreamble(controlText: string, boundGoal: string): string {
   let end = start;
   for (; end < lines.length; end++) {
     if (/^ {0,3}#{1,6}(?:[ \t]|$)/.test(lines[end]!)) break;
-    const controlField = /^[ \t]*(?:[-*][ \t]*)?(?:\*\*)?(?:status|blocker(?: type)?|recovery attempted|external action required|failure receipt)(?:\*\*)?[ \t]*:/i.test(lines[end]!);
+    const controlField = /^[ \t]*(?:[-*][ \t]*)?(?:\*\*)?(?:status|blocker(?: type)?|recovery attempted|external action required|failure receipt|verification receipt)(?:\*\*)?[ \t]*:/i.test(lines[end]!);
     if (!controlField && /^ {0,3}\S/.test(lines[end]!) && !/^\s*(?:[-*+]|\d+\.)\s/.test(lines[end]!) &&
       /^ {0,3}(?:=+|-+)\s*$/.test(lines[end + 1] ?? "")) break;
   }
@@ -622,6 +622,27 @@ export function resumeAutoGoal(cwd = process.cwd()): AutoGoalState | null {
   });
 }
 
+/** Reopening a saved session can recover a synthetic pause or a report
+ * that now shows unfinished work, with its continuation budget intact. */
+export function recoverSavedAutoGoal(state: AutoGoalState | null, cwd = process.cwd()): AutoGoalState | null {
+  if (!state || state.state === "ACTIVE" || (state.maxContinuations !== null && state.continuations >= state.maxContinuations)) return state;
+  if (state.state === "PAUSED" && !/^(?:Model returned two empty responses; inspect provider and retry deliberately\.|External blocker \((?:permissions|resources|external_dependency)\):)/.test(state.reason ?? "")) return state;
+  const report = readGoalReport(location(cwd).dir);
+  if (state.state === "REVIEW") {
+    if (!report || !goalMatchesReport(report.text, state.goal)) return state;
+    const status = terminalGoalReportStatus(executionProse(report.text, true), state.goal);
+    if (status !== "in_progress" && !(status === "completed" && nextOpenMilestone(parseMilestoneLedger(report.text)))) return state;
+  }
+  return persist(cwd, {
+    ...state,
+    state: "ACTIVE",
+    reason: null,
+    transition: "resumed",
+    ignoredGoalReport: report?.fingerprint ?? null,
+    updatedAt: new Date().toISOString(),
+  });
+}
+
 const STOPWORDS = new Set([
   "the", "and", "for", "with", "that", "this", "from", "into", "your", "have",
   "will", "should", "would", "could", "make", "sure", "please", "now", "let",
@@ -654,10 +675,24 @@ export function goalTokenOverlap(goalA: string, goalB: string): number {
 }
 
 function actionDirectiveText(input: string): string {
-  return input.trim().replace(/^(?:(?:can|could|would|will)\s+(?:you|we)\s+(?:please\s+)?(?:help\s+me\s+)?|i\s+(?:want|need|would\s+like)\s+(?:you\s+)?to\s+|let['’]s\s+|(?:请)?帮我\s*)/i, "");
+  return input.trim().replace(/^(?:(?:can|could|would|will)\s+(?:you|we)\s+(?:please\s+)?(?:help\s+me\s+)?|(?:i|we)\s+(?:still\s+)?(?:want|need|would\s+like)\s+(?:you\s+)?to\s+|(?:your\s+)?(?:task|job)\s+is\s+to\s+|let['’]s\s+|(?:请)?帮我\s*)/i, "");
 }
 
 const ACTION_DIRECTIVE = /^(?:(?:please|now|next|first)\s+)?(?:fix|implement|build|create|refactor|develop|design|optimize|migrate|add|remove|replace|rewrite|update|upgrade|integrate|resolve|repair|patch|write|complete|finish|deliver|ship|support|architect|overhaul|redesign|automate|improve|enhance|verify|debug|construct|configure|deploy|change|push|commit|sync|synchronize|pull|rebuild|merge|run|execute|continue|maintain|review|inspect|check|test|evaluate|benchmark|train|research|investigate|analyze|perform)\b/i;
+
+/** A purely textual answer can complete a goal. Operational requests need a
+ * receipt from checking the requested outcome on the current objective. */
+function goalRequiresVerification(state: AutoGoalState): boolean {
+  if (state.loop?.kind === "until") return true;
+  return [state.goal, ...(state.activeSteering ?? [])].some(text => {
+    const instruction = actionDirectiveText(text).replace(/^(?:also\s+|please\s+|now\s+|另外|同时|请)+/i, "");
+    return /^(?:fix|implement|build|refactor|repair|patch|migrate|configure|deploy|commit|push|sync|merge|run|execute|verify|test|benchmark|train)\b/i.test(instruction) ||
+      /^(?:修复|实现|重构|迁移|修补|配置|修改|部署|提交|推送|同步|合并|运行|执行|验证|测试|训练)/.test(instruction) ||
+      /^(?:finish|complete|continue)\b[^.\r\n]{0,100}\b(?:training|experiment|implementation|tests?|build|migration|benchmark|run)\b/i.test(instruction) ||
+      /\b(?:create|write|save|edit|update|produce|deliver|open|send|submit|publish)\b[^.\r\n]{0,100}\b(?:files?|artifacts?|commits?|PR|pull\s+request|patch|tests?|[\w-]+\.(?:md|txt|json|py|ts|docx|pdf|csv|yaml))\b/i.test(instruction) ||
+      /(?:创建|保存|编辑|交付|提交|生成).{0,70}(?:文件|代码|测试|文档|补丁|拉取请求)/.test(instruction);
+  });
+}
 
 function isReadOnlyQuestionOrChat(input: string): boolean {
   const text = input.trim();
@@ -910,6 +945,7 @@ function goalFileOutcome(
   state: AutoGoalState,
   cwd: string,
   failureReceipts?: readonly GoalFailureReceipt[],
+  verificationReceipts?: readonly string[],
 ): { state: "REVIEW"; reason: string; fingerprint: string } | { state: "PAUSED"; reason: string } |
   { recovery: string; rejectedStop?: boolean } | null {
   const report = readGoalReport(dir);
@@ -950,6 +986,18 @@ function goalFileOutcome(
       recovery: "The completion report still has an unfinished milestone (#" + open.index + "): " +
         open.text + ". Continue this requested work in dependency order; a completed subtask cannot retire the standing objective.",
     };
+    if (verificationReceipts !== undefined && goalRequiresVerification(state)) {
+      const receipts = [...goalReportPreamble(controlText, state.goal).matchAll(
+        /^[ \t]*(?:[-*][ \t]*)?(?:\*\*)?verification receipt(?:\*\*)?[ \t]*:[ \t]*([^\r\n]*)$/gim,
+      )];
+      const receipt = receipts.length === 1 ? receipts[0]![1]!.trim() : "";
+      if (!receipt || /\s/.test(receipt) || !verificationReceipts.includes(receipt)) return {
+        rejectedStop: true,
+        recovery: "The completed report lacks a current, successful verification receipt. Check the actual requested outcome with an independent tool call, " +
+          "then record that call's exact tool-use ID as Verification receipt: <id> next to Status: completed. " +
+          "A checkpoint edit, inactive background job or old verification cannot finish this objective.",
+      };
+    }
     return {
       state: "REVIEW",
       reason: "Goal file declares completion; independent acceptance is still required. Review the verified artifacts.",
@@ -1126,9 +1174,14 @@ export function formatGoalRequestAnchor(state: AutoGoalState, cwd = process.cwd(
   if (state.userQuestions === true && interactivePromptsEnabled()) {
     lines.push("The user explicitly requested decision interaction in the active steering. Honor that requested interaction; it grants no new execution permission.");
   }
-  if (state.state !== "ACTIVE") {
-    lines.push(`Automatic work is ${state.state === "PAUSED" ? "paused" : "awaiting review"}. Answer the latest user message; do not resume this objective without user authorization.`);
+  if (state.state === "REVIEW") {
+    lines.push("The previous goal reached review. Carry out the latest user request within existing authority.");
+  } else if (state.state === "PAUSED") {
+    lines.push("Automatic work is paused. Answer the latest user message and respect the recorded pause.");
   } else {
+    if (goalRequiresVerification(state)) lines.push(
+      "Before marking Status: completed, independently check the actual requested outcome, then put Verification receipt: <exact tool-use ID of the successful check> next to Status. " +
+      "A write to the goal report, a background launch or a failed check supplies no such receipt.");
     const ledger = milestoneLedgerForGoal(state.goal, cwd);
     const next = nextOpenMilestone(ledger);
     if (next) lines.push(`Unverified milestone frontier (#${next.index}): ${JSON.stringify(next.text)}`);
@@ -1199,6 +1252,10 @@ export function decideAutoGoalContinuation(options: {
    * Provided [] means no infrastructure failure was observed.
    * Standalone callers omitting the field retain the legacy report contract. */
   failureReceipts?: readonly GoalFailureReceipt[];
+  /** Current successful verification observations, separate from the report. */
+  verificationReceipts?: readonly string[];
+  /** A healthy request ended without a usable response. */
+  noUsableResponse?: boolean;
 }): AutoGoalDecision {
   if (!options.mainThread) return { kind: "SKIP" };
   const cwd = options.cwd ?? process.cwd();
@@ -1217,7 +1274,7 @@ export function decideAutoGoalContinuation(options: {
       return nextState === "REVIEW" ? { kind: "BLOCKED", reason, review: true } : { kind: "BLOCKED", reason };
     };
     const { dir } = location(cwd);
-    let outcome = goalFileOutcome(dir, state, cwd, options.failureReceipts);
+    let outcome = goalFileOutcome(dir, state, cwd, options.failureReceipts, options.verificationReceipts);
     // A complete external failure report outranks a prose classifier. No
     // generated instruction or answer can overrule a real denied capability.
     if (outcome && "state" in outcome && outcome.state === "PAUSED") return blocked(outcome.state, outcome.reason);
@@ -1239,7 +1296,7 @@ export function decideAutoGoalContinuation(options: {
 
     const recoveryModelChanged = options.recoveryModelChanged === true &&
       state.routineDecisionRecoveryUsed === true && state.routineDecisionFallbackUsed !== true;
-    const rejectedStop = handoff || !!(outcome && "rejectedStop" in outcome && outcome.rejectedStop);
+    const rejectedStop = handoff || options.noUsableResponse === true || !!(outcome && "rejectedStop" in outcome && outcome.rejectedStop);
     const resetRecovery = !rejectedStop || options.toolActivity === true;
     const previousCorrections = resetRecovery || recoveryModelChanged ? 0 : (state.routineDecisionRetries ?? 0);
     const recoveryUsed = !resetRecovery && !recoveryModelChanged && state.routineDecisionRecoveryUsed === true;
@@ -1251,6 +1308,7 @@ export function decideAutoGoalContinuation(options: {
     const recoveryGuidance = [
       outcome && "recovery" in outcome ? outcome.recovery : "",
       handoff ? AUTONOMOUS_QUESTION_REDIRECT : "",
+      options.noUsableResponse ? "The last model response produced no usable result. Execute the next concrete permitted action or verify the current outcome. Keep the objective active." : "",
     ].filter(Boolean).join("\n");
     const currentReport = readGoalReport(dir);
     const currentFingerprint = currentReport?.contentFingerprint ?? null;
@@ -1365,9 +1423,10 @@ export function autoGoalTerminalDiagnostic(reason: string, error?: unknown): str
 }
 
 /** Output styles change presentation, never the main thread's goal contract. */
-export function isAutoGoalMainThread(querySource: string, agentId?: string, nonInteractive = false): boolean {
-  return !agentId && !nonInteractive && !isAutoGoalBackgroundTurn() &&
-    (querySource === "repl_main_thread" || querySource.startsWith("repl_main_thread:outputStyle:"));
+export function isAutoGoalMainThread(querySource: string, agentId?: string, nonInteractive = false, standalone = false): boolean {
+  if (agentId || isAutoGoalBackgroundTurn()) return false;
+  if (nonInteractive) return standalone && querySource === "sdk";
+  return querySource === "repl_main_thread" || querySource.startsWith("repl_main_thread:outputStyle:");
 }
 
 /** An urgent user message hands off the turn; it does not cancel the goal.

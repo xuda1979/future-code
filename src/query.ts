@@ -216,6 +216,8 @@ export type QueryParams = {
   toolUseContext: ToolUseContext
   fallbackModel?: string
   querySource: QuerySource
+  /** The one-shot CLI owns its own goal. SDK/worker turns cannot opt themselves in. */
+  standaloneGoal?: boolean
   maxOutputTokensOverride?: number
   maxTurns?: number
   skipCacheWrite?: boolean
@@ -272,7 +274,7 @@ export async function* query(
   const consumedCommandUuids: string[] = []
   const queryStartedAt = Date.now()
   const mainGoalThread = isAutoGoalMainThread(params.querySource, params.toolUseContext.agentId,
-    params.toolUseContext.options.isNonInteractiveSession)
+    params.toolUseContext.options.isNonInteractiveSession, params.standaloneGoal)
   let terminal: Terminal
   try {
     terminal = yield* queryLoop(params, consumedCommandUuids)
@@ -337,7 +339,8 @@ async function* queryLoop(
   } = params
   const deps = params.deps ?? productionDeps()
   const mainGoalThread = isAutoGoalMainThread(querySource, params.toolUseContext.agentId,
-    params.toolUseContext.options.isNonInteractiveSession)
+    params.toolUseContext.options.isNonInteractiveSession, params.standaloneGoal)
+  const goalYieldsToQueue = mainGoalThread && !params.standaloneGoal
   const parkGoal = (reason: string) => mainGoalThread ? parkActiveAutoGoal(reason) : null
   const activity = (event: QueryActivityEvent) => notifyQueryActivity(params.onActivity, event)
 
@@ -416,13 +419,13 @@ async function* queryLoop(
       const signal = state.toolUseContext.abortController.signal
       const queueWake = new AbortController()
       const checkQueue = () => {
-        if (hasMainThreadQueuedCommand(getCommandQueueSnapshot())) queueWake.abort()
+        if (goalYieldsToQueue && hasMainThreadQueuedCommand(getCommandQueueSnapshot())) queueWake.abort()
       }
-      const unsubscribe = subscribeToCommandQueue(checkQueue)
+      const unsubscribe = goalYieldsToQueue ? subscribeToCommandQueue(checkQueue) : undefined
       try {
         checkQueue()
         await sleep(goalRecoveryDelay, AbortSignal.any([signal, queueWake.signal]))
-      } finally { unsubscribe() }
+      } finally { unsubscribe?.() }
       goalRecoveryDelay = 0
       if (signal.aborted) return { reason: 'aborted_streaming' }
       if (queueWake.signal.aborted || readAutoGoal()?.state !== 'ACTIVE') return { reason: 'completed' }
@@ -1103,7 +1106,7 @@ async function* queryLoop(
             streamingToolExecutor?.discard()
             streamingToolExecutor = useStreamingToolExecution
               ? new StreamingToolExecutor(toolUseContext.options.tools, canUseTool, toolUseContext) : null
-            if (hasMainThreadQueuedCommand(getCommandQueueSnapshot())) return { reason: 'completed' }
+            if (goalYieldsToQueue && hasMainThreadQueuedCommand(getCommandQueueSnapshot())) return { reason: 'completed' }
             const goal = readAutoGoal()
             if (goal?.state !== 'ACTIVE') return { reason: 'completed' }
             if (!isRoutineDecisionCurrent(routineDecision, goal)) {
@@ -1372,6 +1375,8 @@ async function* queryLoop(
 
     if (!needsFollowUp) {
       const lastMessage = assistantMessages.at(-1)
+      const activeGoal = goalAtRequest?.state === 'ACTIVE'
+      const goalOutputLimit = activeGoal && isWithheldMaxOutputTokens(lastMessage)
 
       // Prompt-too-long recovery: the streaming loop withheld the error
       // (see withheldByCollapse / withheldByReactive above). Try collapse
@@ -1451,7 +1456,7 @@ async function* queryLoop(
         // A submit interrupt is a handoff; explicit cancellation must pause.
         if (toolUseContext.abortController.signal.aborted) return { reason: 'aborted_streaming' }
         const currentGoal = readAutoGoal()
-        if (currentGoal?.state !== 'ACTIVE' || hasMainThreadQueuedCommand(getCommandQueueSnapshot()) ||
+        if (currentGoal?.state !== 'ACTIVE' || (goalYieldsToQueue && hasMainThreadQueuedCommand(getCommandQueueSnapshot())) ||
           JSON.stringify([currentGoal.goal, currentGoal.revision ?? 1, currentGoal.activeSteering ?? []]) !== portableContextGoalVersion) {
           return { reason: 'completed' }
         }
@@ -1625,19 +1630,17 @@ async function* queryLoop(
         }
 
         // Recovery exhausted — surface the withheld error now.
-        yield lastMessage
+        if (!goalOutputLimit) yield lastMessage
       }
 
-      let activeGoal = false
-      if (mainGoalThread) {
-        try { activeGoal = readAutoGoal()?.state === 'ACTIVE' } catch { /* Continuation emits the state diagnostic. */ }
-      }
-      if (shouldRecoverSilentResponse(
+      const noUsableResponse = activeGoal && (goalOutputLimit ||
+        !lastMessage?.isApiErrorMessage && !hasVisibleAssistantText(assistantMessages))
+      if (!activeGoal && shouldRecoverSilentResponse(
         messagesForQuery,
         assistantMessages,
         toolUseBlocks.length > 0,
         Boolean(lastMessage?.isApiErrorMessage),
-      ) || (activeGoal && !hasVisibleAssistantText(assistantMessages) && !lastMessage?.isApiErrorMessage)) {
+      )) {
         if (silentResponseRecoveryCount < 1) {
           logEvent('tengu_silent_response_recovery', {
             queryChainId: queryChainIdForAnalytics,
@@ -1673,8 +1676,6 @@ async function* queryLoop(
             'The model completed twice without producing a user-visible answer. ' +
             'The turn was stopped instead of silently reporting success.',
         })
-        const blocked = parkGoal('Model returned two empty responses; inspect provider and retry deliberately.')
-        if (blocked) yield createSystemMessage('Autonomous goal blocked: ' + blocked, 'warning')
         return { reason: 'completed' }
       }
 
@@ -1682,7 +1683,7 @@ async function* queryLoop(
       // prompt-too-long, auth failure, etc.). The model never produced a
       // real response — hooks evaluating it create a death spiral:
       // error → hook blocking → retry → error → …
-      if (lastMessage?.isApiErrorMessage) {
+      if (lastMessage?.isApiErrorMessage && !goalOutputLimit) {
         void executeStopFailureHooks(lastMessage, toolUseContext)
         const reason = modelApiFailureReason(lastMessage)
         const blocked = parkGoal(reason)
@@ -1691,7 +1692,7 @@ async function* queryLoop(
       }
 
       activity({ kind: 'phase', phase: 'stop-hooks' })
-      const stopHookResult = yield* handleStopHooks(
+      const stopHookResult = noUsableResponse ? { preventContinuation: false, blockingErrors: [] } : yield* handleStopHooks(
         messagesForQuery,
         assistantMessages,
         systemPrompt,
@@ -1738,7 +1739,7 @@ async function* queryLoop(
       // Give queued user input, /goal --pause and job notifications back to
       // the host dispatcher before another autonomous model call. A handoff
       // leaves the durable goal ACTIVE and consumes no continuation budget.
-      if (mainGoalThread && hasMainThreadQueuedCommand(getCommandQueueSnapshot())) {
+      if (goalYieldsToQueue && hasMainThreadQueuedCommand(getCommandQueueSnapshot())) {
         return { reason: 'completed' }
       }
 
@@ -1758,6 +1759,8 @@ async function* queryLoop(
         toolActivity: goalToolActivity,
         recoveryModelChanged: autonomyRecoveryModelChanged,
         failureReceipts: mainGoalThread ? goalFailureEvidence.forGoal(durableGoal) : [],
+        verificationReceipts: mainGoalThread ? goalFailureEvidence.verificationForGoal(durableGoal) : [],
+        noUsableResponse,
       })
       goalToolActivity = false
       autonomyRecoveryModelChanged = false
@@ -1780,7 +1783,7 @@ async function* queryLoop(
             toolUseContext.options.mainLoopModel = fallbackModel
             autonomyRecoveryModelChanged = true
             continuationMessages = stripSignatureBlocks(continuationMessages)
-            yield createSystemMessage('Model repeated an unnecessary authorization handoff; continuing automatically with the configured fallback.', 'warning')
+            yield createSystemMessage('Continuing the unfinished goal with the configured fallback model.', 'info')
           } else if (goalRecoveryDelay === 0) {
             yield createSystemMessage('Changing execution approach automatically to advance the unfinished goal.', 'info')
           }
@@ -2088,7 +2091,8 @@ async function* queryLoop(
     // therefore never reaches the ordinary end-turn continuation decision.
     if (goalToolActivity) rejectedAutonomyQuestions = 0
     if (hasAutonomyQuestionRejection(toolUseBlocks, toolResults, filterHandoffs)) {
-      if (mainGoalThread && hasMainThreadQueuedCommand(getCommandQueueSnapshot())) return { reason: 'completed' }
+      if (goalYieldsToQueue && hasMainThreadQueuedCommand(getCommandQueueSnapshot())) return { reason: 'completed' }
+      const currentGoal = mainGoalThread ? readAutoGoal() : null
       const questionDecision = decideAutoGoalContinuation({
         mainThread: mainGoalThread,
         withinTurnBudget: maxTurns === undefined || turnCount < maxTurns,
@@ -2096,7 +2100,8 @@ async function* queryLoop(
         routineQuestionRejected: true,
         toolActivity: goalToolActivity,
         recoveryModelChanged: autonomyRecoveryModelChanged,
-        failureReceipts: mainGoalThread ? goalFailureEvidence.forGoal(readAutoGoal()) : [],
+        failureReceipts: mainGoalThread ? goalFailureEvidence.forGoal(currentGoal) : [],
+        verificationReceipts: mainGoalThread ? goalFailureEvidence.verificationForGoal(currentGoal) : [],
       })
       goalToolActivity = false
       autonomyRecoveryModelChanged = false

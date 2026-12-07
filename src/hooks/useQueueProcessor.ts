@@ -14,6 +14,7 @@ type UseQueueProcessorParams = {
   hasActiveLocalJsxUI: boolean
   queryGuard: QueryGuard
   onError?: (error: unknown) => void
+  resumeGoal?: { ready: () => boolean; dispatch: () => Promise<void> }
 }
 
 /**
@@ -33,16 +34,18 @@ export function useQueueProcessor({
   hasActiveLocalJsxUI,
   queryGuard,
   onError,
+  resumeGoal,
 }: UseQueueProcessorParams): void {
-  const latest = useRef({ executeQueuedInput, hasActiveLocalJsxUI, onError })
-  latest.current = { executeQueuedInput, hasActiveLocalJsxUI, onError }
+  const latest = useRef({ executeQueuedInput, hasActiveLocalJsxUI, onError, resumeGoal })
+  latest.current = { executeQueuedInput, hasActiveLocalJsxUI, onError, resumeGoal }
   const wakeup = useRef<ReturnType<typeof startGuardedQueueWakeup> | null>(null)
   useEffect(() => {
     const pump = startGuardedQueueWakeup({
       guard: queryGuard,
       isReady: () => !latest.current.hasActiveLocalJsxUI &&
-        hasMainThreadQueuedCommand(getCommandQueueSnapshot()),
+        (hasMainThreadQueuedCommand(getCommandQueueSnapshot()) || latest.current.resumeGoal?.ready() === true),
       dispatch: () => {
+        if (!hasMainThreadQueuedCommand(getCommandQueueSnapshot())) return latest.current.resumeGoal?.dispatch()
         let completion: Promise<void> | undefined
         processQueueIfReady({ executeInput: commands => {
           completion = latest.current.executeQueuedInput(commands)

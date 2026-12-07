@@ -50,6 +50,7 @@ function fixture() {
     awaitPendingHooks: async () => {}, mrOnBeforeQuery: async () => true, mrOnTurnComplete: async () => {},
     parkActiveAutoGoal: (reason: string) => parkActiveAutoGoal(reason, dir),
     readAutoGoal: () => readAutoGoal(dir), runWithoutInteractivePrompts,
+    goalWakeSession: { current: null }, getSessionId: () => 'fixture-session',
     reportRequestError: (error: unknown) => { errors.push(error); messagesRef.current.push({ type: 'system', error: String(error) }) },
     errorMessage: (error: any) => error?.message ?? String(error), setLastQueryCompletionTime: noop,
     skipIdleCheckRef: { current: false }, resetLoadingState: noop, sendBridgeResultRef: { current: noop },

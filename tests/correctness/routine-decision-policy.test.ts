@@ -141,7 +141,8 @@ async function runBoundary(options: { fallback?: string; succeedAt?: number; adm
     const gitDelivery = false, gitModelBudget = {remainingMs:240000}, GIT_DELIVERY_GUIDANCE = '', fullSystemPrompt = ['verification stays required'],
       userContext = {}, config = {gates:{fastModeEnabled:false}}, appState = {effortValue:'max',mcp:{tools:[],clients:[]}},
       params = {}, maxOutputTokensOverride = undefined, dumpPromptsFetch = undefined, querySource = 'repl_main_thread',
-      queryTracking = {}, skipCacheWrite = false, mainGoalThread = true, autoGoalPolicy = 'immutable authority', useStreamingToolExecution = true;
+      queryTracking = {}, skipCacheWrite = false, mainGoalThread = true, goalYieldsToQueue = true,
+      autoGoalPolicy = 'immutable authority', useStreamingToolExecution = true;
     let modelStallRecoveries = 0, attemptWithFallback = true, streamingFallbackOccured = false;
     while (attemptWithFallback) {
       attemptWithFallback = false;

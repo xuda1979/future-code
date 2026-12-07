@@ -145,7 +145,10 @@ import { extractInboundMessageFields } from 'src/bridge/inboundMessages.js'
 import { resolveAndPrepend } from 'src/bridge/inboundAttachments.js'
 import type { CanUseToolFn } from 'src/hooks/useCanUseTool.js'
 import { hasPermissionsToUseTool } from 'src/utils/permissions/permissions.js'
-import { automaticPermissionDecision } from '../utils/permissions/interactivePrompts.js'
+import { automaticPermissionDecision, runWithoutInteractivePrompts } from '../utils/permissions/interactivePrompts.js'
+import { readAutoGoal, resumeAutoGoalFromInput } from '../commands/goal/auto.js'
+import { trustedGoalInputs } from '../commands/goal/input.js'
+import { isAutoGoalBackgroundTurn, runWithAutoGoalSession } from '../utils/autoGoalSession.js'
 import { safeParseJSON } from 'src/utils/json.js'
 import {
   outputSchema as permissionToolOutputSchema,
@@ -866,6 +869,9 @@ export async function runHeadless(
       : null
 
   headlessProfilerCheckpoint('before_runHeadlessStreaming')
+  const standaloneGoal = typeof inputPrompt === 'string' && process.env.FUTURE_CODE_ENTRYPOINT === 'sdk-cli' &&
+    !options.sdkUrl && !options.permissionPromptToolName && !options.jsonSchema && !options.workload &&
+    !isSessionPersistenceDisabled()
   for await (const message of runHeadlessStreaming(
     structuredIO,
     appState.mcp.clients,
@@ -877,7 +883,7 @@ export async function runHeadless(
     getAppState,
     setAppState,
     agents,
-    options,
+    { ...options, standaloneGoal },
     turnInterruptionState,
   )) {
     if (transformToStreamlined) {
@@ -945,9 +951,11 @@ export async function runHeadless(
               : lastMessage.result + '\n',
           )
           break
-        case 'error_during_execution':
-          writeToStdout(`Execution error`)
+        case 'error_during_execution': {
+          const detail = standaloneGoal ? lastMessage.errors?.[0] : undefined
+          writeToStdout(detail && !detail.startsWith('[ede_diagnostic]') ? `Execution error. ${detail}\n` : 'Execution error')
           break
+        }
         case 'error_max_turns':
           writeToStdout(`Error: Reached max turns (${options.maxTurns})`)
           break
@@ -1010,6 +1018,7 @@ function runHeadlessStreaming(
     setSDKStatus?: (status: SDKStatus) => void
     promptSuggestions?: boolean | undefined
     workload?: string | undefined
+    standaloneGoal?: boolean
   },
   turnInterruptionState?: TurnInterruptionState,
 ): AsyncIterable<StdoutMessage> {
@@ -2161,7 +2170,7 @@ function runHeadlessStreaming(
           // const-capture: TS loses `while ((command = dequeue()))` narrowing
           // inside the closure.
           const cmd = command
-          await runWithWorkload(cmd.workload ?? options.workload, async () => {
+          const executeTurn = async (standaloneGoal: boolean) => {
             for await (const message of ask({
               commands: uniqBy(
                 [...currentCommands, ...appState.mcp.commands],
@@ -2176,6 +2185,7 @@ function runHeadlessStreaming(
               mcpClients: allMcpClients,
               thinkingConfig: options.thinkingConfig,
               maxTurns: options.maxTurns,
+              standaloneGoal,
               maxBudgetUsd: options.maxBudgetUsd,
               taskBudget: options.taskBudget,
               canUseTool,
@@ -2287,7 +2297,19 @@ function runHeadlessStreaming(
                 output.enqueue(message)
               }
             }
-          }) // end runWithWorkload
+          }
+          await runWithWorkload(cmd.workload ?? options.workload, () => {
+            const standaloneGoal = options.standaloneGoal === true && !isAutoGoalBackgroundTurn() &&
+              !getInitJsonSchema() && appState.toolPermissionContext.mode !== 'plan'
+            if (!standaloneGoal) return executeTurn(false)
+            return runWithAutoGoalSession(() => {
+              for (const humanInput of trustedGoalInputs(batch)) {
+                resumeAutoGoalFromInput(humanInput, { mainThread: true })
+              }
+              if (readAutoGoal()?.state === 'ACTIVE') return runWithoutInteractivePrompts(() => executeTurn(true))
+              return executeTurn(true)
+            })
+          })
 
           // A task-notification whose delivery turn failed with an API error
           // was never actually processed — the notification became the ask()
