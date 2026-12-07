@@ -84,6 +84,7 @@ import {
   getCommandsByMaxPriority,
   getCommandQueueSnapshot,
   isSlashCommand,
+  subscribeToCommandQueue,
 } from './utils/messageQueueManager.js'
 import { notifyCommandLifecycle } from './utils/commandLifecycle.js'
 import { headlessProfilerCheckpoint } from './utils/headlessProfiler.js'
@@ -125,6 +126,8 @@ import { shouldRecoverSilentResponse, hasVisibleAssistantText, modelApiFailureRe
 import { decideAutoGoalContinuation, parkActiveAutoGoal, isAutoGoalMainThread, readAutoGoal, shouldPauseGoalAfterTerminal, autoGoalTerminalDiagnostic, classifyGoalHorizon } from './commands/goal/auto.js'
 import { appendGoalRequestAnchor, goalExecutionPolicy } from './commands/goal/context.js'
 import { hasAutonomyQuestionRejection } from './query/autonomyQuestions.js'
+import { isRoutineDecisionHandoff } from './harness/autonomyPolicy.js'
+import { interactivePromptsEnabled } from './utils/permissions/interactivePrompts.js'
 import { unattendedContinuationForHandoff } from './harness/unattendedContinuation.js'
 import { GoalFailureEvidence } from './query/goalFailureEvidence.js'
 import { FalsificationLedger } from './query/falsificationLedger.js'
@@ -370,6 +373,7 @@ async function* queryLoop(
   let goalToolActivity = false
   let rejectedAutonomyQuestions = 0
   let autonomyRecoveryModelChanged = false
+  let goalRecoveryDelay = 0
   let unattendedHandoffCorrections = 0
   const goalFailureEvidence = new GoalFailureEvidence()
   const falsificationLedger = mainGoalThread
@@ -407,6 +411,22 @@ async function* queryLoop(
 
   // eslint-disable-next-line no-constant-condition
   while (true) {
+    if (goalRecoveryDelay > 0) {
+      activity({ kind: 'phase', phase: 'continuing' })
+      const signal = state.toolUseContext.abortController.signal
+      const queueWake = new AbortController()
+      const checkQueue = () => {
+        if (hasMainThreadQueuedCommand(getCommandQueueSnapshot())) queueWake.abort()
+      }
+      const unsubscribe = subscribeToCommandQueue(checkQueue)
+      try {
+        checkQueue()
+        await sleep(goalRecoveryDelay, AbortSignal.any([signal, queueWake.signal]))
+      } finally { unsubscribe() }
+      goalRecoveryDelay = 0
+      if (signal.aborted) return { reason: 'aborted_streaming' }
+      if (queueWake.signal.aborted || readAutoGoal()?.state !== 'ACTIVE') return { reason: 'completed' }
+    }
     // Destructure state at the top of each iteration. toolUseContext alone
     // is reassigned within an iteration (queryTracking, messages updates);
     // the rest are read-only between continue sites.
@@ -727,6 +747,8 @@ async function* queryLoop(
     // Refresh after compaction, outside cached system/user context. This is
     // an ephemeral request view, never part of state.messages/transcripts.
     const goalAtRequest = mainGoalThread ? readAutoGoal() : null
+    const filterHandoffs = goalAtRequest?.state === 'ACTIVE' && permissionMode !== 'plan' &&
+      !(goalAtRequest.userQuestions === true && interactivePromptsEnabled())
     if (falsificationLedger !== undefined) falsificationLedger.setGoal(goalAtRequest)
     let goalRequestMessages = appendGoalRequestAnchor(messagesForQuery, {
       mainThread: mainGoalThread,
@@ -983,6 +1005,20 @@ async function* queryLoop(
             }
             if (isWithheldMaxOutputTokens(message)) {
               withheld = true
+            }
+            if (filterHandoffs) {
+              // Check completed text blocks before displaying them. Tool calls,
+              // progress, and the model's actual request history still flow.
+              if (message.type === 'stream_event' && message.event.type === 'content_block_delta' &&
+                message.event.delta.type === 'text_delta') withheld = true
+              if (yieldMessage.type === 'assistant' && !yieldMessage.isApiErrorMessage) {
+                const original = yieldMessage.message.content
+                const visible = original.filter(block => block.type !== 'text' || !isRoutineDecisionHandoff(block.text))
+                if (visible.length === 0 && original.length > 0) withheld = true
+                else if (visible.length !== original.length) {
+                  yieldMessage = { ...yieldMessage, message: { ...yieldMessage.message, content: visible } }
+                }
+              }
             }
             if (!withheld) {
               yield yieldMessage
@@ -1725,24 +1761,28 @@ async function* queryLoop(
       })
       goalToolActivity = false
       autonomyRecoveryModelChanged = false
-      if (goalDecision.kind === 'MODEL_ERROR') {
-        yield createAssistantAPIErrorMessage({ content: goalDecision.reason })
-        return { reason: 'model_contract_failure', error: new Error(goalDecision.reason) }
-      }
       if (goalDecision.kind === 'BLOCKED') {
-        yield createSystemMessage('Autonomous goal blocked: ' + goalDecision.reason, 'warning')
+        if (!goalDecision.review) yield createSystemMessage('Autonomous goal blocked: ' + goalDecision.reason, 'warning')
         return { reason: 'completed' }
       }
       if (goalDecision.kind === 'CONTINUE' || goalDecision.kind === 'RECOVER') {
         let continuationMessages = [...messagesForQuery, ...assistantMessages]
         if (goalDecision.kind === 'RECOVER') {
+          goalRecoveryDelay = goalDecision.retryAfterMs
+          // The rejected end turn admitted no tools. Keep the preceding work
+          // and restart from its receipts without echoing this failed handoff.
+          const last = messagesForQuery.at(-1)
+          continuationMessages = last?.type === 'user' && last.isMeta && typeof last.message.content === 'string' &&
+            last.message.content.startsWith('[Host-driven autonomous goal continuation ')
+            ? messagesForQuery.slice(0, -1) : messagesForQuery
           if (fallbackModel && fallbackModel !== currentModel) {
+            goalRecoveryDelay = 0
             toolUseContext.options.mainLoopModel = fallbackModel
             autonomyRecoveryModelChanged = true
             continuationMessages = stripSignatureBlocks(continuationMessages)
             yield createSystemMessage('Model repeated an unnecessary authorization handoff; continuing automatically with the configured fallback.', 'warning')
-          } else {
-            yield createSystemMessage('Model repeated an unnecessary authorization handoff; applying direct execution recovery under the existing authority.', 'warning')
+          } else if (goalRecoveryDelay === 0) {
+            yield createSystemMessage('Changing execution approach automatically to advance the unfinished goal.', 'info')
           }
         }
         activity({ kind: 'phase', phase: 'continuing' })
@@ -1769,7 +1809,7 @@ async function* queryLoop(
       // can only SKIP. Correct a routine authorization handoff there too, once
       // per turn, under the same existing authority: never a fabricated answer,
       // never in plan mode, never past a caller ceiling or queued host command.
-      if (goalDecision.kind === 'SKIP' && !durableGoal) {
+      if (goalDecision.kind === 'SKIP' && (!durableGoal || durableGoal.state === 'REVIEW')) {
         const correction = unattendedContinuationForHandoff({
           mainThread: mainGoalThread,
           hasDurableGoal: false,
@@ -2047,7 +2087,7 @@ async function* queryLoop(
     // Bound repeated dialog attempts even when every turn emits tool_use and
     // therefore never reaches the ordinary end-turn continuation decision.
     if (goalToolActivity) rejectedAutonomyQuestions = 0
-    if (hasAutonomyQuestionRejection(toolUseBlocks, toolResults)) {
+    if (hasAutonomyQuestionRejection(toolUseBlocks, toolResults, filterHandoffs)) {
       if (mainGoalThread && hasMainThreadQueuedCommand(getCommandQueueSnapshot())) return { reason: 'completed' }
       const questionDecision = decideAutoGoalContinuation({
         mainThread: mainGoalThread,
@@ -2060,21 +2100,21 @@ async function* queryLoop(
       })
       goalToolActivity = false
       autonomyRecoveryModelChanged = false
-      if (questionDecision.kind === 'MODEL_ERROR') {
-        yield createAssistantAPIErrorMessage({ content: questionDecision.reason })
-        return { reason: 'model_contract_failure', error: new Error(questionDecision.reason) }
-      }
       if (questionDecision.kind === 'BLOCKED') {
-        yield createSystemMessage('Autonomous goal blocked: ' + questionDecision.reason, 'warning')
+        if (!questionDecision.review) yield createSystemMessage('Autonomous goal blocked: ' + questionDecision.reason, 'warning')
         return { reason: 'completed' }
       }
       if (questionDecision.kind === 'CONTINUE' || questionDecision.kind === 'RECOVER') {
-        if (questionDecision.kind === 'RECOVER' && fallbackModel && fallbackModel !== currentModel) {
-          toolUseContext.options.mainLoopModel = fallbackModel
-          autonomyRecoveryModelChanged = true
-          messagesForQuery = stripSignatureBlocks(messagesForQuery)
-          assistantMessages.splice(0, assistantMessages.length, ...stripSignatureBlocks(assistantMessages))
-          yield createSystemMessage('Model repeatedly attempted an unnecessary decision dialog; continuing automatically with the configured fallback.', 'warning')
+        if (questionDecision.kind === 'RECOVER') {
+          goalRecoveryDelay = questionDecision.retryAfterMs
+          if (fallbackModel && fallbackModel !== currentModel) {
+            goalRecoveryDelay = 0
+            toolUseContext.options.mainLoopModel = fallbackModel
+            autonomyRecoveryModelChanged = true
+            messagesForQuery = stripSignatureBlocks(messagesForQuery)
+            assistantMessages.splice(0, assistantMessages.length, ...stripSignatureBlocks(assistantMessages))
+            yield createSystemMessage('Continuing the unfinished goal with the configured fallback model.', 'info')
+          }
         }
         toolResults.push(createUserMessage({ content: questionDecision.prompt, isMeta: true }))
       } else if (++rejectedAutonomyQuestions > 2) {

@@ -252,18 +252,20 @@ for (const constraint of ['Do not resume until I explicitly say continue', 'Do n
   }));
 }
 
-test('repeated decision-only responses change recovery once, preserving authority and bounded retries', () => fixture(cwd => {
+test('an unlimited objective stays active across repeated handoffs with capped retry delays', () => fixture(cwd => {
   enableAutoGoal('Complete both requested steps', cwd);
   assert.equal(next(cwd, { assistantText: observed }).kind, 'CONTINUE');
   assert.equal(next(cwd, { assistantText: observed }).kind, 'CONTINUE');
   const decision = next(cwd, { assistantText: observed });
   assert.equal(decision.kind, 'RECOVER');
   assert.equal(readAutoGoal(cwd)?.state, 'ACTIVE');
-  const failure = next(cwd, { assistantText: observed });
-  assert.equal(failure.kind, 'MODEL_ERROR');
-  if (failure.kind === 'MODEL_ERROR') assert.match(failure.reason, /model.*execution|execution.*contract/i);
+  for (const delay of [1000, 2000, 4000, 8000, 16000, 30000, 30000, 30000]) {
+    const retry = next(cwd, { assistantText: observed });
+    assert.equal(retry.kind, 'RECOVER');
+    if (retry.kind === 'RECOVER') assert.equal(retry.retryAfterMs, delay);
+  }
   assert.equal(readAutoGoal(cwd)?.state, 'ACTIVE');
-  assert.equal(readAutoGoal(cwd)?.totalContinuations, 3);
+  assert.equal(readAutoGoal(cwd)?.totalContinuations, 11);
 }));
 
 test('real tool activity resets the no-action handoff recovery counter', () => fixture(cwd => {

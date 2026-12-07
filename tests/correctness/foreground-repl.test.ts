@@ -16,6 +16,7 @@ import { runWithAutoGoalSession } from '../../src/utils/autoGoalSession.ts'
 import { trustedGoalInputs } from '../../src/commands/goal/input.ts'
 import { configureAutoGoalSession, getAutoGoalSessionId } from '../../src/utils/autoGoalSession.ts'
 import { runWithWorkload, WORKLOAD_CRON, getWorkload } from '../../src/utils/workloadContext.ts'
+import { interactivePromptsEnabled, runWithoutInteractivePrompts } from '../../src/utils/permissions/interactivePrompts.ts'
 
 const source = readFileSync(new URL('../../src/screens/REPL.tsx', import.meta.url), 'utf8')
 const noop = () => {}
@@ -48,6 +49,7 @@ function fixture() {
     createUserMessage: (input: any) => ({ type: 'user', isMeta: input.isMeta, message: { content: input.content } }),
     awaitPendingHooks: async () => {}, mrOnBeforeQuery: async () => true, mrOnTurnComplete: async () => {},
     parkActiveAutoGoal: (reason: string) => parkActiveAutoGoal(reason, dir),
+    readAutoGoal: () => readAutoGoal(dir), runWithoutInteractivePrompts,
     reportRequestError: (error: unknown) => { errors.push(error); messagesRef.current.push({ type: 'system', error: String(error) }) },
     errorMessage: (error: any) => error?.message ?? String(error), setLastQueryCompletionTime: noop,
     skipIdleCheckRef: { current: false }, resetLoadingState: noop, sendBridgeResultRef: { current: noop },
@@ -68,6 +70,7 @@ function fixture() {
     buildEffectiveSystemPrompt: () => [], mainThreadAgentDefinition: undefined, customSystemPrompt: undefined,
     appendSystemPrompt: undefined, resetTurnHookDuration: noop, resetTurnToolDuration: noop,
     resetTurnClassifierDuration: noop, canUseTool: noop, getQuerySourceForREPL: () => 'repl_main_thread',
+    fallbackModel: undefined,
     query: async function* () { modelCalls++; yield { type: 'assistant', message: { content: 'working' } } },
     onQueryEvent: noop, logQueryProfileReport: noop, onTurnComplete: async () => {},
   }
@@ -80,6 +83,23 @@ function fixture() {
     close: () => { guard.forceEnd(); rmSync(dir, { recursive: true, force: true }) } }
 }
 const human = (content = 'continue') => ({ type: 'user', message: { content } })
+
+test('the real REPL scopes unattended permissions and supplies the configured fallback to an automatic goal', async () => {
+  const f = fixture()
+  try {
+    const input = 'Implement and verify the requested work'
+    let matched = false
+    f.scope.fallbackModel = 'fixture-fallback'
+    f.scope.query = async function* (options: { fallbackModel?: string }) {
+      assert.equal(options.fallbackModel, 'fixture-fallback')
+      assert.equal(interactivePromptsEnabled({ FUTURE_CODE_INTERACTIVE_PROMPTS: '1' }), false)
+      matched = true
+    }
+    await f.build()([human(input)], new AbortController(), true, [], 'fixture-model', undefined, input)
+    assert.equal(matched, true)
+    assert.equal(interactivePromptsEnabled({ FUTURE_CODE_INTERACTIVE_PROMPTS: '1' }), true)
+  } finally { f.close() }
+})
 
 function inputExecutor(scope: Record<string, unknown>): (params: any) => Promise<void> {
   scope = { runWithAutoGoalSession, runWithWorkload, trustedGoalInputs, ...scope }

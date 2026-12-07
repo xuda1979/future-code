@@ -40,12 +40,12 @@ const compiled = stripTypeScriptTypes([
   ' incrementBudgetContinuationCount, logForDebugging, logEvent, budgetTracker, queryChainIdForAnalytics,',
   ' fallbackModel,currentModel,stripSignatureBlocks,createAssistantAPIErrorMessage,goalFailureEvidence,',
   ' permissionMode,unattendedContinuationForHandoff,hasMainThreadQueuedCommand,getCommandQueueSnapshot} = ctx;',
-  'let {goalToolActivity,autonomyRecoveryModelChanged,unattendedHandoffCorrections} = ctx;',
+  'let {goalToolActivity,autonomyRecoveryModelChanged,unattendedHandoffCorrections} = ctx, goalRecoveryDelay = 0;',
   'let state;',
   'for (let iteration=0; iteration<1; iteration++) {',
   body,
   '}',
-  'return {reason:"test-observed-continuation",state,goalToolActivity,autonomyRecoveryModelChanged,unattendedHandoffCorrections};',
+  'return {reason:"test-observed-continuation",state,goalToolActivity,autonomyRecoveryModelChanged,unattendedHandoffCorrections,goalRecoveryDelay};',
   '}',
 ].join('\n'), { mode: 'strip' });
 const execute = new Function(compiled + '\nreturn execute;')();
@@ -62,7 +62,7 @@ async function flow(assistantText: string, extra: Record<string, unknown> = {}) 
     mainGoalThread: true, maxTurns: undefined, autoGoalPolicy: 'stable host policy',
     assistantMessages: [{ type: 'assistant', message: { content: [{ type: 'text', text: assistantText }] } }],
     decideAutoGoalContinuation, createSystemMessage: (content: string) => ({ type: 'system', content }),
-    createUserMessage: (value: any) => ({ type: 'user', ...value }),
+    createUserMessage: (value: any) => ({ type: 'user', ...value, message: { content: value.content } }),
     activity: () => {}, messagesForQuery: [{ type: 'user', message: { content: 'human source: Say go for both' } }],
     toolUseContext: { options: { mainLoopModel: 'primary-model' } }, tracking: undefined, maxOutputTokensRecoveryCount: 0, silentResponseRecoveryCount: 0,
     hasAttemptedReactiveCompact: false, turnCount: 1, feature: () => true, readAutoGoal,
@@ -171,6 +171,12 @@ test('only a matched host question redirect is eligible for rejection recovery',
   assert.equal(hasAutonomyQuestionRejection([{ ...call, name: 'Bash' }], [result]), false);
   assert.equal(hasAutonomyQuestionRejection([{ ...call, id: 'other' }], [result]), false);
   assert.equal(hasAutonomyQuestionRejection([call], [{ ...result, type: 'assistant' }]), false);
+  const unavailable = { type: 'user', message: { content: [
+    { type: 'tool_result', tool_use_id: call.id, is_error: true, content: 'No such tool available: AskUserQuestion' },
+  ] } };
+  assert.equal(hasAutonomyQuestionRejection([call], [unavailable]), false);
+  assert.equal(hasAutonomyQuestionRejection([call], [unavailable], true), true);
+  assert.equal(hasAutonomyQuestionRejection([{ ...call, name: 'Bash' }], [unavailable], true), false);
   assert.equal(hasAutonomyQuestionRejection([call], [{ type: 'user', message: { content: [
     { ...result.message.content[0], is_error: false },
   ] } }]), false);
@@ -183,10 +189,10 @@ const questionCompiled = stripTypeScriptTypes([
   'async function* execute(ctx: any) {',
   'const {hasAutonomyQuestionRejection,toolUseBlocks,toolResults,mainGoalThread,hasMainThreadQueuedCommand,',
   ' getCommandQueueSnapshot,decideAutoGoalContinuation,maxTurns,turnCount,autoGoalPolicy,createSystemMessage,',
-  ' createUserMessage,createAssistantAPIErrorMessage,fallbackModel,currentModel,toolUseContext,stripSignatureBlocks,assistantMessages,goalFailureEvidence,readAutoGoal} = ctx;',
-  'let {goalToolActivity,rejectedAutonomyQuestions,autonomyRecoveryModelChanged,messagesForQuery} = ctx;',
+  ' createUserMessage,createAssistantAPIErrorMessage,fallbackModel,currentModel,toolUseContext,stripSignatureBlocks,assistantMessages,goalFailureEvidence,readAutoGoal,filterHandoffs} = ctx;',
+  'let {goalToolActivity,rejectedAutonomyQuestions,autonomyRecoveryModelChanged,messagesForQuery} = ctx, goalRecoveryDelay = 0;',
   source.slice(questionStart, questionEnd),
-  'return {reason:"test-observed-tool-followup",rejectedAutonomyQuestions,goalToolActivity,toolResults,autonomyRecoveryModelChanged,messagesForQuery,assistantMessages,toolUseContext};',
+  'return {reason:"test-observed-tool-followup",rejectedAutonomyQuestions,goalToolActivity,toolResults,autonomyRecoveryModelChanged,messagesForQuery,assistantMessages,toolUseContext,goalRecoveryDelay};',
   '}',
 ].join('\n'), { mode: 'strip' });
 const executeQuestion = new Function(questionCompiled + '\nreturn execute;')();
@@ -225,19 +231,22 @@ test('child continuation and question recovery never read foreground failure aut
 });
 
 for (const mainThread of [true, false]) for (const toolName of ['AskUserQuestion', 'EnterPlanMode']) {
-  test('repeated rejected decision calls are bounded: main=' + mainThread + ', tool=' + toolName, () => fixture(async cwd => {
+  test('repeated rejected decisions keep the root active: main=' + mainThread + ', tool=' + toolName, () => fixture(async cwd => {
     enableAutoGoal('Complete both requested steps', cwd);
     let localRejections = 0;
-    const maximum = mainThread ? 4 : 3;
+    const maximum = mainThread ? 6 : 3;
     for (let attempt = 0; attempt < maximum; attempt++) {
       const { result, emitted } = await questionFlow({ mainGoalThread: mainThread,
         toolUseBlocks: [{ id: 'question', name: toolName }], rejectedAutonomyQuestions: localRejections });
-      if (attempt < maximum - 1) {
+      if (mainThread || attempt < maximum - 1) {
         assert.equal(result.reason, 'test-observed-tool-followup');
         localRejections = result.rejectedAutonomyQuestions;
-        if (mainThread && attempt === 2) assert.ok(result.toolResults.some((message: any) => /Host execution recovery/.test(message.content ?? '')));
+        if (mainThread && attempt >= 2) {
+          assert.ok(result.toolResults.some((message: any) => /Host execution recovery/.test(message.content ?? '')));
+          assert.equal(result.goalRecoveryDelay, [0, 1000, 2000, 4000][attempt - 2]);
+        }
       } else {
-        assert.equal(result.reason, mainThread ? 'model_contract_failure' : 'model_error');
+        assert.equal(result.reason, 'model_error');
         assert.ok(emitted.some(message => /Model execution contract failure/.test(message.content ?? '')));
         assert.equal(readAutoGoal(cwd)?.state, 'ACTIVE', 'neither a worker nor model handoff revokes parent authority');
       }
@@ -276,15 +285,35 @@ test('end-turn recovery selects the configured fallback and strips old producer 
   assert.ok(run.emitted.some(message => /configured fallback/.test(message.content ?? '')));
 }));
 
-test('end-turn recovery with no fallback remains bounded and surfaces model failure without user pause', () => fixture(async cwd => {
-  enableAutoGoal('Finish the already authorized workflow', cwd);
+test('end-turn recovery without a fallback outlasts handoffs and reaches final review', () => fixture(async cwd => {
+  const goal = 'Finish the already authorized workflow';
+  enableAutoGoal(goal, cwd);
   await flow('Should I continue?'); await flow('Should I continue?');
   const recovery = await flow('Should I continue?');
   assert.match(recovery.result.state.messages.at(-1).content, /Host execution recovery/);
   assert.equal(recovery.result.autonomyRecoveryModelChanged, false);
-  const failure = await flow('Should I continue?');
-  assert.equal(failure.result.reason, 'model_contract_failure');
-  assert.ok(failure.emitted.some(message => message.isApiErrorMessage && /No new authorization/.test(message.content)));
+  for (const delay of [1000, 2000, 4000]) {
+    const continued = await flow('Should I continue?', { messagesForQuery: recovery.result.state.messages });
+    assert.equal(continued.result.reason, 'test-observed-continuation');
+    assert.equal(continued.result.goalRecoveryDelay, delay);
+    assert.equal(continued.result.state.messages.length, recovery.result.state.messages.length);
+    assert.equal(continued.emitted.some(message => message.isApiErrorMessage), false);
+  }
+  assert.equal(readAutoGoal(cwd)?.state, 'ACTIVE');
+  writeFileSync(join(cwd, '.future-code/goal.md'), `# ${goal}\nStatus: completed\n- [x] Verified requested workflow\n`);
+  const finished = await flow('The requested workflow and its checks are complete. Please review the PR.');
+  assert.equal(finished.result.reason, 'completed');
+  assert.equal(readAutoGoal(cwd)?.state, 'REVIEW');
+  assert.deepEqual(finished.emitted, []);
+}));
+
+test('a completion report rejected with a handoff cannot close the goal on the next turn unchanged', () => fixture(async cwd => {
+  const goal = 'Finish the already authorized workflow';
+  enableAutoGoal(goal, cwd);
+  writeFileSync(join(cwd, '.future-code/goal.md'), `# ${goal}\nStatus: completed\n`);
+  await flow('Say go before I finish the remaining work.');
+  const next = await flow('The next step is still underway.');
+  assert.equal(next.result.reason, 'test-observed-continuation');
   assert.equal(readAutoGoal(cwd)?.state, 'ACTIVE');
 }));
 
@@ -331,13 +360,13 @@ assert.ok(recordFailureSource, 'production must record real tool failures under 
 const recordRequestFailures = new Function('mainGoalThread', 'goalFailureEvidence', 'goalAtRequest', 'toolUseBlocks', 'toolResults', recordFailureSource);
 const failureCall = (id: string, name = 'Bash') => ({ id, name });
 const failedReceipt = (id: string) => ({ type: 'user', message: { content: [
-  { type: 'tool_result', tool_use_id: id, is_error: true, content: 'HTTP 403: configured executor access denied' },
+  { type: 'tool_result', tool_use_id: id, is_error: true, content: 'connect ENETUNREACH 192.0.2.15:443' },
 ] } });
-function blockedReport(cwd: string, goal: string, receipt: string, blocker = 'HTTP 403: configured executor access denied') {
+function blockedReport(cwd: string, goal: string, receipt: string, blocker = 'ENETUNREACH: configured executor connection failed') {
   writeFileSync(join(cwd, '.future-code/goal.md'), '# ' + goal + '\nStatus: blocked\n' +
-    'Blocker: ' + blocker + '\nBlocker type: permissions\n' +
-    'Recovery attempted: Probed the configured executor and reconciled available routes; access is still denied\n' +
-    'External action required: Restore the configured executor capability\nFailure receipt: ' + receipt + '\n');
+    'Blocker: ' + blocker + '\nBlocker type: network\n' +
+    'Recovery attempted: Probed the configured executor and tested an alternate route; network unreachable\n' +
+    'External action required: Restore the executor network route\nFailure receipt: ' + receipt + '\n');
 }
 
 for (const branch of ['end-turn', 'question']) {
@@ -351,13 +380,13 @@ for (const branch of ['end-turn', 'question']) {
     assert.equal(fabricated.result.reason, branch === 'end-turn' ? 'test-observed-continuation' : 'test-observed-tool-followup');
     assert.equal(readAutoGoal(cwd)?.state, 'ACTIVE');
     recordRequestFailures(true, evidence, readAutoGoal(cwd), [failureCall('actual-failure')], [failedReceipt('actual-failure')]);
-    assert.deepEqual(evidence.forGoal(readAutoGoal(cwd)), ['actual-failure']);
+    assert.deepEqual(evidence.forGoal(readAutoGoal(cwd)), [{ id: 'actual-failure', kind: 'network' }]);
     blockedReport(cwd, goal, 'actual-failure');
     const authentic = branch === 'end-turn' ? await flow('The configured executor remains unavailable.', { goalFailureEvidence: evidence }) :
       await questionFlow({ goalFailureEvidence: evidence });
     assert.equal(authentic.result.reason, 'completed');
     assert.equal(readAutoGoal(cwd)?.state, 'PAUSED');
-    assert.match(readAutoGoal(cwd)!.reason!, /HTTP 403/);
+    assert.match(readAutoGoal(cwd)!.reason!, /ENETUNREACH/);
   }));
 }
 

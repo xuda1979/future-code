@@ -21,7 +21,7 @@ beforeAll(async () => {
     console.log(JSON.stringify({ bundled: isInBundledMode(), bun: isRunningWithBun() }));`)
   writeFileSync(join(toolPath, 'rg'), '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "ripgrep 14.1.1"; else echo "fixture.txt"; fi\n', { mode: 0o755 })
   const production = new Set(['sandbox-adapter.ts', 'ripgrep.ts', 'ShellSnapshot.ts', 'envUtils.ts', 'which.ts'])
-  const realUtilities = /(?:bundledMode|ripgrep|envUtils|findExecutable|which|embeddedTools|stringUtils|subprocessEnv)\.js$/
+  const realUtilities = /(?:bundledMode|ripgrep|ripgrepTimeout|envUtils|findExecutable|which|embeddedTools|stringUtils|subprocessEnv)\.js$/
   const build = await Bun.build({
     entrypoints: [fixture],
     compile: { outfile: binary },
@@ -129,6 +129,9 @@ test('search fails explicitly with no rg instead of claiming no matches', () => 
   expect(result.stderr).toContain('ripgrep')
   expect(result.stderr).toContain('PATH')
   expect(result.stderr).not.toContain('/$bunfs/root/vendor')
+})
+test('compiled ripgrep uses the configured search timeout', () => {
+  expect(read('timeout', {}, { FUTURE_CODE_GLOB_TIMEOUT_SECONDS: '37' })).toBe(37_000)
 })
 test('real executable on PATH still resolves and search spawns it', () => {
   expect(read('command', {}, { PATH: toolPath })).toEqual({ rgPath: 'rg', rgArgs: [] })

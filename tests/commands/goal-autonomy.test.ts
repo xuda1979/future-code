@@ -346,8 +346,8 @@ test("self-recoverable code/test blockers and 'say continue' excuses are rejecte
   ]) {
     writeFileSync(path, fakeBlocker);
     const decision = decideAutoGoalContinuation({ cwd: dir, mainThread: true, withinTurnBudget: true });
-    assert.equal(decision.kind, "CONTINUE", "recoverable blocker must not pause autonomous execution");
-    if (decision.kind === "CONTINUE") {
+    assert.ok(decision.kind === "CONTINUE" || decision.kind === "RECOVER", "recoverable blocker must not pause autonomous execution");
+    if (decision.kind === "CONTINUE" || decision.kind === "RECOVER") {
       assert.match(decision.prompt, /continue all work that remains possible/);
     }
     assert.equal(readAutoGoal(dir)?.state, "ACTIVE");
