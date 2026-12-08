@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Huanxin MCP adapter — exposes aihuanxin.cn train-dev environments (ASI1/2/3)
+ * Huanxin MCP adapter — exposes aihuanxin.cn train-dev environments (ASI1-4)
  * as MCP tools to Future Code over stdio.
  *
  *   Future Code  ──MCP stdio──▶  this server  ──loopback HTTP──▶  resident
@@ -116,7 +116,7 @@ const TOOLS = [
   {
     name: "list_environments",
     description:
-      "List the Huanxin train-dev environments (ASI1/ASI2/ASI3) with live daemon health (ready, shell surface, auth drift, busy).",
+      "List the Huanxin train-dev environments (ASI1/ASI2/ASI3/ASI4) with live daemon health (ready, shell surface, auth drift, busy).",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {

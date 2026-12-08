@@ -63,12 +63,14 @@ function fakeDaemon(): { server: Server; port: () => number; close: () => Promis
   };
 }
 
-test("env registry: only ASI1/2/3 exposed, ids/ports match the daemon table", () => {
-  assert.deepEqual([...ENV_NAMES].sort(), ["ASI1", "ASI2", "ASI3"]);
+test("env registry: ASI1/2/3/4 exposed, ids/ports match the daemon table", () => {
+  assert.deepEqual([...ENV_NAMES].sort(), ["ASI1", "ASI2", "ASI3", "ASI4"]);
   assert.equal(ENVS.ASI1.port, 20646);
   assert.equal(ENVS.ASI2.port, 19004);
   assert.equal(ENVS.ASI3.port, 20653);
+  assert.equal(ENVS.ASI4.port, 20654);
   assert.ok(isEnvName("ASI2"));
+  assert.ok(isEnvName("ASI4"));
   assert.ok(!isEnvName("AI"));
   assert.throws(() => requireEnv("AI"), /unknown environment/);
 });
@@ -192,7 +194,7 @@ test("dispatch: list_environments mixes reachable and unreachable rows", async (
       const res: any = await client.callTool({ name: "list_environments", arguments: {} });
       assert.notEqual(res.isError, true);
       const parsed = JSON.parse(res.content[0].text);
-      assert.equal(parsed.environments.length, 3);
+      assert.equal(parsed.environments.length, 4);
       const asi1 = parsed.environments.find((r: any) => r.name === "ASI1");
       assert.equal(asi1.reachable, true);
       assert.equal(asi1.ready, true);
@@ -200,6 +202,9 @@ test("dispatch: list_environments mixes reachable and unreachable rows", async (
       const asi2 = parsed.environments.find((r: any) => r.name === "ASI2");
       assert.equal(asi2.reachable, false);
       assert.match(asi2.error, /daemon down/);
+      const asi4 = parsed.environments.find((r: any) => r.name === "ASI4");
+      assert.equal(asi4.reachable, false);
+      assert.match(asi4.error, /daemon down/);
     },
   );
 });
