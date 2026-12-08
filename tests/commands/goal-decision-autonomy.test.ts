@@ -195,6 +195,27 @@ for (const wired of [
   '等待审核者确认。',
   '等待维护者审阅。',
   '需管理员批准后才能执行。',
+  // Adversarial zh deferral variants found by a proactive coverage audit (Dec 8):
+  // 批示/核准/审阅 missing from the 请-family verb list, a role noun in the
+  // subject slot (请操作者审阅), courtesy await-prefixes (恭候/静候/听候/望/盼),
+  // the 安排/批示 decision nouns, and explicit decision-authority handover
+  // (决策权留给操作者, 由操作者决定后续方向). Each requires a live deferral to
+  // 您 or to the named role; classified by the structural deference pass.
+  '请您定夺。',
+  '请您审阅后给出指示。',
+  '恭候操作者指示。',
+  '静候操作者审阅。',
+  '有待操作者确认。',
+  '决策权留给操作者。',
+  '由操作者决定后续方向。',
+  '请操作者审阅后继续。',
+  '望操作者指示。',
+  '听候操作者安排。',
+  '等待管理员授权。',
+  '后续方向请您拍板。',
+  '请您回复确认。',
+  '请您批示。',
+  '请您核准后执行。',
 ]) {
   test('real session-log handoff is recognized: ' + wired, () => {
     assert.equal(isRoutineDecisionHandoff(wired), true, wired);
@@ -237,6 +258,13 @@ for (const declarative of [
   '操作者审阅过的代码已合并。',
   '不需要操作者批准。',
   '操作者的确认流程写在了文档里。',
+  // zh operator-role adversarial negative controls (Dec 8 audit): a past
+  // approval, the role acting on its own initiative, and a role-noun modifier
+  // are facts, not a live handover of the decision.
+  '方案已获操作者批准。',
+  '按操作者指示继续执行。',
+  '操作者决定采用方案B。',
+  '操作者确认了测试结果。',
   // "reply with" that requests data, not an approval token, is not a handoff.
   'Please reply with your order number and I will look up the record.',
   'Reply with the failing test output so I can diagnose the regression.',
