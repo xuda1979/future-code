@@ -32,7 +32,7 @@ import type { Json } from '../../harness/foundry/types.ts';
 export const GOAL_JOB_ENV = 'FUTURE_CODE_GOAL_JOB_WIRING';
 /** Same bound the work-state reader enforces; a writer that exceeded it would
  * produce a record the anchor then refuses to show. */
-const MAX_WORK_STATE_BYTES = 16_384;
+const MAX_WORK_STATE_BYTES = 512 * 1024;
 
 export function goalJobWiringEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env[GOAL_JOB_ENV] === '1';
@@ -111,7 +111,7 @@ export function writeActiveJob(reportPath: string, fields: {
   nextAction: string;
   activeJob: ActiveJob | null;
 }): void {
-  if (typeof fields.goal !== 'string' || !fields.goal.trim() || Buffer.byteLength(fields.goal) > 4096 || fields.goal.includes('\0'))
+  if (typeof fields.goal !== 'string' || !fields.goal.trim() || Buffer.byteLength(fields.goal) > 65_536 || fields.goal.includes('\0'))
     throw new Error('invalid goal text for work state');
   if (!Number.isSafeInteger(fields.revision) || fields.revision < 1) throw new Error('invalid goal revision for work state');
   if (!text(fields.nextAction)) throw new Error('invalid next action for work state');

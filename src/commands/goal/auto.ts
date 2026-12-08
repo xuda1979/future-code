@@ -13,7 +13,9 @@ import type { GoalFailureReceipt } from "../../query/goalFailureEvidence.ts";
 export const AUTO_GOAL_BATCH_LIMIT = 32;
 // Larger budgets require explicit per-goal operator authorization.
 export const MAX_AUTO_GOAL_CONTINUATIONS = 100_000;
-const MAX_GOAL_BYTES = 4096;
+// Generous enough for an inline objective + milestone ledger unchanged; the
+// durable state itself is still bounded by MAX_STATE_BYTES below.
+const MAX_GOAL_BYTES = 65_536;
 const MAX_STATE_BYTES = 512 * 1024;
 const MAX_SUPERSEDED_GOALS = 8;
 const MAX_STEERING_NOTES = 64;
@@ -448,7 +450,7 @@ export function enableAutoGoal(
   if (isAutoGoalBackgroundTurn()) throw new Error("A scheduled task cannot replace the foreground autonomous goal");
   const text = goal.trim();
   if (!text || Buffer.byteLength(text) > MAX_GOAL_BYTES)
-    throw new Error("Autonomous goal must be 1-4096 bytes");
+    throw new Error(`Autonomous goal must be 1-${MAX_GOAL_BYTES} bytes`);
   if (maxContinuations !== null && (!Number.isSafeInteger(maxContinuations) || maxContinuations < 1 || maxContinuations > MAX_AUTO_GOAL_CONTINUATIONS))
     throw new Error("Autonomous continuation limit must be 1-100000 (explicit operator budget)");
 
@@ -547,7 +549,7 @@ export function recordGoalSteering(
 ): AutoGoalState | null {
   const note = steeringNote.trim();
   if (!note) return null;
-  if (Buffer.byteLength(note) > MAX_GOAL_BYTES) throw new Error("Goal steering exceeds 4096 bytes; split the instruction without discarding constraints");
+  if (Buffer.byteLength(note) > MAX_GOAL_BYTES) throw new Error(`Goal steering exceeds ${MAX_GOAL_BYTES} bytes; split the instruction without discarding constraints`);
   const state = readAutoGoal(cwd);
   if (!state) return null;
   const existingNotes = state.activeSteering ?? [];

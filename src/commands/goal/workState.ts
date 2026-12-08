@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
  * Kept beside this session's goal so a lossy summary/restart need not rediscover
  * the known artifact, job identity and next action from a growing worklog. */
 interface Goal { goal: string; revision?: number; state: string }
-export const MAX_WORK_STATE_BYTES = 16_384;
+export const MAX_WORK_STATE_BYTES = 512 * 1024;
 interface RecordValue { [key: string]: unknown }
 function object(value: unknown): value is RecordValue {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -19,7 +19,7 @@ function fields(value: unknown, names: string[]): value is RecordValue {
 }
 function valid(value: unknown): value is RecordValue {
   if (!object(value) || value.schema !== 1 || typeof value.goal !== 'string' || !value.goal.trim() ||
-    Buffer.byteLength(value.goal) > 4096 || value.goal.includes('\0') ||
+    Buffer.byteLength(value.goal) > 65_536 || value.goal.includes('\0') ||
     !Number.isSafeInteger(value.revision) || Number(value.revision) < 1 || !text(value.nextAction)) return false;
   if (Object.keys(value).some(key => !['schema', 'goal', 'revision', 'baseline', 'activeJob', 'nextAction', 'attempts', 'metric'].includes(key))) return false;
   if (value.baseline !== undefined && !fields(value.baseline, ['artifact', 'evidence', 'contract'])) return false;
