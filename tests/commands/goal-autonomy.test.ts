@@ -449,6 +449,33 @@ test("readMilestoneLedger reads from .future-code/goal.md on disk", () => fixtur
   assert.equal(next.text, "Add coarse-graining derivation with tracked constants");
 }));
 
+test("inline objective with its own ledger stays bound after a milestone is ticked", () => fixture(dir => {
+  // Regression for 484727c: a single /goal may carry objective prose plus its
+  // own `- [ ]` ledger in the same message, with no FUTURE.md. When the model
+  // ticks a box [x] and appends evidence, the goal text (which still holds the
+  // original `- [ ]` line) no longer appears verbatim in goal.md. Before the
+  // fix, goalMatchesReport's verbatim `.includes` check failed, readMilestoneLedger
+  // returned [], and the host milestone frontier went dead on the first tick.
+  const goal = [
+    "Ship the RSI reliability project",
+    "- [ ] audit hot paths",
+    "- [ ] fix confirmed defect",
+  ].join("\n");
+  enableAutoGoal(goal, dir);
+  // Model ticks the first box and appends evidence to that line.
+  writeFileSync(autoGoalReportPath(dir), [
+    "# Ship the RSI reliability project",
+    "Status: in_progress",
+    "- [x] audit hot paths — evidence: monitor.log",
+    "- [ ] fix confirmed defect",
+  ].join("\n") + "\n");
+  const ledger = readMilestoneLedger(dir);
+  assert.equal(ledger.length, 2, "binding survives a ticked milestone");
+  const next = nextOpenMilestone(ledger);
+  assert.ok(next);
+  assert.equal(next.text, "fix confirmed defect");
+}));
+
 test("compaction anchor surfaces milestone frontier when a ledger exists", () => fixture(dir => {
   enableAutoGoal("Finish A1 paper revision", dir);
   mkdirSync(join(dir, ".future-code"), { recursive: true });
