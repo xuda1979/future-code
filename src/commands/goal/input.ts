@@ -9,7 +9,11 @@ interface GoalInputCommand {
  * user-shaped metadata. Scheduled/model/notification messages are not human
  * steering, even when their expanded messages look like a human turn. */
 export function trustedGoalInputs(commands: readonly GoalInputCommand[]): string[] {
-  return commands.filter(command => command.mode === "prompt" && !command.isMeta &&
-    command.origin === undefined && typeof command.value === "string")
-    .map(command => command.value as string);
+  return commands.flatMap(command => {
+    if (command.mode !== "prompt" || command.isMeta || command.origin !== undefined) return [];
+    if (typeof command.value === "string") return [command.value];
+    if (!Array.isArray(command.value) || command.value.length === 0 ||
+      !command.value.every(block => block?.type === "text" && typeof block.text === "string")) return [];
+    return [command.value.map(block => block.text).join("\n")];
+  });
 }

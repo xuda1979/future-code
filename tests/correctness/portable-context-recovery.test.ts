@@ -120,7 +120,7 @@ test('only at actual compaction, retire repeated host deltas while preserving hu
 test('production main loop withholds recoverable overflow and calls the portable repair before parking', () => {
   const source = readFileSync(new URL('../../src/query.ts', import.meta.url), 'utf8');
   const recovery = source.indexOf('if (isWithheld413 && portableContextRecoveryEnabled)');
-  const modelError = source.indexOf('if (lastMessage?.isApiErrorMessage)', recovery);
+  const modelError = source.indexOf('if (lastMessage?.isApiErrorMessage && !goalOutputLimit)', recovery);
   assert.ok(recovery > 0 && modelError > recovery);
   const branch = source.slice(recovery, source.indexOf('// Check for max_output_tokens', recovery));
   assert.match(branch, /await deps\.autocompact\(/);
@@ -145,7 +145,7 @@ const executeRecovery = new AsyncGenerator('ctx', `
     createSystemMessage, readAutoGoal, hasMainThreadQueuedCommand, getCommandQueueSnapshot,
     lastMessage, parkGoal, autoGoalTerminalDiagnostic, modelApiFailureReason, executeStopFailureHooks,
     portableContextGoalVersion } = ctx;
-  const isWithheld413 = true, portableContextRecoveryEnabled = true;
+  const isWithheld413 = true, portableContextRecoveryEnabled = true, goalYieldsToQueue = true;
   const maxOutputTokensRecoveryCount = 0, silentResponseRecoveryCount = 0, turnCount = 1;
   let taskBudgetRemaining, state, portableContextRepairPending = false;
   for (let iteration = 0; iteration < 1; iteration++) {

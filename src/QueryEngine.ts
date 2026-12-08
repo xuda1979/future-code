@@ -20,6 +20,7 @@ import { EMPTY_USAGE } from 'src/services/api/logging.js'
 import stripAnsi from 'strip-ansi'
 import type { Command } from './commands.js'
 import { getSlashCommandToolSkills } from './commands.js'
+import { parkActiveAutoGoal, readAutoGoal } from './commands/goal/auto.js'
 import {
   LOCAL_COMMAND_STDERR_TAG,
   LOCAL_COMMAND_STDOUT_TAG,
@@ -144,6 +145,7 @@ export type QueryEngineConfig = {
   fallbackModel?: string
   thinkingConfig?: ThinkingConfig
   maxTurns?: number
+  standaloneGoal?: boolean
   maxBudgetUsd?: number
   taskBudget?: { total: number }
   jsonSchema?: Record<string, unknown>
@@ -224,6 +226,7 @@ export class QueryEngine {
       verbose = false,
       thinkingConfig,
       maxTurns,
+      standaloneGoal,
       maxBudgetUsd,
       taskBudget,
       canUseTool,
@@ -681,6 +684,7 @@ export class QueryEngine {
       ? countToolCalls(this.mutableMessages, SYNTHETIC_OUTPUT_TOOL_NAME)
       : 0
 
+    const startedGoal = standaloneGoal ? readAutoGoal() : null
     for await (const message of query({
       messages,
       systemPrompt,
@@ -690,6 +694,7 @@ export class QueryEngine {
       toolUseContext: processUserInputContext,
       fallbackModel,
       querySource: 'sdk',
+      standaloneGoal,
       maxTurns,
       taskBudget,
     })) {
@@ -979,6 +984,7 @@ export class QueryEngine {
 
       // Check if USD budget has been exceeded
       if (maxBudgetUsd !== undefined && getTotalCost() >= maxBudgetUsd) {
+        if (startedGoal?.state === 'ACTIVE') parkActiveAutoGoal(`Explicit caller budget reached ($${maxBudgetUsd}).`)
         if (persistSession) {
           if (
             isEnvTruthy(process.env.FUTURE_CODE_EAGER_FLUSH) ||
@@ -1088,7 +1094,8 @@ export class QueryEngine {
       }
     }
 
-    if (!isResultSuccessful(result, lastStopReason)) {
+    const finishedGoal = startedGoal?.state === 'ACTIVE' ? readAutoGoal() : null
+    if (finishedGoal?.state === 'PAUSED' || !isResultSuccessful(result, lastStopReason)) {
       yield {
         type: 'result',
         subtype: 'error_during_execution',
@@ -1118,6 +1125,7 @@ export class QueryEngine {
             ? all.lastIndexOf(errorLogWatermark) + 1
             : 0
           return [
+            ...(finishedGoal?.state === 'PAUSED' && finishedGoal.reason ? [finishedGoal.reason] : []),
             `[ede_diagnostic] result_type=${edeResultType} last_content_type=${edeLastContentType} stop_reason=${lastStopReason}`,
             ...all.slice(start).map(_ => _.error),
           ]
@@ -1203,6 +1211,7 @@ export async function* ask({
   verbose = false,
   thinkingConfig,
   maxTurns,
+  standaloneGoal,
   maxBudgetUsd,
   taskBudget,
   canUseTool,
@@ -1235,6 +1244,7 @@ export async function* ask({
   mcpClients: MCPServerConnection[]
   thinkingConfig?: ThinkingConfig
   maxTurns?: number
+  standaloneGoal?: boolean
   maxBudgetUsd?: number
   taskBudget?: { total: number }
   canUseTool: CanUseToolFn
@@ -1274,6 +1284,7 @@ export async function* ask({
     fallbackModel,
     thinkingConfig,
     maxTurns,
+    standaloneGoal,
     maxBudgetUsd,
     taskBudget,
     jsonSchema,

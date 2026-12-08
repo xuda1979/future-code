@@ -52,3 +52,30 @@ test('receipt history is bounded and a new runtime cannot inherit unverifiable f
   assert.equal(evidence.forGoal(goal)[0]?.id, 'failure-8');
   assert.deepEqual(new GoalFailureEvidence().forGoal(goal), []);
 });
+
+test('verification receipts require a current finished tool result outside goal bookkeeping', () => {
+  const evidence = new GoalFailureEvidence();
+  const bash = (id: string, command: string) => ({ id, name: 'Bash', input: { command } });
+  const success = (id: string) => receipt(id, false, {}, '(Bash completed with no output)');
+  evidence.record(goal, [bash('absent', 'test -f missing.txt'), bash('report', 'printf completed > .future-code/goals/session/goal.md'),
+    bash('echo', 'echo "Verified"'), bash('background', 'node --test suite.js'), bash('verified', 'test -f artifact.txt')], [
+    receipt('absent', true, {}, 'Exit code 1'), success('report'), success('echo'),
+    receipt('background', false, { toolUseResult: { backgroundTaskId: 'active-job' } }, 'Task started'),
+    receipt('verified', false, { toolUseResult: { backgroundTaskId: undefined, interrupted: false } }, ''),
+  ]);
+  assert.deepEqual(evidence.verificationForGoal(goal), ['verified']);
+  evidence.record(goal, [{ id: 'edit', name: 'Edit', input: { file_path: 'artifact.txt' } }], [success('edit')]);
+  assert.deepEqual(evidence.verificationForGoal(goal), [], 'editing the outcome needs a fresh check');
+  evidence.record(goal, [bash('rechecked', 'test -f artifact.txt')], [success('rechecked')]);
+  assert.deepEqual(evidence.verificationForGoal({ ...goal, revision: 2 }), []);
+});
+
+test('a successful retry retires an old infrastructure failure for the same operation', () => {
+  const evidence = new GoalFailureEvidence();
+  const probe = (id: string, command = 'curl https://fixture.invalid/status') => ({ id, name: 'Bash', input: { command } });
+  evidence.record(goal, [probe('failed')], [receipt('failed')]);
+  evidence.record(goal, [probe('other', 'git status')], [receipt('other', false)]);
+  assert.deepEqual(evidence.forGoal(goal), [{ id: 'failed', kind: 'network' }]);
+  evidence.record(goal, [probe('restored')], [receipt('restored', false)]);
+  assert.deepEqual(evidence.forGoal(goal), []);
+});

@@ -173,6 +173,8 @@ test("output styles retain autonomy; children and noninteractive callers cannot 
   assert.equal(isAutoGoalMainThread("repl_main_thread", "child"), false);
   assert.equal(isAutoGoalMainThread("repl_main_thread", undefined, true), false);
   assert.equal(isAutoGoalMainThread("sdk"), false);
+  assert.equal(isAutoGoalMainThread("sdk", undefined, true, true), true);
+  assert.equal(isAutoGoalMainThread("sdk", "worker", true, true), false);
 });
 
 test("implementation failures and incomplete blocker reports keep the goal active", () => fixture(dir => {

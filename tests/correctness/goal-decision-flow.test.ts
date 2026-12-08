@@ -39,7 +39,7 @@ const compiled = stripTypeScriptTypes([
   ' feature, readAutoGoal, checkTokenBudget, getCurrentTurnTokenBudget, getTurnOutputTokens,',
   ' incrementBudgetContinuationCount, logForDebugging, logEvent, budgetTracker, queryChainIdForAnalytics,',
   ' fallbackModel,currentModel,stripSignatureBlocks,createAssistantAPIErrorMessage,goalFailureEvidence,',
-  ' permissionMode,unattendedContinuationForHandoff,hasMainThreadQueuedCommand,getCommandQueueSnapshot} = ctx;',
+  ' permissionMode,unattendedContinuationForHandoff,hasMainThreadQueuedCommand,getCommandQueueSnapshot,noUsableResponse} = ctx;',
   'let {goalToolActivity,autonomyRecoveryModelChanged,unattendedHandoffCorrections} = ctx, goalRecoveryDelay = 0;',
   'let state;',
   'for (let iteration=0; iteration<1; iteration++) {',
@@ -101,8 +101,9 @@ test('the exact routine decision reply produces execution guidance before option
 
 test('genuine closed completion reaches review without spending an optional token target', () => fixture(async cwd => {
   enableAutoGoal('Verify the requested edit', cwd);
-  writeFileSync(join(cwd, '.future-code/goal.md'), '# Verify the requested edit\nStatus: completed\n- [x] Verify the requested edit\n');
-  const run = await flow('The requested edit and checks are complete.');
+  const evidence = successfulVerification('verified-edit');
+  writeFileSync(join(cwd, '.future-code/goal.md'), '# Verify the requested edit\nStatus: completed\nVerification receipt: verified-edit\n- [x] Verify the requested edit\n');
+  const run = await flow('The requested edit and checks are complete.', { goalFailureEvidence: evidence });
   assert.equal(run.result.reason, 'completed');
   assert.equal(readAutoGoal(cwd)?.state, 'REVIEW');
   assert.equal(run.budgetCalls, 0);
@@ -131,10 +132,46 @@ test('a paused objective is never revived by optional token continuation', () =>
 
 test('human quoted handoff text is never attributed to the assistant', () => fixture(async cwd => {
   enableAutoGoal('Verify the requested edit', cwd);
-  writeFileSync(join(cwd, '.future-code/goal.md'), '# Verify the requested edit\nStatus: completed\n');
-  const run = await flow('The quoted unwanted prompt was removed and all requested work is complete.');
+  writeFileSync(join(cwd, '.future-code/goal.md'), '# Verify the requested edit\nStatus: completed\nVerification receipt: fixed\n');
+  const run = await flow('The quoted unwanted prompt was removed and all requested work is complete.', {
+    goalFailureEvidence: successfulVerification('fixed'),
+  });
   assert.equal(readAutoGoal(cwd)?.state, 'REVIEW');
   assert.equal(run.result.reason, 'completed');
+}));
+
+function successfulVerification(id: string) {
+  const evidence = new GoalFailureEvidence();
+  evidence.record(readAutoGoal(), [{ id, name: 'Bash', input: { command: 'node --test regression.test.js' } }], [
+    { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content: 'All tests passed' }] } },
+  ]);
+  return evidence;
+}
+
+test('a fabricated completion stays active even when the model uses no recognizable handoff wording', () => fixture(async cwd => {
+  const goal = 'Implement the requested artifact and verify the result';
+  enableAutoGoal(goal, cwd);
+  const path = join(cwd, '.future-code/goal.md');
+  writeFileSync(path, `# ${goal}\nStatus: completed\nVerification receipt: invented\n## Milestones\n- [x] Reviewed initial files\n`);
+  const evidence = successfulVerification('actual');
+  const run = await flow('The initial inspection has finished.', { goalFailureEvidence: evidence });
+  assert.equal(run.result.reason, 'test-observed-continuation');
+  assert.match(run.result.state.messages.at(-1).content, /current, successful verification receipt/);
+  assert.equal(readAutoGoal(cwd)?.state, 'ACTIVE');
+  writeFileSync(path, `# ${goal}\nStatus: completed\nVerification receipt: actual\n## Milestones\n- [x] Verified the requested artifact\n`);
+  await flow('Verified the requested artifact.', { goalFailureEvidence: evidence });
+  assert.equal(readAutoGoal(cwd)?.state, 'REVIEW');
+}));
+
+test('a usable provider connection with empty model replies stays in the same objective', () => fixture(async cwd => {
+  enableAutoGoal('Create fixture-proof.txt', cwd);
+  for (const delay of [0, 0, 0, 1000, 2000]) {
+    const run = await flow('', { noUsableResponse: true });
+    assert.equal(run.result.reason, 'test-observed-continuation');
+    assert.equal(run.result.goalRecoveryDelay, delay);
+    assert.match(run.result.state.messages.at(-1).content, /no usable result/);
+    assert.equal(readAutoGoal(cwd)?.state, 'ACTIVE');
+  }
 }));
 
 test('caller turn ceilings still win over a requested routine handoff correction', () => fixture(async cwd => {
@@ -187,7 +224,7 @@ const questionEnd = source.indexOf('    if (tracking?.compacted)', questionStart
 assert.ok(questionStart > 0 && questionEnd > questionStart);
 const questionCompiled = stripTypeScriptTypes([
   'async function* execute(ctx: any) {',
-  'const {hasAutonomyQuestionRejection,toolUseBlocks,toolResults,mainGoalThread,hasMainThreadQueuedCommand,',
+  'const {hasAutonomyQuestionRejection,toolUseBlocks,toolResults,mainGoalThread,goalYieldsToQueue,hasMainThreadQueuedCommand,',
   ' getCommandQueueSnapshot,decideAutoGoalContinuation,maxTurns,turnCount,autoGoalPolicy,createSystemMessage,',
   ' createUserMessage,createAssistantAPIErrorMessage,fallbackModel,currentModel,toolUseContext,stripSignatureBlocks,assistantMessages,goalFailureEvidence,readAutoGoal,filterHandoffs} = ctx;',
   'let {goalToolActivity,rejectedAutonomyQuestions,autonomyRecoveryModelChanged,messagesForQuery} = ctx, goalRecoveryDelay = 0;',
@@ -203,7 +240,7 @@ async function questionFlow(extra: Record<string, unknown> = {}) {
     toolResults: [{ type: 'user', message: { content: [
       { type: 'tool_result', tool_use_id: 'question', is_error: true, content: AUTONOMY_QUESTION_REDIRECT_MARKER },
     ] } }],
-    mainGoalThread: true, hasMainThreadQueuedCommand: () => false, getCommandQueueSnapshot: () => [],
+    mainGoalThread: true, goalYieldsToQueue: true, hasMainThreadQueuedCommand: () => false, getCommandQueueSnapshot: () => [],
     decideAutoGoalContinuation, maxTurns: undefined, turnCount: 1, autoGoalPolicy: 'stable policy',
     createSystemMessage: (content: string) => ({ type: 'system', content }),
     createUserMessage: (value: any) => ({ type: 'user', ...value }),

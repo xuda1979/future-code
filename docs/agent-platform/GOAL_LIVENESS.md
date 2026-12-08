@@ -87,13 +87,21 @@ target; a valid local setting takes precedence over the remote override.
 disables this optimization when provisioning a conversation. The budget is
 a target, not a reason to discard evidence or alter a previously cached prefix.
 
-Model-declared completion requests REVIEW. Open milestones and incomplete
-implementation keep the goal active. The terminal redirects decision dialogs
+Completing an operational goal requires a successful verification tool result
+for the current objective. Record its tool-use ID as `Verification receipt:`
+beside `Status: completed`. An open milestone, failed or background check,
+or completion report without a matching receipt keeps the goal active. The
+report requests REVIEW for the verified work. The terminal redirects decision dialogs
 and suppresses routine authorization requests during unattended goals. After
 two corrections it changes recovery strategy. A configured `--fallback-model`
 can take over in the interactive CLI. Repeated handoffs keep the goal active
 with retry delays that grow to 30 seconds. An operator pause or queued input
 can interrupt the delay.
+
+Ordinary `future-code --print` commands run actionable objectives through the
+same goal loop. Empty replies from an available model trigger automatic
+recovery. Reopening an interactive session restarts its saved active goal
+after queued input is handled. A configured pause or turn limit takes priority.
 
 For model-reported hardware, network, or model API failures, the terminal
 can pause an objective when the current goal report cites a matching tool
@@ -146,7 +154,7 @@ An unfinished root objective survives follow-up subtasks and corrections, even w
 3. **Binds reports and milestones to the objective**: the report H1 must identify the active objective; a mention in its body or `Supersedes` field is insufficient. A different report cannot request completion/review or supply the next milestone. At continuation, any mismatched report is archived and repaired, including entirely unrelated objectives.
 4. **Preserves mid-flight steering constraints**: follow-up instructions, ordinary corrections and negative constraints are persisted without replacing the root objective or resetting an active continuation budget. Up to 64 distinct notes are retained; exceeding the count or serialized-state bound raises an error before changing durable state instead of silently evicting earlier instructions.
 5. **Anchors each model request after compaction**: an ephemeral `[Host Current Objective]` includes current root authority, steering, pause/review state and the matching unverified milestone frontier. It is read from durable state outside cached system/user context and is never appended to the saved transcript. Compaction summaries separately preserve the active objective and distinguish superseded history.
-6. **Audits self-recoverable blocker reports**: `goalFileOutcome` rejects blocker reports that ask the human to type `continue`/`resume`, provide placeholder recovery (`none`/`n/a`), or describe purely local code/test/build/refactor tasks without a genuine external dependency (`hardware`, `network`, `provider`, `credentials`, `permissions`, `resources`, `external_dependency`). Active goals also keep persistent stream-stall recovery enabled so transient provider stalls do not prematurely pause unattended work.
+6. **Audits self-recoverable blocker reports**. `goalFileOutcome` requires observed hardware, network, or model API failure evidence. A successful retry retires the earlier failure receipt for that operation. Active goals also keep persistent stream-stall recovery enabled.
 7. **Adapts across short- and long-term projects**: `classifyGoalHorizon` selects sprint or milestone guidance. Checkpoint-change detection hashes contents, while blocker acknowledgment retains write identity so a fresh identical failure is still considered. An unchanged checkpoint is advisory: it cannot justify interrupting useful reasoning or a healthy running job. Repeating the same failed action without evidence still calls for diagnosis and a changed approach.
 8. **Supports supervised Swarm objective supersession**: `superviseSwarm` and `swarm/cli.ts supervise --supersede` allow replacing an unfinished objective's goal and task plan in-place once external jobs are reconciled, recording a new revision and `objective.superseded` event while keeping completed objectives immutable.
 

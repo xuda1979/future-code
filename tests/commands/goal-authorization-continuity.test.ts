@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { decideAutoGoalContinuation, enableAutoGoal, pauseAutoGoal, readAutoGoal,
+import { decideAutoGoalContinuation, enableAutoGoal, parkActiveAutoGoal, pauseAutoGoal, readAutoGoal, recoverSavedAutoGoal,
   shouldPauseGoalAfterTerminal } from '../../src/commands/goal/auto.ts';
 import { isRoutineDecisionHandoff } from '../../src/harness/autonomyPolicy.ts';
 
@@ -15,6 +15,38 @@ const next = (cwd: string, extra: Record<string, unknown> = {}) => decideAutoGoa
   cwd, mainThread: true, withinTurnBudget: true, promptFormat: 'delta', ...extra,
 });
 const handoff = 'I need your authorization to keep working.';
+
+test('reopening a former silent-response pause preserves work and caller limits', () => fixture(cwd => {
+  enableAutoGoal('Complete both already authorized steps', cwd, 3);
+  next(cwd);
+  parkActiveAutoGoal('Model returned two empty responses; inspect provider and retry deliberately.', cwd);
+  const recovered = recoverSavedAutoGoal(readAutoGoal(cwd), cwd)!;
+  assert.equal(recovered.state, 'ACTIVE');
+  assert.equal(recovered.continuations, 1);
+  assert.equal(recovered.totalContinuations, 1);
+  assert.equal(recovered.maxContinuations, 3);
+  pauseAutoGoal(cwd);
+  assert.equal(recoverSavedAutoGoal(readAutoGoal(cwd), cwd)?.state, 'PAUSED');
+  enableAutoGoal('Complete both already authorized steps', cwd);
+  parkActiveAutoGoal('Provider unavailable', cwd);
+  assert.equal(recoverSavedAutoGoal(readAutoGoal(cwd), cwd)?.state, 'PAUSED');
+}));
+
+test('reopening a stale review restores work only when the current report shows work remaining', () => fixture(cwd => {
+  const goal = 'Complete the verified workflow';
+  const report = join(cwd, '.future-code/goal.md');
+  enableAutoGoal(goal, cwd, 4);
+  next(cwd);
+  writeFileSync(report, `# ${goal}\nStatus: completed\n`);
+  assert.equal(next(cwd).kind, 'BLOCKED');
+  assert.equal(recoverSavedAutoGoal(readAutoGoal(cwd), cwd)?.state, 'REVIEW');
+  writeFileSync(report, `# ${goal}\nStatus: completed\n## Milestones\n- [ ] Verify final result\n`);
+  const recovered = recoverSavedAutoGoal(readAutoGoal(cwd), cwd)!;
+  assert.equal(recovered.state, 'ACTIVE');
+  assert.equal(recovered.continuations, 1);
+  assert.equal(recovered.maxContinuations, 4);
+  assert.equal(next(cwd).kind, 'CONTINUE');
+}));
 
 for (const text of [handoff, 'I cannot continue without your approval.',
   'If you want me to continue, please confirm.', 'Once you authorize me, I will resume the existing work.',

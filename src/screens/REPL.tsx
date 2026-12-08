@@ -34,8 +34,8 @@ import { asSessionId, asAgentId } from '../types/ids.js';
 import { logForDebugging } from '../utils/debug.js';
 import { QueryGuard } from '../utils/QueryGuard.js';
 import { waitForForegroundPreparation } from '../utils/foregroundPreparation.js';
-import { parkActiveAutoGoal, readAutoGoal, resumeAutoGoalFromInput } from '../commands/goal/auto.js';
-import { runWithAutoGoalSession } from '../utils/autoGoalSession.js';
+import { parkActiveAutoGoal, readAutoGoal, recoverSavedAutoGoal, resumeAutoGoalFromInput } from '../commands/goal/auto.js';
+import { isAutoGoalBackgroundTurn, runWithAutoGoalSession } from '../utils/autoGoalSession.js';
 import { isEnvTruthy } from '../utils/envUtils.js';
 import { formatTokens, truncateToWidth } from '../utils/format.js';
 import { consumeEarlyInput } from '../utils/earlyInput.js';
@@ -1189,6 +1189,7 @@ export function REPL({
   }, [setToolUseConfirmQueue]);
   const [messages, rawSetMessages] = useState<MessageType[]>(initialMessages ?? []);
   const messagesRef = useRef(messages);
+  const goalWakeSession = useRef(initialMessages?.length ? getSessionId() : null);
   // Stores the willowMode variant that was shown (or false if no hint shown).
   // Captured at hint_shown time so hint_converted telemetry reports the same
   // variant — the GrowthBook value shouldn't change mid-session, but reading
@@ -1948,6 +1949,7 @@ export function REPL({
       // Reset messages to the provided initial messages
       // Use a callback to ensure we're not dependent on stale state
       setMessages(() => messages);
+      goalWakeSession.current = getSessionId();
 
       // Clear any active tool JSX
       setToolJSX(null);
@@ -3038,6 +3040,11 @@ export function REPL({
       // running→idle. Returns false if a newer query owns the guard
       // (cancel+resubmit race where the stale finally fires as a microtask).
       if (queryGuard.end(thisGeneration)) {
+        // A query can yield to local commands, which need not call the model.
+        // The foreground pump owns the next turn if that goal is still active.
+        if (shouldQuery && (!abortController.signal.aborted || abortController.signal.reason === 'interrupt')) {
+          goalWakeSession.current = getSessionId();
+        }
         setLastQueryCompletionTime(Date.now());
         skipIdleCheckRef.current = false;
         // Always reset loading state in finally - this ensures cleanup even
@@ -4010,7 +4017,23 @@ export function REPL({
     executeQueuedInput,
     hasActiveLocalJsxUI: isShowingLocalJSXCommand,
     queryGuard,
-    onError: reportRequestError
+    onError: reportRequestError,
+    resumeGoal: {
+      ready: () => runWithAutoGoalSession(() => {
+        if (goalWakeSession.current !== getSessionId() || disabled || isRemoteSession || directConnectConfig ||
+          isAutoGoalBackgroundTurn() || store.getState().initialMessage || store.getState().toolPermissionContext.mode === 'plan') return false;
+        const goal = recoverSavedAutoGoal(readAutoGoal());
+        if (goal?.state === 'ACTIVE' && !(goal.userQuestions && interactivePromptsEnabled())) return true;
+        goalWakeSession.current = null;
+        return false;
+      }, true),
+      dispatch: () => {
+        goalWakeSession.current = null;
+        const controller = createAbortController();
+        setAbortController(controller);
+        return onQuery([], controller, true, [], mainLoopModel);
+      }
+    }
   });
 
   // We'll use the global lastInteractionTime from state.ts
