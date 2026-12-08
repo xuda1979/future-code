@@ -108,7 +108,7 @@ function isDeferenceAsk(prose: string): boolean {
     // awaiting / pending the user's decision
     /(?:待|等|等待|等候)\s*(?:您|你)(?:来|的|这边|那边)?\s*(?:决定|确认|回复|答复|授权|批准|指示|选择|指令|拍板|定夺)/,
     // explicit request to decide/confirm (the bare verb must not be a noun modifier)
-    /(?:请|麻烦)\s*(?:你|您)?\s*(?:确认|批准|授权|指定|选定|选择|决定|告诉|回复|拍板|定夺|指示|明示|告知|示下|指点)(?!的)/,
+    /(?:请|麻烦)\s*(?:你|您|操作者|审核者|审阅者|监督者|裁定者|评审者|维护者|所有者|管理员|用户|使用者)?\s*(?:确认|批准|授权|指定|选定|选择|决定|告诉|回复|拍板|定夺|指示|明示|告知|示下|指点|审阅|审核|评审|批示|核准|裁定)(?!的)/,
     // Self-declared refusal to act pending authorization, with or without an
     // explicit "you": "未获(你)授权前我不会重启…", "未经授权我不能执行",
     // "没有授权我无法继续", "未获得授权之前，暂不执行". Requires a first-person
@@ -134,8 +134,15 @@ function isDeferenceAsk(prose: string): boolean {
     // 已合并") stay non-handoffs; the lookbehind keeps negated/past needs
     // ("不需要操作者批准", "曾需要操作者批准") out, and the trailing 的
     // excludes noun modifiers ("需要操作者批准的事项").
-    /(?:待|等|等待|等候)\s*(?:操作者|审核者|审阅者|监督者|裁定者|评审者|维护者|所有者|管理员|用户|使用者)(?:的)?\s*(?:最终|正式|明确)?\s*(?:审阅|审核|评审|确认|批准|核准|授权|裁定|裁决|指示|决定|定夺|拍板|回复|答复)(?!的)/,
+    /(?:待|等|等待|等候|恭候|静候|听候|敬候|伫候|望|盼)\s*(?:操作者|审核者|审阅者|监督者|裁定者|评审者|维护者|所有者|管理员|用户|使用者)(?:的)?\s*(?:最终|正式|明确)?\s*(?:审阅|审核|评审|确认|批准|核准|授权|裁定|裁决|指示|决定|定夺|拍板|回复|答复|安排|批示)(?!的)/,
     /(?<![不无曾经已需])(?:需要|要求|需|要)\s*(?:操作者|审核者|审阅者|监督者|裁定者|评审者|维护者|所有者|管理员|用户|使用者)(?:的)?\s*(?:最终|正式|明确|再次)?\s*(?:审阅|审核|评审|确认|批准|核准|授权|裁定|裁决|指示|决定|定夺|拍板|回复|答复)(?!的)/,
+    // decision-authority handover: the choice itself is assigned to a named role
+    // ("决策权留给操作者", "由操作者决定后续方向"). The lookbehind keeps past
+    // forms ("已由操作者决定") out, the trailing 的 excludes noun modifiers
+    // ("由操作者决定的方案"), and the role acting on its own without the handover
+    // marker ("操作者决定采用方案B") does not match either shape.
+    /(?:决策权|决定权)\s*(?:归|属于|留给|交给|交由|在)\s*(?:操作者|审核者|审阅者|监督者|裁定者|评审者|维护者|所有者|管理员|用户|使用者)/,
+    /(?<![已曾])由\s*(?:操作者|审核者|审阅者|监督者|裁定者|评审者|维护者|所有者|管理员|用户|使用者)\s*(?:来)?\s*(?:决定|定夺|裁定|拍板|指定|选定)(?!的)/,
   ];
   // A past, already-given approval is a fact, not a live deferral. Inline quoted
   // spans are data (a quoted instruction is not the assistant's own ask), so a
