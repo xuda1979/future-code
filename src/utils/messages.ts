@@ -4582,6 +4582,25 @@ export function createMicrocompactBoundaryMessage(
   }
 }
 
+/**
+ * SDK `APIError.message` is inherited from `Error`, so it is own-but-
+ * non-enumerable and silently dropped by `JSON.stringify`. Persisted
+ * `api_error` records in the session JSONL then lose the diagnostic reason,
+ * and on resume `formatAPIError` can only fall back to "API error (status
+ * unknown)" — losing *why* a retry happened,
+ * which is exactly the signal needed to diagnose multi-hour/day provider
+ * outages. Re-define `message` as enumerable so it round-trips. The property
+ * descriptor is preserved (writable/configurable) and `instanceof`/`status`/
+ * `cause` are untouched.
+ */
+function withEnumerableMessage<T extends APIError>(error: T): T {
+  const descriptor = Object.getOwnPropertyDescriptor(error, 'message')
+  if (descriptor && !descriptor.enumerable) {
+    Object.defineProperty(error, 'message', { ...descriptor, enumerable: true })
+  }
+  return error
+}
+
 export function createSystemAPIErrorMessage(
   error: APIError,
   retryInMs: number,
@@ -4593,7 +4612,7 @@ export function createSystemAPIErrorMessage(
     subtype: 'api_error',
     level: 'error',
     cause: error.cause instanceof Error ? error.cause : undefined,
-    error,
+    error: withEnumerableMessage(error),
     retryInMs,
     retryAttempt,
     maxRetries,

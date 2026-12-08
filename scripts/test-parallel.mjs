@@ -54,6 +54,9 @@ const LANES = [
   // Mirrors CI: retry-resilience.test.ts requires the retry-isolation.ts
   // preload (it stubs sleep so 30s heartbeat tests fit the 5s timeout).
   { id: "api",         runner: "bun",  args: ["test", "--preload", "./tests/api/retry-isolation.ts", "./tests/api/retry-resilience.test.ts"], heavy: false },
+  // Exercises the REAL src/utils/messages.ts (api-error JSON round-trip); the
+  // `api` lane stubs that module via its preload, so it needs its own lane.
+  { id: "api-serialization", runner: "bun", args: ["test", "tests/api/api-error-serialization.test.ts"], heavy: false },
   { id: "hact",        runner: "bun",  args: ["test", "tests/hact"],                    heavy: true },
   { id: "retirement",  runner: "bun",  args: ["test", "tests/retirement"],              heavy: true },
 
