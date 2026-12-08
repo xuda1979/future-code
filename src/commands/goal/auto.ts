@@ -373,13 +373,30 @@ export function nextOpenMilestone(milestones: GoalMilestone[]): GoalMilestone | 
   return milestones.find(m => !m.done) ?? null;
 }
 
+/** Remove milestone-ledger checkbox lines before a binding comparison. An
+ * inline objective that carries its own `- [ ]` ledger must stay bound after
+ * the model ticks a box and appends evidence to that line; otherwise the
+ * host's milestone frontier goes dead the moment the first milestone
+ * completes. The durable objective prose still has to match verbatim — only
+ * the evolving ledger lines are excluded. */
+function stripLedgerForBinding(text: string): string {
+  return text
+    .split(/\r?\n/)
+    .filter(line => !/^\s*(?:[-*+]|\d+\.)\s+\[[ xX]\]\s/.test(line))
+    .join("\n");
+}
+
+function normalizeForBinding(text: string): string {
+  return normalizeGoalText(stripLedgerForBinding(text));
+}
+
 function goalMatchesReport(reportText: string, goal: string): boolean {
   // A mention in "Supersedes", notes, or a different goal's body is not a
   // binding. Multi-line objectives retain their first line as the H1, with
   // the remaining objective text immediately below it.
   const heading = extractGoalHeading(reportText);
-  return heading !== null && normalizeGoalText(heading) === normalizeGoalText(goal.split(/\r?\n/)[0]!) &&
-    normalizeGoalText(reportText).includes(normalizeGoalText(goal));
+  return heading !== null && normalizeForBinding(heading) === normalizeForBinding(goal.split(/\r?\n/)[0]!) &&
+    normalizeForBinding(reportText).includes(normalizeForBinding(goal));
 }
 
 function syncGoalMarkdownFile(
