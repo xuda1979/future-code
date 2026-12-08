@@ -1,5 +1,6 @@
 import { AUTO_GOAL_EXECUTION_POLICY, autoGoalReportPath, classifyGoalHorizon, formatGoalRequestAnchor, readAutoGoal } from "./auto.ts";
 import { actionFocusReview } from "./actionFocus.ts";
+import { discoverInstructionFiles, embeddedInstructions, formatInstructionFiles } from "./instructionFiles.ts";
 import { formatGoalWorkState } from "./workState.ts";
 
 // Structural subset keeps this projection testable without UI/SDK imports.
@@ -59,8 +60,17 @@ export function appendGoalRequestAnchor<T extends ContextMessage>(messages: T[],
   if (!state) return messages;
   const review = state.state === "ACTIVE" ? actionFocusReview(messages, autoGoalReportPath(cwd), cwd) : null;
   const work = formatGoalWorkState(state, autoGoalReportPath(cwd), classifyGoalHorizon(state.goal, state.horizon) === "long");
+  // Repo-local AGENT*.md are project instructions for every request under this
+  // goal. Files already embedded verbatim in the /goal human prompt are skipped
+  // here; any changed or newly added file is attached fresh, never stored in
+  // the transcript.
+  const instructions = formatInstructionFiles(
+    discoverInstructionFiles(cwd),
+    embeddedInstructions(messages as readonly { type: string; isMeta?: boolean; message?: unknown }[]),
+  );
   return [
     ...(state.state === "ACTIVE" && options.executionPolicy ? [options.makeMessage(options.executionPolicy)] : []),
+    ...(instructions ? [options.makeMessage(instructions)] : []),
     ...messages,
     options.makeMessage([formatGoalRequestAnchor(state, cwd), work, review].filter(Boolean).join("\n")),
   ];

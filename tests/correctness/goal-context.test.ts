@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appendGoalRequestAnchor, compactGoalContinuations } from "../../src/commands/goal/context.ts";
@@ -101,6 +101,52 @@ test("long-run request payload drops repeated host text without dropping outcome
   assert.deepEqual(projected.filter(message => !message.isMeta), messages.filter(message => !message.isMeta));
   assert.ok(JSON.stringify(projected).length < JSON.stringify(messages).length / 4);
   assert.equal(messages.length, 96);
+}));
+
+test("repo-local AGENT*.md instruction files are attached fresh to every active-goal request", () => fixture(cwd => {
+  writeFileSync(join(cwd, "AGENT_INSTRUCTIONS_v2.md"), "# Agent rules\nAlways tick evidence.\n");
+  writeFileSync(join(cwd, "agent.md"), "second file\n");
+  writeFileSync(join(cwd, "notes.md"), "not an instruction file\n");
+  enableAutoGoal("Train the quantum model", cwd);
+  const history: Message[] = [{ type: "user", message: { content: "hello" } }];
+  const snapshot = structuredClone(history);
+  const projected = view(history, cwd);
+  assert.equal(projected.length, 3);
+  assert.match(projected[0]!.message!.content, /AGENT_INSTRUCTIONS_v2\.md/);
+  assert.match(projected[0]!.message!.content, /Always tick evidence/);
+  assert.match(projected[0]!.message!.content, /agent\.md/);
+  assert.doesNotMatch(projected[0]!.message!.content, /not an instruction file/);
+  assert.deepEqual(history, snapshot, "instruction files stay out of the durable transcript");
+  // Edits take effect on the next request without a restart.
+  writeFileSync(join(cwd, "AGENT_INSTRUCTIONS_v2.md"), "updated rule\n");
+  assert.match(view(history, cwd)[0]!.message!.content, /updated rule/);
+}));
+
+test("file content embedded verbatim in a human /goal message is not attached twice, but an edit is", () => fixture(cwd => {
+  const body = "# Agent rules\nAlways tick evidence.\n";
+  writeFileSync(join(cwd, "AGENT_INSTRUCTIONS_v2.md"), body);
+  enableAutoGoal("Train the quantum model", cwd);
+  const goalPrompt = { type: "user", message: { content:
+    `/goal ...\n\n===== AGENT_INSTRUCTIONS_v2.md =====\n${body.replace(/\s+$/, "")}\n\n` } };
+  const projected = view([goalPrompt], cwd);
+  assert.equal(projected.length, 2, "no duplicate attachment when the file is already in the human prompt");
+  assert.equal(projected[0], goalPrompt);
+  // An edit to the file is attached fresh, so the model never runs on stale rules.
+  writeFileSync(join(cwd, "AGENT_INSTRUCTIONS_v2.md"), "changed rule\n");
+  const after = view([goalPrompt], cwd);
+  assert.equal(after.length, 3);
+  assert.match(after[0]!.message!.content, /changed rule/);
+}));
+
+test("instruction files are read at the goal's working directory, not the process cwd", () => fixture(cwd => {
+  const nested = join(cwd, "project");
+  mkdirSync(nested);
+  writeFileSync(join(nested, "AGENTS.md"), "nested rule\n");
+  enableAutoGoal("Repair scheduler", cwd);
+  const text = view([], cwd)[0]!.message!.content;
+  assert.doesNotMatch(text, /nested rule/, "discovery is non-recursive");
+  enableAutoGoal("Repair scheduler elsewhere", nested);
+  assert.match(view([], nested)[0]!.message!.content, /nested rule/);
 }));
 
 test("production query uses the fresh anchor for both the hard-limit check and model request after compaction", () => {

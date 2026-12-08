@@ -114,6 +114,13 @@ test("goal command getPromptForCommand handles special characters in goal", asyn
   assert.ok(prompt.includes("Fix bug #123 in src/index.ts (urgent!)"));
 });
 
+test("/goal embeds repo-local AGENT*.md content in the prompt", async () => goalDirectory(async () => {
+  writeFileSync(join(process.cwd(), "AGENT_INSTRUCTIONS_v2.md"), "# Agent rules\nAlways cite evidence.\n");
+  const prompt = await promptText(goal, "/goal develop according to AGENT*.md");
+  assert.ok(prompt.includes("AGENT_INSTRUCTIONS_v2.md"), "prompt must name the discovered file");
+  assert.ok(prompt.includes("Always cite evidence."), "prompt must carry the file body");
+}));
+
 test("goal prompt includes anti-refusal safeguard for post-completion", async () => {
   const prompt = await promptText(goal, "some goal");
   assert.ok(prompt.includes("does NOT end the session"), "goal prompt must tell assistant not to end session on completion");
