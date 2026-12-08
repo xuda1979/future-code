@@ -64,10 +64,14 @@ provider failure retains the actual error in durable goal state and returns
 an error outcome. Long-running tools/jobs are not cancelled merely for being
 quiet; their own deadlines and durable supervision remain authoritative.
 
-Active interactive goals use a 64000-token working-context target for proactive
-compaction, bounded by the existing provider/output-reserve threshold. Set
-`FUTURE_CODE_WORKING_CONTEXT_TOKENS` to 16000–1000000 to tune the target. Existing
-compaction-disable settings and smaller thresholds take precedence. Ordinary
+Active interactive goals use a window-scaled working-context target for proactive
+compaction: 80% of the provider's working window, floored at 64000 tokens and
+never above the existing provider/output-reserve threshold. A flat 64000-token
+cap compacted large-window models far too early (e.g. ~38% of a 167000-token
+window); scaling defers compaction until real headroom is consumed while keeping
+small-window behavior unchanged. Set `FUTURE_CODE_WORKING_CONTEXT_TOKENS` to
+16000–1000000 to pin an explicit target. Existing compaction-disable settings and
+smaller thresholds take precedence. Ordinary
 conversations, short contexts and noninteractive agents retain their previous
 thresholds. Retirement uses the existing summary, transcript and restore
 pipeline; it does not delete evidence or alter acceptance checks.
