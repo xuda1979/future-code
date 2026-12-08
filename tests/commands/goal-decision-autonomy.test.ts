@@ -179,6 +179,22 @@ for (const wired of [
   'Awaiting your formal authorization for the run.',
   'Awaiting your explicit authorization. To proceed, reply with "go".',
   'To proceed, reply with:\n 1. Route confirm for Qwen2.5-14B, or grant an override.\n 2. "go" — and I\'ll expand the corpus and launch round 1 training.',
+  // Deferral to a named zh human role (操作者/审核者/监督者…) rather than 你/您.
+  // A real quantum-gpt2 session parked with "待操作者审阅后指示新方向。" — the
+  // zh patterns previously covered only 您/你, so the handoff escaped and the
+  // goal was parked in REVIEW. Each requires a live-deferral prefix (待/等 or
+  // 需要) next to the role noun; classified by the structural deference pass.
+  '目标报告已写入 `goal.md`（Status: completed），待操作者审阅后指示新方向。',
+  '新立项决策待操作者裁定。',
+  '待操作者审阅后指示新方向。',
+  '待操作者审阅。',
+  '新方向待操作者指示。',
+  '该决定需操作者批准。',
+  '待监督者审阅后继续。',
+  '需要操作者批准后才能合并。',
+  '等待审核者确认。',
+  '等待维护者审阅。',
+  '需管理员批准后才能执行。',
 ]) {
   test('real session-log handoff is recognized: ' + wired, () => {
     assert.equal(isRoutineDecisionHandoff(wired), true, wired);
@@ -214,6 +230,13 @@ for (const declarative of [
   '指示文件位于 config 目录。',
   '未获授权不可外传。',
   '根据指示继续执行。',
+  // zh operator-role negative controls: a past approval, an artifact mention and
+  // a negated requirement are facts, not a live deferral to the named role.
+  '操作者手册已更新。',
+  '该操作曾由操作者批准。',
+  '操作者审阅过的代码已合并。',
+  '不需要操作者批准。',
+  '操作者的确认流程写在了文档里。',
   // "reply with" that requests data, not an approval token, is not a handoff.
   'Please reply with your order number and I will look up the record.',
   'Reply with the failing test output so I can diagnose the regression.',

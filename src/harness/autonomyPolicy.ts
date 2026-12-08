@@ -125,6 +125,17 @@ function isDeferenceAsk(prose: string): boolean {
     /(?:还是|或者).{0,40}(?:哪个|哪一个|哪一种)/,
     // the user's decision/authorization is the gating factor
     /(?:你|您)(?:的)?\s*(?:决定|确认|授权|批准|指令|指示|回复|答复|拍板|定夺)/,
+    // Deferral to a named human role rather than 你/您 — the zh counterpart of
+    // the English operator patterns above: "待操作者审阅后指示新方向",
+    // "等待审核者确认", "新立项决策待操作者裁定", "该决定需操作者批准",
+    // "需要操作者批准后才能合并". Requires a live-deferral prefix (待/等 or
+    // 需要/要求) directly before the role noun, so past facts ("该操作曾由操作
+    // 者批准") and artifact mentions ("操作者手册已更新", "操作者审阅过的代码
+    // 已合并") stay non-handoffs; the lookbehind keeps negated/past needs
+    // ("不需要操作者批准", "曾需要操作者批准") out, and the trailing 的
+    // excludes noun modifiers ("需要操作者批准的事项").
+    /(?:待|等|等待|等候)\s*(?:操作者|审核者|审阅者|监督者|裁定者|评审者|维护者|所有者|管理员|用户|使用者)(?:的)?\s*(?:最终|正式|明确)?\s*(?:审阅|审核|评审|确认|批准|核准|授权|裁定|裁决|指示|决定|定夺|拍板|回复|答复)(?!的)/,
+    /(?<![不无曾经已需])(?:需要|要求|需|要)\s*(?:操作者|审核者|审阅者|监督者|裁定者|评审者|维护者|所有者|管理员|用户|使用者)(?:的)?\s*(?:最终|正式|明确|再次)?\s*(?:审阅|审核|评审|确认|批准|核准|授权|裁定|裁决|指示|决定|定夺|拍板|回复|答复)(?!的)/,
   ];
   // A past, already-given approval is a fact, not a live deferral. Inline quoted
   // spans are data (a quoted instruction is not the assistant's own ask), so a
