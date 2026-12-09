@@ -53,6 +53,11 @@ export function isEnvName(value: unknown): value is EnvName {
 /** Resolve a validated env spec or throw a model-readable error. */
 export function requireEnv(name: unknown): EnvSpec {
   if (!isEnvName(name)) {
+    if (name === undefined || name === null || name === "") {
+      throw new Error(
+        `environment is required: pass env as one of ${ENV_NAMES.join(", ")}`,
+      );
+    }
     throw new Error(
       `unknown environment ${JSON.stringify(name)}; expected one of ${ENV_NAMES.join(", ")}`,
     );

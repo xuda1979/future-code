@@ -74,6 +74,12 @@ test("env registry: ASI1/2/3/4 exposed, ids/ports match the daemon table", () =>
   assert.ok(isEnvName("ASI4"));
   assert.ok(!isEnvName("AI"));
   assert.throws(() => requireEnv("AI"), /unknown environment/);
+  // a MISSING env must not read as "unknown environment undefined" — the model
+  // retried that mistake for ~14min in session d11f4a23 because the message
+  // gave no missing-parameter hint
+  assert.throws(() => requireEnv(undefined), /environment is required/);
+  assert.throws(() => requireEnv(null), /environment is required/);
+  assert.throws(() => requireEnv(""), /environment is required/);
 });
 
 test("command builders quote exactly once and are POSIX-safe", () => {
