@@ -478,6 +478,22 @@ async function handle(msg) {
 const rl = readline.createInterface({ input: process.stdin });
 let inflight = 0;
 let closing = false;
+// The page + channels ws are a SINGLE serial resource ("serial execs" per the
+// installClient comment) but every 'line' used to dispatch handle() concurrently.
+// Two concurrent execs through a COLD worker then BOTH pass K.open()'s
+// `if (!K.kernelId)` before either awaits — both create a kernel, the loser is
+// orphaned (never connected, never dropped), and repeated cold races fill the
+// server kernel cap → "kernel create failed after retries" → ~27s shell
+// fallback. Chain every handle() so one message completes before the next runs.
+let queue = Promise.resolve();
+
+function enqueue(msg) {
+  const run = queue.then(() => handle(msg));
+  // Keep the chain alive across failures: a rejected run must not stall later
+  // messages (the caller still gets the error via the returned promise).
+  queue = run.catch(() => {});
+  return run;
+}
 
 function maybeExit() {
   if (closing && inflight === 0) exitNow();
@@ -493,7 +509,12 @@ rl.on('line', (line) => {
   try { msg = JSON.parse(line); } catch { return; }
   const id = msg.id;
   inflight++;
-  handle(msg)
+  // 'drop' must bypass the serial chain: it is the parent's shutdown/cleanup op
+  // and the parent hard-kills us ~3s after sending it, so waiting behind a long
+  // exec would orphan this kernel. Running it concurrently only deletes a kernel
+  // we already own — the same behavior as before serialization.
+  const run = msg.op === 'drop' ? handle(msg) : enqueue(msg);
+  run
     .then((res) => process.stdout.write(JSON.stringify(Object.assign({ id }, res)) + '\n'))
     .catch((e) => process.stdout.write(JSON.stringify({ id, ok: false, error: e && e.message ? e.message : String(e) }) + '\n'))
     .finally(() => { inflight--; maybeExit(); });
