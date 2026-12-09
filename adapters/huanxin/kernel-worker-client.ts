@@ -35,6 +35,9 @@ function workerScriptPath(): string {
 interface Pending {
   resolve: (r: WorkerExecResult) => void;
   timer: ReturnType<typeof setTimeout>;
+  /** The worker's own answering bound for this op (wrap = max(30s, T+15s)),
+   *  i.e. how long it may legitimately hold the serial queue. */
+  wrapMs: number;
 }
 
 class EnvWorker {
@@ -146,10 +149,32 @@ class EnvWorker {
   private request(
     msg: Record<string, unknown>,
     hardCapMs: number,
+    wrapMs: number,
   ): Promise<WorkerExecResult> {
     const child = this.ensureChild();
     const id = this.nextId++;
     return new Promise<WorkerExecResult>((resolve) => {
+      // The worker serves exec messages SERIALLY (one page = one exec; see the
+      // worker's enqueue chain), so any request already pending on this child
+      // delays this one's service by up to its OWN answering bound (wrap =
+      // max(30s, T+15s), mirrored from kernel-worker.cjs doExec). A write-time
+      // deadline of just hardCapMs would fire on a HEALTHY-but-BUSY worker —
+      // the request queued behind a long cell would SIGKILL the child (dropping
+      // the long exec mid-flight) and trip the breaker for a full cooldown.
+      // Count the backlog: the hardcap timer starts only after every earlier
+      // request has had its chance to be answered, so it fires only on a
+      // GENUINELY wedged child (the head request trips at its own hardcap and
+      // the kill below fails all queued requests immediately — identical wedge
+      // detection latency as before).
+      let ahead = 0;
+      for (const p of this.pending.values()) ahead += p.wrapMs;
+      // Deadline counted from write time plus the answering bounds of every
+      // request already ahead in the serial queue: a healthy-but-BUSY worker
+      // that serves the backlog first can only be answering this request past
+      // its own write-time deadline. (If the HEAD request is genuinely wedged,
+      // its OWN hardcap — earlier than any queued deadline here — fires first
+      // and the fail-all loop below resolves every queued request, so this
+      // generous deadline never delays wedge detection.)
       const timer = setTimeout(() => {
         // The stdio hardcap fired: the child never answered. A HEALTHY worker
         // always answers by min(in-page T, wrap T+15s), so a hardcap means the
@@ -181,8 +206,8 @@ class EnvWorker {
           }
         }
         resolve({ ok: false, err: "worker_timeout" });
-      }, hardCapMs);
-      this.pending.set(id, { resolve, timer });
+      }, hardCapMs + ahead);
+      this.pending.set(id, { resolve, timer, wrapMs });
       try {
         child.stdin.write(JSON.stringify({ ...msg, id }) + "\n");
       } catch (e) {
@@ -216,7 +241,11 @@ class EnvWorker {
       // via HX_WORKER_HARDCAP_MS (tests shrink it; production default 45s).
       const extra = Number(process.env.HX_WORKER_HARDCAP_MS);
       const hardCap = timeoutMs + (Number.isFinite(extra) && extra > 0 ? extra : 45_000);
-      return await this.request({ op: "exec", code, timeoutMs }, hardCap);
+      // Mirror the worker's answering bound (kernel-worker.cjs doExec: wrap =
+      // max(30s, T+15s)): the hardcap must never fire on a request the worker is
+      // still legitimately entitled to answer.
+      const wrapMs = Math.max(30_000, (timeoutMs || 60_000) + 15_000);
+      return await this.request({ op: "exec", code, timeoutMs }, hardCap, wrapMs);
     } finally {
       this.armIdle();
     }
