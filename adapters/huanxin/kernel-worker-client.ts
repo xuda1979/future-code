@@ -76,7 +76,32 @@ class EnvWorker {
       // Worker diagnostics must never pollute MCP stdout; forward to stderr.
       process.stderr.write(`[huanxin-kernel:${this.spec.name}] ${chunk}`);
     });
+    child.on("error", (e) => {
+      // A spawn failure (EACCES/ENOENT/ENOMEM/EAGAIN/…) emits ONLY 'error'
+      // then 'close' — never 'exit' (verified on node v22). So the failure
+      // cleanup that lives in the exit handler below never runs for a failed
+      // spawn: in-flight requests would sit in pending until the 45s stdio
+      // hardcap (47s for a 2s timeout), this.child would stay a dead handle so
+      // every later exec reuses it instead of re-spawning (no recovery until
+      // the MCP server restarts), and the breaker would re-trip on every
+      // cooldown probe. Fail fast + release the handle here instead.
+      process.stderr.write(`[huanxin-kernel:${this.spec.name}] spawn error: ${e.message}\n`);
+      if (this.child !== child) return; // a replacement already took over
+      this.child = null;
+      this.buf = "";
+      const reason = `kernel worker spawn failed: ${e.message}`;
+      for (const [id, p] of [...this.pending]) {
+        clearTimeout(p.timer);
+        this.pending.delete(id);
+        p.resolve({ ok: false, error: reason });
+      }
+    });
     child.on("exit", () => {
+      // Never let a stale late event from a replaced/failed child clear a live
+      // new one: a crash can be followed by a new spawn (exitCode already set
+      // while the exit event is still queued), and a failed spawn can surface a
+      // late 'exit' on some engines after the error handler released the slot.
+      if (this.child !== child) return;
       this.child = null;
       // Drop any partial line the dying child left in the buffer. If we keep it,
       // the replacement child's first full response gets prefixed with the stale
@@ -91,9 +116,6 @@ class EnvWorker {
         this.pending.delete(id);
         p.resolve({ ok: false, error: "kernel worker exited" });
       }
-    });
-    child.on("error", (e) => {
-      process.stderr.write(`[huanxin-kernel:${this.spec.name}] spawn error: ${e.message}\n`);
     });
     this.child = child;
     return child;
