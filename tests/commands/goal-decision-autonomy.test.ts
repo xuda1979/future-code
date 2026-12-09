@@ -216,6 +216,18 @@ for (const wired of [
   '请您回复确认。',
   '请您批示。',
   '请您核准后执行。',
+  // Colloquial subject-dropped "want me to <verb>?" ask. The operator reported
+  // this exact form escaping after already saying keep going: future-code ended
+  // a turn with "… Want me to proceed?" instead of executing. The bare
+  // imperative offer must classify as a handoff; a third-party subject ("they
+  // want me to…") stays a fact (see the negative block below).
+  "You've said keep going and make it work, so unless you tell me otherwise I'll implement the kernel-worker URL fix + fast-fail now, then verify with the fresh server (the only way to see true speed). Want me to proceed?",
+  'Want me to proceed?',
+  'Want me to go ahead?',
+  'Want me to implement it now?',
+  'So, want me to go ahead and push?',
+  'Like me to refactor the loader?',
+  "I'll implement X now. Want me to proceed?",
 ]) {
   test('real session-log handoff is recognized: ' + wired, () => {
     assert.equal(isRoutineDecisionHandoff(wired), true, wired);

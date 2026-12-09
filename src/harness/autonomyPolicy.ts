@@ -83,6 +83,12 @@ function isDeferenceAsk(prose: string): boolean {
     /\b(?:yours\s+to\s+(?:pick|choose|decide|select|call|determine|make)|the\s+call\s+is\s+yours)\b/i,
     /\b(?:should|shall|may|can|would)\s+(?:I|we)\s+(?:proceed|continue|start|resume|run|launch|push|commit|sync|rebuild|begin|do|pick|choose|both|either)\b/i,
     /\b(?:would|do)\s+you\s+(?:want|like|prefer)\s+(?:me\s+)?to\b/i,
+    // Colloquial subject-dropped offer: "…, want me to go ahead and push?",
+    // "so, want me to proceed?". Requires a sentence/clause boundary or a
+    // leading discourse word before "want/like me to" and a closing question,
+    // so a third-party subject ("they want me to…") and a declarative ("the
+    // plan says to want me to…") do not match.
+    /(?:^|[.!?;:]\s+|\b(?:so|ok|okay|now|then|and|alright|right)[,\s]+)(?:want|like)\s+me\s+to\s+\w[^.!?\n]{0,160}\?/i,
     /\bhow\s+should\s+I\s+(?:proceed|continue|start|handle|approach)\b/i,
     /\b(?:say|reply|type|respond\s+with|enter)\s+["'“‘]?(?:go|continue|resume|proceed|yes|okay|ok|start)\b/i,
     /\bplease\s+(?:confirm|approve|authori[sz]e|choose|pick|select|decide)\b/i,
@@ -159,6 +165,13 @@ export function isRoutineDecisionHandoff(text: string): boolean {
     /^(?:please\s+)?(?:confirm|approve|authorize)\b.{0,120}\b(?:proceed|continue|start|both|either|next\s+step)\b/i,
     /^(?:please\s+)?(?:choose|pick|select|decide)\b.{0,180}\b(?:requested|authorized|both|either|task|step|option|approach)\b/i,
     /^(?:would|do)\s+you\s+(?:like|want|prefer)\s+(?:me\s+to\s+)?(?:proceed|continue|start|do|handle|run|push|commit|sync|rebuild)\b/i,
+    // Colloquial subject-dropped ask: "Want me to proceed?", "Like me to
+    // refactor the loader?", "So, want me to go ahead and push?" — the operator
+    // reported this form escaping ("Want me to proceed?") after already saying
+    // keep going. The bare imperative "want/like me to <verb>" is a first-person
+    // offer to the addressee; a third-party subject ("They want me to…") keeps
+    // its subject and does not match this `^(…)?(want|like)` anchor.
+    /^(?:so|ok|okay|now|then|and|alright|right)?[,\s]*\b(?:want|like)\s+me\s+to\s+\w/i,
     /^(?:should|shall|may|can)\s+I\s+(?:proceed|continue|start|do|handle|run|push|commit|sync|rebuild)\b/i,
     /^(?:let\s+me\s+know|tell\s+me)\s+(?:if|when|whether|which)\b.{0,160}\b(?:proceed|continue|start|both|either|task|step|option|approach)\b/i,
     /^(?:I(?:'m| am)|we(?:'re| are))\s+(?:waiting|ready)\b.{0,120}\b(?:confirmation|approval|decision|your\s+go)\b/i,
