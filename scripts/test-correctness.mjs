@@ -72,7 +72,8 @@ gate(process.execPath, ["--experimental-strip-types", "--test", "--test-concurre
   // Huanxin adapter surface (RSI delta): offline, fake-daemon, no infra.
   "tests/huanxin/huanxin-adapter.test.ts",
   "tests/huanxin/kernel-worker-ws-base.test.ts",
-  "tests/huanxin/kernel-worker-client-restart.test.ts"], 900000);
+  "tests/huanxin/kernel-worker-client-restart.test.ts",
+  "tests/huanxin/node-resolve.test.ts"], 900000);
 const python = process.env.PYTHON ?? "python3";
 gate(python, ["-m", "unittest", "discover", "-s", "tests/correctness", "-p", "test_*.py", "-v"], 60000);
 gate(python, ["-m", "unittest", "discover", "-s", "tests/research-jobs", "-p", "test_*.py", "-v"], 120000);

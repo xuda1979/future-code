@@ -21,12 +21,13 @@
  * real paths stay thin.
  */
 import { spawn } from "node:child_process";
-import { existsSync, openSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
 import type { DaemonHealth } from "./client.ts";
 import type { EnvSpec } from "./envs.ts";
+import { resolveNode } from "./node-resolve.ts";
 
 export interface LoginOutcome {
   ok: boolean;
@@ -284,21 +285,6 @@ function loadLoginCreds(): { user: string; password: string } | null {
   const password = parsed.HUANXIN_LOGIN_PASSWORD || process.env.HUANXIN_LOGIN_PASSWORD || "";
   if (!user || !password) return null;
   return { user, password };
-}
-
-/** Resolve a real node binary (bun's CDP/child paths are unreliable here). */
-function resolveNode(): string {
-  const explicit = process.env.HX_NODE;
-  if (explicit && existsSync(explicit)) return explicit;
-  const fnmRoot = path.join(process.env.HOME ?? "", ".local/share/fnm/node-versions");
-  try {
-    const versions = readdirSync(fnmRoot).sort().reverse();
-    for (const v of versions) {
-      const p = path.join(fnmRoot, v, "installation/bin/node");
-      if (existsSync(p)) return p;
-    }
-  } catch {}
-  return process.execPath;
 }
 
 /** Seed cookies from the local auth-broker (fast, silent, no captcha). */

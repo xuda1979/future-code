@@ -12,11 +12,11 @@
  * daemon's Chrome (verified 2026-12-07); node connects in <1s.
  */
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import type { EnvSpec } from "./envs.ts";
+import { resolveNode } from "./node-resolve.ts";
 
 export interface WorkerExecResult {
   ok: boolean;
@@ -25,21 +25,6 @@ export interface WorkerExecResult {
   result?: string;
   err?: string;
   error?: string;
-}
-
-/** Resolve a real node binary (bun's CDP path is broken). */
-function resolveNode(): string {
-  const explicit = process.env.HX_NODE;
-  if (explicit && existsSync(explicit)) return explicit;
-  const fnmRoot = path.join(process.env.HOME ?? "", ".local/share/fnm/node-versions");
-  try {
-    const versions = readdirSync(fnmRoot).sort().reverse();
-    for (const v of versions) {
-      const p = path.join(fnmRoot, v, "installation/bin/node");
-      if (existsSync(p)) return p;
-    }
-  } catch {}
-  return process.execPath;
 }
 
 function workerScriptPath(): string {
