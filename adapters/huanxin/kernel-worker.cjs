@@ -286,23 +286,44 @@ async function installClient(pg) {
 
     K.open = async () => {
       if (K.ws && K.ws.readyState === 1) return K.ws;
+      let created = false;
       if (!K.kernelId) {
         // Prefer reusing an idle kernel (instant, avoids the kernel cap);
         // create only when the env has none free.
-        K.kernelId = (await K.adoptIdle()) || (await K.createKernel());
+        const adopted = await K.adoptIdle();
+        if (adopted) K.kernelId = adopted;
+        else { K.kernelId = await K.createKernel(); created = true; }
       }
+      const uid = K.kernelId; // capture: a failed attach must never poison later opens
       // jupyterUrl may be ABSOLUTE (https://aihuanxin.cn/kunlun/ingress/…) or a
       // path; resolve against location.origin exactly like K.api does, then drop
       // the http(s) scheme to the ws(s) equivalent. Building from the static
       // compile-time BASE broke ASI2/3/4 (per-env ingress) — ws open timeout →
       // circuit breaker → silent fallback to the ~27s shell.
-      const u = new URL(K.base + '/api/kernels/' + K.kernelId + '/channels', location.origin).toString();
-      const ws = new WebSocket(u.replace(/^http/, 'ws'));
-      await new Promise((res, rej) => {
-        const to = setTimeout(() => rej(new Error('ws open timeout')), 20000);
-        ws.onopen = () => { clearTimeout(to); res(); };
-        ws.onerror = () => { clearTimeout(to); rej(new Error('ws error')); };
-      });
+      const u = new URL(K.base + '/api/kernels/' + uid + '/channels', location.origin).toString();
+      let ws;
+      try {
+        ws = new WebSocket(u.replace(/^http/, 'ws'));
+        await new Promise((res, rej) => {
+          const to = setTimeout(() => rej(new Error('ws open timeout')), 20000);
+          ws.onopen = () => { clearTimeout(to); res(); };
+          ws.onerror = () => { clearTimeout(to); rej(new Error('ws error')); };
+        });
+      } catch (e) {
+        // Attach failed: this kernel is unreachable. If WE created it this
+        // attempt it is a would-be orphan (never attached, never dropped, filling
+        // the kernel cap until pruneStale's 30-min sweep) — free it best-effort.
+        // MUST also reset kernelId so the next open adopts/creates FRESH instead
+        // of re-attempting the same poisoned id forever: that loop retrips the
+        // circuit breaker on every cooldown probe and keeps the env's CDP fast
+        // path dead at the ~27s shell until the worker recycles or the MCP server
+        // restarts.
+        if (K.kernelId === uid) {
+          if (created) { try { await K.api('/kernels/' + uid, { method: 'DELETE' }); } catch {} }
+          K.kernelId = null;
+        }
+        throw e;
+      }
       ws.onmessage = (ev) => {
         let m; try { m = JSON.parse(ev.data); } catch { return; }
         const pid = m.parent_header && m.parent_header.msg_id;
@@ -318,7 +339,25 @@ async function installClient(pg) {
         else if (ty === 'execute_result') { const t = m.content && m.content.data && m.content.data['text/plain']; if (t != null) st.result = String(t); }
         else if (ty === 'error') st.output += 'ERR:' + (m.content && m.content.ename) + ':' + (m.content && m.content.evalue) + '\n';
       };
-      ws.onclose = () => { if (K.ws === ws) K.ws = null; };
+      ws.onclose = () => {
+        if (K.ws === ws) {
+          K.ws = null;
+          // This kernel's connection is gone; the kernel itself may be dead too,
+          // so forget the id — the next open re-adopts/creates fresh (a stale id
+          // would re-attach to a dropped kernel whose channel opens but never
+          // idles, then burn the full in-page timeout on every exec).
+          K.kernelId = null;
+        }
+        // Fail in-flight execs NOW: they can never receive their status-idle
+        // reply on a dead connection, so leaving them would burn their full
+        // in-page timeout (default 60s) before the caller falls back to the
+        // shell. Failing fast makes the fallback instant.
+        for (const [pid, st] of [...K.pending]) {
+          clearTimeout(st.timer);
+          K.pending.delete(pid);
+          st.resolve({ ok: false, err: 'ws closed', output: st.output, ms: Math.round(performance.now() - st.t0) });
+        }
+      };
       K.ws = ws;
       return ws;
     };
