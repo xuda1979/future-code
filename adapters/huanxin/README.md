@@ -78,6 +78,13 @@ The CDP worker (`kernel-worker.cjs`) is spawned by `kernel-worker-client.ts` as 
 It auto-restarts on crash and drops its kernel after `HX_WORKER_IDLE_MS`
 (default 10 min) so shared envs never accumulate orphaned kernels.
 
+**Kernel hygiene**: `drop` *awaits* the Jupyter `DELETE /api/kernels/<id>`
+before the worker exits (a fire-and-forget here leaked 50+ orphaned kernels on
+a long-lived env, which eventually made kernel-create fail). If create still
+fails transiently (server at kernel cap), the worker prunes clearly-dead
+orphans (`connections:0`, idle > 30 min) and retries with backoff instead of
+silently collapsing to the slow shell.
+
 `env` is always one of `ASI1`, `ASI2`, `ASI3` (fail-closed for anything else).
 Output is capped (256 KiB exec, 1 MiB read) so a runaway command can't flood the
 model context.

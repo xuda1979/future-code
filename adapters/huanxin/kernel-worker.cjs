@@ -105,19 +105,59 @@ async function installClient(pg) {
     K.api = (path, opts) =>
       fetch(base + '/api' + path, Object.assign({ credentials: 'include' }, opts || {}));
 
+    // Prune kernels our leaked fire-and-forget DELETEs left behind: idle
+    // (connections:0) kernels older than STALE_MS are orphans from dead
+    // sessions. Only touch clearly-dead ones so a live session's kernel (or a
+    // busy one) is never disturbed. Bounded so it can't stall kernel-create.
+    K.pruneStale = async () => {
+      const STALE_MS = 30 * 60 * 1000;
+      try {
+        const r = await K.api('/kernels');
+        if (!r.ok) return 0;
+        const kids = await r.json();
+        if (!Array.isArray(kids)) return 0;
+        const now = Date.now();
+        let pruned = 0;
+        for (const k of kids) {
+          if (!k || !k.id || k.connections !== 0 || k.execution_state !== 'idle') continue;
+          const t = Date.parse(k.last_activity || '');
+          if (!Number.isFinite(t) || now - t < STALE_MS) continue;
+          if (pruned >= 30) break;
+          try { await K.api('/kernels/' + k.id, { method: 'DELETE' }); pruned++; } catch {}
+        }
+        return pruned;
+      } catch { return 0; }
+    };
+
+    K.createKernel = async () => {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const r = await K.api('/kernels', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ name: 'python3' }),
+        });
+        const txt = await r.text();
+        let k = null; try { k = JSON.parse(txt); } catch {}
+        if (r.ok && k && k.id) return k.id;
+        // Transient failure (e.g. server at kernel cap): free stale orphans and
+        // retry with a short backoff instead of collapsing to the slow shell.
+        if (r.status === 409 || r.status === 500 || r.status === 503 || /cap|limit|exceed/i.test(txt)) {
+          await K.pruneStale();
+          await new Promise((res) => setTimeout(res, 250 * (attempt + 1)));
+          continue;
+        }
+        throw new Error('kernel create failed: ' + txt.slice(0, 200));
+      }
+      throw new Error('kernel create failed after retries (kernel cap reached?)');
+    };
+
     K.open = async () => {
       if (K.ws && K.ws.readyState === 1) return K.ws;
       if (!K.kernelId) {
         // Own a DEDICATED kernel. Never adopt kernels[0]: on a shared env that
         // is usually another session's kernel (possibly busy on a long training
         // cell), and execs would queue behind it.
-        const k = await K.api('/kernels', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ name: 'python3' }),
-        }).then((r) => r.json());
-        if (!k || !k.id) throw new Error('kernel create failed: ' + JSON.stringify(k));
-        K.kernelId = k.id;
+        K.kernelId = await K.createKernel();
       }
       const url = location.origin.replace(/^http/, 'ws') + base + '/api/kernels/' + K.kernelId + '/channels';
       const ws = new WebSocket(url);
@@ -163,10 +203,15 @@ async function installClient(pg) {
       });
     };
 
-    K.drop = () => {
+    K.drop = async () => {
       try { if (K.ws) K.ws.close(); } catch {}
-      if (K.kernelId) K.api('/kernels/' + K.kernelId, { method: 'DELETE' }).catch(() => {});
+      const id = K.kernelId;
       K.ws = null; K.kernelId = null;
+      // AWAIT the DELETE: a fire-and-forget here is why shared envs leaked
+      // dozens of orphaned kernels (the worker exited before the request
+      // landed). Awaiting guarantees the kernel is freed before we exit.
+      if (id) { try { await K.api('/kernels/' + id, { method: 'DELETE' }); } catch {} }
+      return { dropped: id };
     };
 
     K.ready = true;
