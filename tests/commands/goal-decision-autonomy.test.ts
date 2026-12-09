@@ -247,6 +247,17 @@ for (const wired of [
   'So, want me to go ahead and push?',
   'Like me to refactor the loader?',
   "I'll implement X now. Want me to proceed?",
+  // "go ahead" go-ahead asks. The shipped AUTO_GOAL_EXECUTION_POLICY text cites
+  // "shall I go ahead?" as a forbidden generation-time deferral, so the
+  // deterministic backstop must catch the same shape; otherwise the policy names
+  // an example its own classifier cannot enforce.
+  'Shall I go ahead?',
+  'Shall I go ahead and push?',
+  'Should I go ahead and merge to main?',
+  'Shall we go ahead?',
+  'Shall I go?',
+  'May I go ahead?',
+  'Can I go ahead with the rebase?',
 ]) {
   test('real session-log handoff is recognized: ' + wired, () => {
     assert.equal(isRoutineDecisionHandoff(wired), true, wired);

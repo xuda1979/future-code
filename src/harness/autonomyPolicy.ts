@@ -81,7 +81,7 @@ function isDeferenceAsk(prose: string): boolean {
     /\b(?:your\s+call|up\s+to\s+you|at\s+your\s+discretion|as\s+you\s+(?:prefer|decide|wish))\b/i,
     // "it's/the next step is yours to <verb>" — deference by ownership of the choice
     /\b(?:yours\s+to\s+(?:pick|choose|decide|select|call|determine|make)|the\s+call\s+is\s+yours)\b/i,
-    /\b(?:should|shall|may|can|would)\s+(?:I|we)\s+(?:proceed|continue|start|resume|run|launch|push|commit|sync|rebuild|begin|do|pick|choose|both|either)\b/i,
+    /\b(?:should|shall|may|can|would)\s+(?:I|we)\s+(?:go(?:\s+ahead)?|proceed|continue|start|resume|run|launch|push|commit|sync|rebuild|begin|do|pick|choose|both|either)\b/i,
     /\b(?:would|do)\s+you\s+(?:want|like|prefer)\s+(?:me\s+)?to\b/i,
     // Colloquial subject-dropped offer: "…, want me to go ahead and push?",
     // "so, want me to proceed?". Requires a sentence/clause boundary or a
