@@ -78,6 +78,7 @@ class EnvWorker {
           ...process.env,
           HX_CDP_PORT: String(this.spec.cdpPort),
           HX_ENV_ID: this.spec.envId,
+          HX_ENV_NAME: this.spec.name,
         },
         stdio: ["pipe", "pipe", "pipe"],
       },
@@ -214,22 +215,72 @@ class EnvWorker {
  */
 export class KernelWorkerPool {
   private workers = new Map<string, EnvWorker>();
+  // Per-env circuit breaker: when the CDP kernel path hard-fails (expired SSO,
+  // kernel cap, CDP miss), stop paying its ~5s bootstrap on every call. After
+  // a trip, exec() returns immediately with circuit_open so the caller falls
+  // straight to the daemon shell. Every cooldownMs one probe retries, so the
+  // fast path auto-recovers the moment SSO/the backend is healthy again.
+  private breaker = new Map<string, { until: number; failures: number }>();
   private readonly idleMs: number;
+  private readonly cooldownMs: number;
 
-  constructor(opts: { idleMs?: number } = {}) {
+  constructor(opts: { idleMs?: number; cooldownMs?: number } = {}) {
     const fromEnv = Number(process.env.HX_WORKER_IDLE_MS);
     this.idleMs = opts.idleMs ?? (Number.isFinite(fromEnv) ? fromEnv : 600_000);
+    const cdEnv = Number(process.env.HX_KERNEL_BREAKER_MS);
+    this.cooldownMs = opts.cooldownMs ?? (Number.isFinite(cdEnv) ? cdEnv : 90_000);
     const cleanup = () => this.shutdownAll();
     process.once("exit", cleanup);
   }
 
-  exec(spec: EnvSpec, code: string, timeoutMs: number): Promise<WorkerExecResult> {
+  private isOpen(name: string): boolean {
+    const b = this.breaker.get(name);
+    if (!b) return false;
+    if (Date.now() >= b.until) {
+      this.breaker.delete(name);
+      return false;
+    }
+    return true;
+  }
+
+  private recordFailure(name: string): void {
+    const b = this.breaker.get(name) ?? { until: 0, failures: 0 };
+    b.failures++;
+    // Trip on the FIRST hard failure: on these shared envs the kernel path is
+    // persistently broken (SSO wall / kernel cap / 503), so re-probing on every
+    // call wastes ~5s each time. The cooldown re-probe auto-recovers the moment
+    // the path heals, and a soft blip inside one cooldown is cheap to re-test.
+    b.until = Date.now() + this.cooldownMs;
+    this.breaker.set(name, b);
+  }
+
+  private recordSuccess(name: string): void {
+    if (this.breaker.has(name)) this.breaker.delete(name);
+  }
+
+  async exec(spec: EnvSpec, code: string, timeoutMs: number): Promise<WorkerExecResult> {
+    if (this.isOpen(spec.name)) {
+      return { ok: false, error: "circuit_open", err: "circuit_open" };
+    }
     let w = this.workers.get(spec.name);
     if (!w) {
       w = new EnvWorker(spec, this.idleMs);
       this.workers.set(spec.name, w);
     }
-    return w.exec(code, timeoutMs);
+    let res: WorkerExecResult;
+    try {
+      res = await w.exec(code, timeoutMs);
+    } catch (e) {
+      // Spawn/transport throw = hard failure; caller falls back to shell.
+      this.recordFailure(spec.name);
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+    // A genuine code timeout (err:'timeout') means the kernel is HEALTHY but the
+    // code ran long — do not trip. Everything else that returns !ok (kernel
+    // create failed, ws error, worker_timeout, worker exited) is a hard failure.
+    if (res.ok) this.recordSuccess(spec.name);
+    else if (res.err !== "timeout") this.recordFailure(spec.name);
+    return res;
   }
 
   drop(spec: EnvSpec): void {
