@@ -151,7 +151,35 @@ class EnvWorker {
     const id = this.nextId++;
     return new Promise<WorkerExecResult>((resolve) => {
       const timer = setTimeout(() => {
+        // The stdio hardcap fired: the child never answered. A HEALTHY worker
+        // always answers by min(in-page T, wrap T+15s), so a hardcap means the
+        // child is genuinely WEDGED (stuck event loop / dead JS page / hung
+        // CDP bootstrap). If we kept it, the next exec would reuse the same
+        // alive-looking handle (exitCode === null) and re-burn a full hardcap,
+        // the breaker would re-trip on every cooldown probe, and the env's CDP
+        // fast path would stay dead until the MCP server restarts. Kill it so
+        // the next exec spawns a fresh worker.
         this.pending.delete(id);
+        if (this.child === child) {
+          this.child = null;
+          this.buf = "";
+          try {
+            child.kill("SIGKILL");
+          } catch {}
+          // Any other in-flight requests on the same wedged child can never be
+          // answered either — fail them all so their callers fall back instead
+          // of each stalling a full hardcap. If this.child was already
+          // replaced, the replacement's exit handler already resolved them.
+          for (const [pid, p] of [...this.pending]) {
+            clearTimeout(p.timer);
+            this.pending.delete(pid);
+            p.resolve({
+              ok: false,
+              err: "worker_timeout",
+              error: "kernel worker did not answer within the hardcap",
+            });
+          }
+        }
         resolve({ ok: false, err: "worker_timeout" });
       }, hardCapMs);
       this.pending.set(id, { resolve, timer });
@@ -183,7 +211,12 @@ class EnvWorker {
       this.idleTimer = null;
     }
     try {
-      return await this.request({ op: "exec", code, timeoutMs }, timeoutMs + 45_000);
+      // Stdio hardcap: a healthy worker answers by min(in-page T, wrap T+15s),
+      // so this 45s overshoot only fires on a genuinely wedged child. Tunable
+      // via HX_WORKER_HARDCAP_MS (tests shrink it; production default 45s).
+      const extra = Number(process.env.HX_WORKER_HARDCAP_MS);
+      const hardCap = timeoutMs + (Number.isFinite(extra) && extra > 0 ? extra : 45_000);
+      return await this.request({ op: "exec", code, timeoutMs }, hardCap);
     } finally {
       this.armIdle();
     }

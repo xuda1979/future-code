@@ -83,28 +83,58 @@ const { chromium } = resolvePlaywright();
 let browser = null;
 let page = null;
 let booting = null;
+let bootGen = 0;
+
+// A CDP bootstrap can wedge silently (connectOverCDP against an unresponsive
+// Chrome, a hung newPage, or installClient's in-page fetch with no timeout).
+// doExec MUST await it with a bound, or one stuck boot makes the worker never
+// answer again → client stdio hardcap → breaker trips → env's CDP fast path
+// dead until the MCP server restarts (silent ~27s shell for hours/days).
+const BOOT_MS = Number(process.env.HX_WORKER_BOOT_MS) || 30000;
 
 async function ensurePage() {
   if (page && !page.isClosed()) return page;
   if (booting) return booting;
-  booting = (async () => {
-    browser = await chromium.connectOverCDP(`http://127.0.0.1:${CDP_PORT}`, { timeout: 15000 });
-    const ctx = browser.contexts()[0] || (await browser.newContext());
-    // Dedicated tab on the REAL per-env page (project context required for
-    // kernel RBAC); shares the context cookies (OAuth), so no re-login.
-    page = await ctx.newPage();
-    await page
-      .goto(ENV_URL, { waitUntil: 'domcontentloaded', timeout: 30000 })
-      .catch(() => {});
-    // Let the SPA bind project/env state before touching the kernel API.
-    await page.waitForTimeout(1500).catch(() => {});
-    await installClient(page);
-    return page;
-  })();
+  const gen = ++bootGen;
+  booting = new Promise((resolve, reject) => {
+    // Reject a wedged boot after BOOT_MS so the caller fails (bounded) instead
+    // of awaiting a never-settling promise forever.
+    const timer = setTimeout(() => {
+      reject(new Error('cdp boot timeout after ' + BOOT_MS + 'ms (stuck connectOverCDP/newPage/installClient?)'));
+    }, BOOT_MS);
+    (async () => {
+      try {
+        const b = await chromium.connectOverCDP(`http://127.0.0.1:${CDP_PORT}`, { timeout: 15000 });
+        const ctx = b.contexts()[0] || (await b.newContext());
+        // Dedicated tab on the REAL per-env page (project context required for
+        // kernel RBAC); shares the context cookies (OAuth), so no re-login.
+        const p = await ctx.newPage();
+        await p
+          .goto(ENV_URL, { waitUntil: 'domcontentloaded', timeout: 30000 })
+          .catch(() => {});
+        // Let the SPA bind project/env state before touching the kernel API.
+        await p.waitForTimeout(1500).catch(() => {});
+        await installClient(p);
+        if (bootGen !== gen) {
+          // A newer boot has taken over (this one overran an earlier reject):
+          // never let the stale boot's half-open browser/page clobber it.
+          await b.close().catch(() => {});
+          return;
+        }
+        browser = b;
+        page = p;
+        clearTimeout(timer);
+        resolve(p);
+      } catch (e) {
+        clearTimeout(timer);
+        reject(e);
+      }
+    })();
+  });
   try {
     return await booting;
   } finally {
-    booting = null;
+    if (bootGen === gen) booting = null;
   }
 }
 

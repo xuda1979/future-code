@@ -74,6 +74,7 @@ gate(process.execPath, ["--experimental-strip-types", "--test", "--test-concurre
   "tests/huanxin/kernel-worker-ws-base.test.ts",
   "tests/huanxin/kernel-worker-client-restart.test.ts",
   "tests/huanxin/kernel-worker-client-spawn-failure.test.ts",
+  "tests/huanxin/kernel-worker-client-wedge.test.ts",
   "tests/huanxin/node-resolve.test.ts"], 900000);
 const python = process.env.PYTHON ?? "python3";
 gate(python, ["-m", "unittest", "discover", "-s", "tests/correctness", "-p", "test_*.py", "-v"], 60000);
