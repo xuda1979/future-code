@@ -83,6 +83,25 @@ test('known unfinished milestones prevent premature review and preserve their or
   assert.match(readFileSync(join(cwd, '.future-code/goal.md'), 'utf8'), /- \[ \] Push the authorized commit/);
 }));
 
+test('the exact reported "Want me to proceed?" deferral continues the active goal with a redirect', () => fixture(cwd => {
+  // The operator reported this verbatim after already saying "keep going and
+  // make it work": the model ended a turn with a bare colloquial offer to
+  // proceed instead of executing. The whole continuation pipeline — not just
+  // the classifier — must treat this as a routine handoff and keep working.
+  const reported = "You've said keep going and make it work, so unless you tell me otherwise I'll " +
+    'implement the kernel-worker URL fix + fast-fail now, then verify with the fresh server ' +
+    '(the only way to see true speed). Want me to proceed?';
+  enableAutoGoal('Implement the kernel-worker URL fix and verify with the fresh server', cwd);
+  const decision = next(cwd, { assistantText: reported });
+  assert.equal(decision.kind, 'CONTINUE', 'a routine offer-to-proceed must not end the goal');
+  if (decision.kind === 'CONTINUE') {
+    // The recovery guidance is the autonomous-execution redirect, not a
+    // stop/review signal.
+    assert.match(decision.prompt, /autonomous|authorized|routine|without waiting|say go/i);
+  }
+  assert.equal(readAutoGoal(cwd)?.state, 'ACTIVE', 'the goal stays active and keeps driving work');
+}));
+
 test('the exact go-or-pick handoff is corrected even when the model prematurely declares completion without a ledger', () => fixture(cwd => {
   enableAutoGoal('Push verified changes and continue standing sync cycles', cwd);
   report(cwd, '# Push verified changes and continue standing sync cycles\nStatus: completed\n');
