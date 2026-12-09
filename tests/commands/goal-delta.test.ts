@@ -62,6 +62,15 @@ test("healthy reasoning is not forced into a checkpoint rewrite after many conti
   assert.equal(readAutoGoal(cwd)?.stagnantContinuations, 8);
 }));
 
+test("the active-goal prompt forbids generation-time 'want me to proceed?' deferrals", () => fixture(() => {
+  // Root fix for the reported "…Want me to proceed?" ask: the classifier is a
+  // post-hoc backstop, but the stable policy the model reads on every ACTIVE
+  // request must itself instruct execution instead of offering to proceed.
+  assert.match(AUTO_GOAL_EXECUTION_POLICY, /Do not end a turn by offering to proceed/i);
+  assert.match(AUTO_GOAL_EXECUTION_POLICY, /Want me to proceed\?/i);
+  assert.match(AUTO_GOAL_EXECUTION_POLICY, /just do the work now/i);
+}));
+
 test("compact continuations preserve concrete drift recovery guidance and budget boundaries", () => fixture(cwd => {
   enableAutoGoal("Repair task recovery", cwd, 1);
   writeFileSync(join(cwd, ".future-code/goal.md"), "# Unrelated task\nStatus: completed\n");

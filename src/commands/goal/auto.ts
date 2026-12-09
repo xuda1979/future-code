@@ -49,6 +49,9 @@ export const AUTO_GOAL_EXECUTION_POLICY =
   "Inspect actual artifacts and test results, identify the highest-impact next step, then execute it using permitted tools. " +
   "Do not merely restate a plan or assume success. Keep short tasks direct; for long projects maintain dependency-ordered " +
   "milestones and dead-end notes, verifying each sub-goal before advancing. " +
+  "Do not end a turn by offering to proceed or deferring a decision the user already authorized: for routine authorized " +
+  "work (e.g. a plain \"Want me to proceed?\", \"shall I go ahead?\", \"should I start?\") just do the work now under the " +
+  "existing authority instead of asking. Only surface a real decision, an explicit stop, or a genuine external blocker. " +
   DECISION_GUIDANCE + " " +
   "Preserve checkpoints, reconcile existing external jobs before replacement, and respect permissions, explicit budgets " +
   "and immutable acceptance checks. Once independently verified, mark the session goal report at the path in the current objective anchor Status: completed for operator REVIEW. " +
