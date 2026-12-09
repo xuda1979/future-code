@@ -261,8 +261,13 @@ async function installClient(pg) {
         // create only when the env has none free.
         K.kernelId = (await K.adoptIdle()) || (await K.createKernel());
       }
-      const url = location.origin.replace(/^http/, 'ws') + base + '/api/kernels/' + K.kernelId + '/channels';
-      const ws = new WebSocket(url);
+      // jupyterUrl may be ABSOLUTE (https://aihuanxin.cn/kunlun/ingress/…) or a
+      // path; resolve against location.origin exactly like K.api does, then drop
+      // the http(s) scheme to the ws(s) equivalent. Building from the static
+      // compile-time BASE broke ASI2/3/4 (per-env ingress) — ws open timeout →
+      // circuit breaker → silent fallback to the ~27s shell.
+      const u = new URL(K.base + '/api/kernels/' + K.kernelId + '/channels', location.origin).toString();
+      const ws = new WebSocket(u.replace(/^http/, 'ws'));
       await new Promise((res, rej) => {
         const to = setTimeout(() => rej(new Error('ws open timeout')), 20000);
         ws.onopen = () => { clearTimeout(to); res(); };

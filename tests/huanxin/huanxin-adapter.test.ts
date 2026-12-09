@@ -850,3 +850,38 @@ test("dispatch: exec fails closed with actionable error when supervisor cannot r
     await Promise.all([server.close(), client.close()]);
   }
 });
+
+test("admission: shell saturation refuses fast BEFORE the CDP kernel attempt", async () => {
+  // Lock the documented gate-before-CDP contract: on a saturated env the kernel
+  // path is broken too, so admit() must refuse in ~2ms without spending a CDP
+  // bootstrap on a doomed attempt (c75ea32's live ASI3 finding).
+  let poolUsed = false;
+  await withServer(
+    () => ({
+      health: async () => ({
+        ...healthCanned,
+        busy: true,
+        pendingRequestCount: 3,
+        busyAgeMs: 120_000,
+      }),
+      exec: async () => { throw new Error("exec must not run"); },
+    }),
+    async (client) => {
+      const t0 = Date.now();
+      const res: any = await client.callTool({
+        name: "run_kernel",
+        arguments: { env: "ASI1", code: "1+1" },
+      });
+      const el = Date.now() - t0;
+      assert.equal(res.isError, true);
+      assert.match(res.content[0].text, /saturated|refus/i);
+      assert.equal(poolUsed, false);
+      assert.ok(el < 3000, `refusal must be fast (took ${el}ms)`);
+    },
+    {
+      kernelPool: {
+        exec: async () => { poolUsed = true; return { ok: true, ms: 1, output: "x" }; },
+      },
+    },
+  );
+});
