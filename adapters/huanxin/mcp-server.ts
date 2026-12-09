@@ -29,10 +29,13 @@ import { KernelWorkerPool } from "./kernel-worker-client.ts";
 import { DaemonSupervisor, defaultSupervisorDeps } from "./supervisor.ts";
 import {
   buildCodeCommand,
+  buildProgramViaKernelCode,
   buildReadFileCommand,
+  buildReadFileViaKernelCode,
   buildShellCommand,
   buildShellViaKernelCode,
   buildWriteFileCommand,
+  buildWriteFileViaKernelCode,
   decodeBase64Payload,
 } from "./commands.ts";
 
@@ -270,6 +273,71 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           });
   supervisor?.startKeepalive();
 
+  // Sticky per-env saturation latch: set when admit() refuses; all exec calls
+  // to that env are refused for the latch window even as the queue briefly dips.
+  const saturatedUntil = new Map<string, number>();
+
+  /**
+   * Admission control for the daemon's in-page xterm shell. The shell is a
+   * single global mutex with an UNCAPPED FIFO queue, so a background flood (e.g.
+   * training telemetry) can pile up hundreds of waiters and starve an
+   * interactive call for tens of seconds — which then just times out at the
+   * client. When the queue is over the cap we REFUSE the call fast and tell the
+   * model the situation, instead of silently enqueuing and blocking.
+   *
+   * Only the contended shell path is gated; the CDP Jupyter-kernel fast path is
+   * a dedicated page and is immune. Cap is tunable via HX_MAX_QUEUE_DEPTH.
+   */
+  async function admit(spec: EnvSpec): Promise<{ content: { type: "text"; text: string }[]; isError: true } | null> {
+    const cap = Number(process.env.HX_MAX_QUEUE_DEPTH ?? 20);
+    const staleBusyMs = Number(process.env.HX_ADMIT_STALE_BUSY_MS ?? 60_000);
+    const latchMs = Number(process.env.HX_ADMIT_LATCH_MS ?? 60_000);
+    // Sticky latch: once an env is seen saturated, refuse ALL its exec calls for
+    // the next latchMs even if a health() snapshot momentarily looks OK. Without
+    // this, a call sneaks in during a queue dip, then strands behind the re-filled
+    // jam for ~60s (exactly what the admission control exists to prevent).
+    const latchUntil = saturatedUntil.get(spec.name) ?? 0;
+    if (Date.now() < latchUntil) {
+      const busyS = Math.max(0, Math.round((latchUntil - Date.now()) / 1000));
+      return fail(
+        `${spec.name} shell recently saturated and is still draining; refusing for ~${busyS}s more. ` +
+          `Was refused to keep this call from blocking behind the backlog. ` +
+          `The fast Jupyter-kernel path is unavailable for ${spec.name} (SSO/kernel not usable), so ` +
+          `this env's serial shell is the only transport and it is overloaded. ` +
+          `Wait for the queue to drain, reduce background pollers hitting ${spec.name}, or use a less busy env.`,
+      );
+    }
+    try {
+      const h = await createClient(spec).health();
+      const pending = Number((h as Record<string, unknown>).pendingRequestCount ?? 0);
+      const busyAgeMs = Number((h as Record<string, unknown>).busyAgeMs ?? 0);
+      const busy = Boolean((h as Record<string, unknown>).busy);
+      // Refuse when the shell is busy with ANY waiter queued (a healthy env
+      // always has pending=0 at rest; on a jammed env a call that sneaks in
+      // during a momentary dip strands ~60s behind commands that each take
+      // 10-110s), OR when the current command has held the shell stale-busy
+      // well past any sane foreground command (exec hard-deadline), OR when
+      // the queue is AT/AX the hard cap. Any of these => refuse fast with a
+      // clear message instead of enqueuing behind the backlog.
+      const saturated = (busy && pending >= 1) || busyAgeMs > staleBusyMs || (Number.isFinite(pending) && pending >= cap);
+      if (saturated) {
+        saturatedUntil.set(spec.name, Date.now() + latchMs);
+        const busyS = Math.round(busyAgeMs / 1000);
+        return fail(
+          `${spec.name} shell is saturated: ${pending} requests queued (current command busy ${busyS}s), ` +
+            `cap ${cap}. Refused to enqueue so this call does not block behind the backlog. ` +
+            `The fast Jupyter-kernel path is unavailable for ${spec.name} (SSO/kernel not usable), so ` +
+            `this env's serial shell is the only transport and it is overloaded. ` +
+            `Wait for the queue to drain, reduce background pollers hitting ${spec.name}, or use a less busy env.`,
+        );
+      }
+    } catch {
+      // Daemon unreachable/slow on /health: don't block here — let ensure()/exec
+      // surface the real transport error with its own message.
+    }
+    return null;
+  }
+
   /**
    * Ensure an env's daemon is reachable + ready + authenticated before an
    * exec. Returns an error result to surface to the model, or null if usable.
@@ -303,6 +371,12 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
               const spec = ENVS[n];
               try {
                 const h = await createClient(spec).health();
+                const pending = Number((h as Record<string, unknown>).pendingRequestCount ?? 0);
+                const busyAgeMs = Number((h as Record<string, unknown>).busyAgeMs ?? 0);
+                const saturated =
+                  (h.busy === true && pending >= 1) ||
+                  busyAgeMs > 60_000 ||
+                  pending >= Number(process.env.HX_MAX_QUEUE_DEPTH ?? 20);
                 return {
                   name: n,
                   envId: spec.envId,
@@ -312,10 +386,15 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
                   startupState: h.startupState,
                   shellSurfaceReady: h.shellSurfaceReady,
                   busy: h.busy,
+                  saturated,
+                  pendingRequestCount: pending,
+                  busyAgeMs,
                   authDriftDetected: h.authDriftDetected,
                   uptime: h.uptime,
                   commandCount: h.commandCount,
-                  summary: h.healthSummary,
+                  summary: saturated
+                    ? `${n} shell saturated: ${pending} queued (busy ${Math.round(busyAgeMs / 1000)}s) — exec calls refused fast; use ASI1/ASI2/ASI4`
+                    : h.healthSummary,
                   ...(h.startupError ? { startupError: h.startupError } : {}),
                 };
               } catch (e) {
@@ -338,6 +417,14 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           if (!code) return fail("code is required");
           const timeoutMs = Math.min(Math.max(Number(a.timeoutMs ?? 60000) || 60000, 1000), 3_600_000);
           const client = createClient(spec);
+
+          // Refuse FAST when the daemon shell is saturated before the cdp →
+          // in-daemon kernel chain (on a saturated env both fail; this keeps
+          // the refusal ~2ms instead of ~7s of doomed retries).
+          {
+            const admitted = await admit(spec);
+            if (admitted) return admitted;
+          }
 
           // Path 1 (fast + stable): CDP dedicated-page kernel. A dedicated
           // page/tab per env sidesteps the daemon's shell lock, so execs stay
@@ -401,6 +488,8 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           }
 
           // Path 3: stdin python over the shell (slow but always available).
+          const admitted = await admit(spec);
+          if (admitted) return admitted;
           const waitMs = clampWait(undefined);
           return runInEnv(client, buildCodeCommand(code, "python3"), waitMs);
         }
@@ -412,6 +501,15 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           const cwd = a.cwd ? String(a.cwd) : undefined;
           const timeoutMs = clampWait(a.waitMs);
           const forceDaemon = process.env.HX_SHELL_FORCE_DAEMON === "1";
+
+          // Refuse FAST when the daemon shell is saturated (>= cap or stale-busy)
+          // BEFORE burning time on a kernel fast-path attempt — on saturated envs
+          // the kernel path is broken too, so this turns a ~6s timeout into a
+          // instant, clear refusal. A ~2ms health() call is cheap.
+          {
+            const admitted = await admit(spec);
+            if (admitted) return admitted;
+          }
 
           // Fast path: run the command as a subprocess inside the persistent
           // Jupyter kernel (~0.35s) instead of the daemon's in-page xterm shell
@@ -451,6 +549,8 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           }
 
           // Fallback: the daemon's in-page xterm shell (slower but authoritative).
+          const admitted = await admit(spec);
+          if (admitted) return admitted;
           const ready = await ensure(spec);
           if (ready) return ready;
           const cmd = buildShellCommand(command, { cwd });
@@ -463,11 +563,59 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           if (!code) return fail("code is required");
           const interp = (a.interpreter as "python3" | "node" | "bash") ?? "python3";
           if (!["python3", "node", "bash"].includes(interp)) return fail("interpreter must be python3|node|bash");
+          const waitMs = clampWait(a.waitMs);
+          const cwd = a.cwd ? String(a.cwd) : undefined;
+
+          // Refuse FAST when the daemon shell is saturated before any kernel
+          // attempt (same rationale as run_shell: on a saturated env the kernel
+          // path is broken too; this keeps the refusal ~2ms instead of seconds).
+          {
+            const admitted = await admit(spec);
+            if (admitted) return admitted;
+          }
+
+          // Fast path: run the program as a subprocess inside the persistent
+          // Jupyter kernel (~0.35s) instead of the daemon's in-page xterm shell
+          // (~27s, serialized behind a lock a long command can hold). Same
+          // semantics: a fresh subprocess, no variable leakage.
+          if (kernelPool && !process.env.HX_CODE_FORCE_DAEMON) {
+            try {
+              const res = await kernelPool.exec(
+                spec,
+                buildProgramViaKernelCode(code, interp, cwd),
+                waitMs,
+              );
+              if (res.ok || res.err === "timeout" || res.err === "worker_timeout") {
+                const status = res.result != null ? Number(res.result) : null;
+                const clipped = clip(res.output ?? "");
+                return ok({
+                  env: spec.name,
+                  ok: res.ok && (status === null || status === 0),
+                  transport: "kernel-subprocess",
+                  exitStatus: Number.isFinite(status) ? status : null,
+                  durationMs: res.ms,
+                  truncated: clipped.truncated,
+                  output: clipped.text,
+                  ...(res.err ? { kernelError: res.err } : {}),
+                  ...(res.error ? { error: res.error } : {}),
+                });
+              }
+              console.error(
+                `[huanxin-mcp] kernel-subprocess code failed for ${spec.name}: ${res.error ?? res.err ?? "unknown"}; using daemon shell`,
+              );
+            } catch (e) {
+              console.error(
+                `[huanxin-mcp] kernel-subprocess code transport failed for ${spec.name}: ${errorText(e)}; using daemon shell`,
+              );
+            }
+          }
+
+          const admitted = await admit(spec);
+          if (admitted) return admitted;
           const ready = await ensure(spec);
           if (ready) return ready;
-          const waitMs = clampWait(a.waitMs);
           const prog = buildCodeCommand(code, interp);
-          const cmd = a.cwd ? buildShellCommand(prog, { cwd: String(a.cwd) }) : prog;
+          const cmd = cwd ? buildShellCommand(prog, { cwd }) : prog;
           return runInEnv(createClient(spec), cmd, waitMs);
         }
 
@@ -475,26 +623,71 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           const spec = requireEnv(a.env);
           const path = String(a.path ?? "");
           if (!path) return fail("path is required");
-          const ready = await ensure(spec);
-          if (ready) return ready;
           const maxBytes = Math.min(Number(a.maxBytes ?? 262144) || 262144, MAX_READ_BYTES);
           const waitMs = clampWait(a.waitMs);
-          const res = await createClient(spec).exec(buildReadFileCommand(path, maxBytes), waitMs);
-          if (!res.commandOk) {
-            return fail(`read failed (status ${res.commandStatus}): ${clip(res.output ?? "").text}`);
+
+          // Refuse FAST when the daemon shell is saturated before any kernel
+          // attempt (uniform with run_shell/run_code/run_kernel/write_file).
+          {
+            const admitted = await admit(spec);
+            if (admitted) return admitted;
+          }
+
+          // Fast path: read the file inside the persistent Jupyter kernel
+          // (~0.35s) instead of the daemon's in-page xterm shell (~27s, and
+          // serialized behind a lock a long command can hold). Same base64
+          // payload contract, so the decode below is shared with the fallback.
+          let readOutput: string | null = null;
+          let readEnvName = spec.name;
+          if (kernelPool && !process.env.HX_CODE_FORCE_DAEMON) {
+            try {
+              const res = await kernelPool.exec(
+                spec,
+                buildReadFileViaKernelCode(path, maxBytes),
+                waitMs,
+              );
+              if (res.ok || res.err === "timeout" || res.err === "worker_timeout") {
+                const status = res.result != null ? Number(res.result) : null;
+                if (/^ERROR:/m.test(res.output ?? "") || (status !== null && status !== 0)) {
+                  return fail(`read failed (status ${status ?? "?"}): ${clip(res.output ?? "").text}`);
+                }
+                readOutput = res.output ?? "";
+              } else {
+                console.error(
+                  `[huanxin-mcp] kernel-subprocess read failed for ${spec.name}: ${res.error ?? res.err ?? "unknown"}; using daemon shell`,
+                );
+              }
+            } catch (e) {
+              console.error(
+                `[huanxin-mcp] kernel-subprocess read transport failed for ${spec.name}: ${errorText(e)}; using daemon shell`,
+              );
+            }
+          }
+
+          if (readOutput === null) {
+            const admitted = await admit(spec);
+            if (admitted) return admitted;
+            const ready = await ensure(spec);
+            if (ready) return ready;
+            const res = await createClient(spec).exec(buildReadFileCommand(path, maxBytes), waitMs);
+            if (!res.commandOk) {
+              return fail(`read failed (status ${res.commandStatus}): ${clip(res.output ?? "").text}`);
+            }
+            readOutput = res.output ?? "";
+            readEnvName = res.envName;
           }
           // pipefail in buildReadFileCommand makes head failures surface above;
           // anything that survives must be a clean base64 payload or it is corrupt.
-          const payload = decodeBase64Payload(res.output ?? "");
+          const payload = decodeBase64Payload(readOutput);
           if (!payload.ok) {
-            return fail(`${payload.reason} for ${JSON.stringify(path)} (status ${res.commandStatus})`);
+            return fail(`${payload.reason} for ${JSON.stringify(path)}`);
           }
           const buf = payload.bytes;
           const asText = buf.toString("utf8");
           const isText = Buffer.from(asText, "utf8").equals(buf);
           const clippedText = isText ? clip(asText) : undefined;
           return ok({
-            env: res.envName,
+            env: readEnvName,
             path,
             bytes: buf.length,
             encoding: isText ? "utf8" : "base64",
@@ -510,10 +703,52 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           const raw = String(a.content ?? "");
           const encoding = (a.encoding as "utf8" | "base64") ?? "utf8";
           if (!["utf8", "base64"].includes(encoding)) return fail("encoding must be utf8|base64");
-          const ready = await ensure(spec);
-          if (ready) return ready;
           const b64 = encoding === "base64" ? raw : Buffer.from(raw, "utf8").toString("base64");
           const waitMs = clampWait(a.waitMs);
+
+          // Refuse FAST when the daemon shell is saturated before any kernel
+          // attempt (uniform with run_shell/run_code/run_kernel).
+          {
+            const admitted = await admit(spec);
+            if (admitted) return admitted;
+          }
+
+          // Fast path: write the file inside the persistent Jupyter kernel
+          // (~0.35s) instead of the daemon's in-page xterm shell (~27s,
+          // serialized behind a lock a long command can hold).
+          if (kernelPool && !process.env.HX_CODE_FORCE_DAEMON) {
+            try {
+              const res = await kernelPool.exec(
+                spec,
+                buildWriteFileViaKernelCode(path, b64),
+                waitMs,
+              );
+              if (res.ok || res.err === "timeout" || res.err === "worker_timeout") {
+                const status = res.result != null ? Number(res.result) : null;
+                const wroteOk = res.ok && (status === null || status === 0);
+                return ok({
+                  env: spec.name,
+                  path,
+                  bytesWritten: Buffer.from(b64, "base64").length,
+                  ok: wroteOk,
+                  exitStatus: Number.isFinite(status) ? status : null,
+                  ...(wroteOk ? {} : { error: clip(res.output ?? "").text }),
+                });
+              }
+              console.error(
+                `[huanxin-mcp] kernel-subprocess write failed for ${spec.name}: ${res.error ?? res.err ?? "unknown"}; using daemon shell`,
+              );
+            } catch (e) {
+              console.error(
+                `[huanxin-mcp] kernel-subprocess write transport failed for ${spec.name}: ${errorText(e)}; using daemon shell`,
+              );
+            }
+          }
+
+          const admitted = await admit(spec);
+          if (admitted) return admitted;
+          const ready = await ensure(spec);
+          if (ready) return ready;
           const res = await createClient(spec).exec(buildWriteFileCommand(path, b64), waitMs);
           return ok({
             env: res.envName,

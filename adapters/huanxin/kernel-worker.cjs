@@ -63,10 +63,20 @@ function resolvePlaywright() {
 
 const CDP_PORT = Number(process.env.HX_CDP_PORT || process.argv[2] || 9224);
 const ENV_ID = process.env.HX_ENV_ID || process.argv[3] || 'dl-9a5a098accce31c28cf4c6ca23391341';
+const ENV_NAME = process.env.HX_ENV_NAME || process.argv[4] || 'ASI1';
 const ORIGIN = process.env.HX_ORIGIN || 'https://aihuanxin.cn';
 const INGRESS = process.env.HX_INGRESS_ID || '68b329';
+const POOL = process.env.HX_POOL_ID || '6';
 const PROJECT = process.env.HX_PROJECT_ID || '21b4208dde424e96b159362ef49c9c96';
 const BASE = `/kunlun/ingress/${INGRESS}/${PROJECT}/${ENV_ID}-0`;
+// The REAL per-env SPA URL the daemon uses. Loading this (not a bare
+// /kunlun/kl-web) is what gives the SPA the project context that Jupyter
+// kernel auth (RBAC) requires — otherwise PM requests on ASI2/3/4 return
+// "403 RBAC: access denied". The worker re-uses the daemon's authenticated
+// Chrome profile via CDP, so this is just navigation, not a new login.
+const ENV_URL =
+  `${ORIGIN}/kunlun/kl-web?poolId=${POOL}&projectId=${PROJECT}` +
+  `#/train-dev/environment/${ENV_ID}?name=${encodeURIComponent(ENV_NAME)}`;
 
 const { chromium } = resolvePlaywright();
 
@@ -80,11 +90,14 @@ async function ensurePage() {
   booting = (async () => {
     browser = await chromium.connectOverCDP(`http://127.0.0.1:${CDP_PORT}`, { timeout: 15000 });
     const ctx = browser.contexts()[0] || (await browser.newContext());
-    // Dedicated tab on the platform origin; shares the context cookies (OAuth).
+    // Dedicated tab on the REAL per-env page (project context required for
+    // kernel RBAC); shares the context cookies (OAuth), so no re-login.
     page = await ctx.newPage();
     await page
-      .goto(`${ORIGIN}/kunlun/kl-web`, { waitUntil: 'domcontentloaded', timeout: 30000 })
+      .goto(ENV_URL, { waitUntil: 'domcontentloaded', timeout: 30000 })
       .catch(() => {});
+    // Let the SPA bind project/env state before touching the kernel API.
+    await page.waitForTimeout(1500).catch(() => {});
     await installClient(page);
     return page;
   })();
@@ -97,13 +110,82 @@ async function ensurePage() {
 
 // Page-resident engine: persistent channels WebSocket, serial execs on it.
 async function installClient(pg) {
-  await pg.evaluate(({ base, envId }) => {
+  await pg.evaluate(({ base, envId, project, pool }) => {
     if (window.__hxw && window.__hxw.ready) return;
-    const K = { ready: false, base, envId, kernelId: null, ws: null, pending: new Map() };
+    const K = { ready: false, base, envId, project, pool, kernelId: null, ws: null, pending: new Map() };
     window.__hxw = K;
 
-    K.api = (path, opts) =>
-      fetch(base + '/api' + path, Object.assign({ credentials: 'include' }, opts || {}));
+    // The ingress base is NOT a stable constant: each env's Jupyter lab is
+    // served from a per-env `jupyterUrl` (the ingress id / path can differ, and
+    // a wrong base returns a 503/404 HTML page for /api/kernels). The SPA keeps
+    // the OIDC bearer in localStorage; the detail API returns the authoritative
+    // jupyterUrl (status: 2=running, 4=stopped). Resolve it once per page.
+    // (Ported from the proven huanxin_kernel_client.js — the hardcoded base
+    // only happened to work on ASI1.)
+    K.getAccessToken = () => {
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && k.indexOf('oidc.user:') === 0) {
+            const v = JSON.parse(localStorage.getItem(k));
+            if (v && v.access_token) return v.access_token;
+          }
+        }
+      } catch (e) {}
+      return null;
+    };
+    K.baseFromUrl = () => {
+      const q = new URLSearchParams(location.search);
+      const projectId = q.get('projectId');
+      const m = location.hash.match(/\/environment\/(dl-[0-9a-f]+)/i);
+      const id = K.envId || (m && m[1]);
+      if (!projectId || !id) return null;
+      const ingress = K.ingressId || '68b329';
+      return '/kunlun/ingress/' + ingress + '/' + projectId + '/' + id + '-0';
+    };
+    K.resolveBase = async (bust) => {
+      if (K.base && !bust && K.resolved) return K.base;
+      const tok = K.getAccessToken();
+      try {
+        // The detail API REQUIRES `projectid` + `poolid` headers; without them it
+        // returns code 170029 "项目id为空" (project id empty) and no jupyterUrl,
+        // which sent us to the hardcoded ASI1-only ingress -> 503/404 on ASI2/3/4
+        // (so the fast path silently fell back to the slow shell). With the
+        // headers it returns each env's authoritative jupyterUrl for any env.
+        const hdrs = { projectid: K.project, poolid: K.pool };
+        if (tok) hdrs.Authorization = 'Bearer ' + tok;
+        const r = await fetch('/kunlun/web/develop/v1/detail?id=' + encodeURIComponent(K.envId), {
+          credentials: 'include',
+          headers: hdrs,
+        });
+        if (r.ok) {
+          const j = await r.json();
+          const jurl = j && j.data && j.data.jupyterUrl;
+          K.status = j && j.data && j.data.status;
+          if (jurl) {
+            const mm = jurl.match(/\/kunlun\/ingress\/([^/]+)\//);
+            if (mm) K.ingressId = mm[1];
+            K.base = jurl.replace(/\/(lab|tree)(\?.*)?$/, '');
+            K.resolved = true;
+            return K.base;
+          }
+        }
+      } catch (e) {}
+      const derived = K.baseFromUrl();
+      if (!derived) throw new Error('could not resolve ingress base (detail + url fallback failed)');
+      K.base = derived;
+      K.resolved = true;
+      return K.base;
+    };
+
+    K.api = async (path, opts) => {
+      const b = await K.resolveBase();
+      // jupyterUrl may be ABSOLUTE (https://aihuanxin.cn/kunlun/ingress/…) or a
+      // path. Joining via `new URL` handles both; naive string concat produced
+      // "https://aihuanxin.cnhttps://…" for absolute URLs -> "Failed to fetch".
+      const u = new URL(b + '/api' + path, location.origin).toString();
+      return fetch(u, Object.assign({ credentials: 'include' }, opts || {}));
+    };
 
     // Prune kernels our leaked fire-and-forget DELETEs left behind: idle
     // (connections:0) kernels older than STALE_MS are orphans from dead
@@ -151,13 +233,33 @@ async function installClient(pg) {
       throw new Error('kernel create failed after retries (kernel cap reached?)');
     };
 
+    // Reuse an existing idle kernel (connections:0, execution_state:idle).
+    // On a long-lived env dozens of idle kernels accumulate; forcing a fresh
+    // POST then hits the server kernel cap ("kernel create failed after
+    // retries"). The platform only charges a websocket connection when we
+    // attach, so adopting a truly-idle kernel is safe and instant. Only fall
+    // back to creating one when none is idle.
+    K.adoptIdle = async () => {
+      try {
+        const r = await K.api('/kernels');
+        if (!r.ok) return null;
+        const kids = await r.json();
+        if (!Array.isArray(kids)) return null;
+        for (const k of kids) {
+          if (k && k.id && k.name === 'python3' && k.connections === 0 && k.execution_state === 'idle') {
+            return k.id;
+          }
+        }
+      } catch {}
+      return null;
+    };
+
     K.open = async () => {
       if (K.ws && K.ws.readyState === 1) return K.ws;
       if (!K.kernelId) {
-        // Own a DEDICATED kernel. Never adopt kernels[0]: on a shared env that
-        // is usually another session's kernel (possibly busy on a long training
-        // cell), and execs would queue behind it.
-        K.kernelId = await K.createKernel();
+        // Prefer reusing an idle kernel (instant, avoids the kernel cap);
+        // create only when the env has none free.
+        K.kernelId = (await K.adoptIdle()) || (await K.createKernel());
       }
       const url = location.origin.replace(/^http/, 'ws') + base + '/api/kernels/' + K.kernelId + '/channels';
       const ws = new WebSocket(url);
@@ -215,7 +317,7 @@ async function installClient(pg) {
     };
 
     K.ready = true;
-  }, { base: BASE, envId: ENV_ID });
+  }, { base: BASE, envId: ENV_ID, project: PROJECT, pool: POOL });
 }
 
 async function doExec(code, timeoutMs) {
@@ -244,6 +346,94 @@ async function handle(msg) {
     if (page && !page.isClosed()) await page.evaluate(() => window.__hxw && window.__hxw.drop()).catch(() => {});
     if (page && !page.isClosed()) await installClient(page);
     return { ok: true };
+  }
+  // Diagnostic: probe a set of candidate Jupyter URLs and report status +
+  // content-type + a short body snippet. Discriminates "wrong base/path" from
+  // "backend genuinely down" by comparing a working env (ASI1) to a broken one.
+  if (msg.op === 'kprobe') {
+    const pg = await ensurePage();
+    const r = await pg.evaluate(async () => {
+      const K = window.__hxw;
+      if (!K) return { err: 'client not installed' };
+      const out = [];
+      const base = await K.resolveBase().catch((e) => null);
+      const paths = ['/api/status', '/api/kernels', '/api/kernelspecs', '/lab', '/tree', '/api'];
+      const candidates = [];
+      if (base) for (const p of paths) candidates.push({ label: 'base' + p, url: new URL(base + p, location.origin).toString() });
+      // Also probe the raw jupyterUrl host root (no ingress path) as a control.
+      for (const c of candidates) {
+        try {
+          const res = await fetch(c.url, { credentials: 'include', redirect: 'manual' });
+          const ct = res.headers.get('content-type') || '';
+          const txt = await res.text();
+          out.push({ label: c.label, url: c.url, status: res.status, type: res.type, ct, snippet: txt.slice(0, 100).replace(/\s+/g, ' ') });
+        } catch (e) {
+          out.push({ label: c.label, url: c.url, err: String(e) });
+        }
+      }
+      return { base, probes: out };
+    });
+    return { ok: !r.err, diag: r };
+  }
+  // Diagnostic: list kernels (id/name/connections/execution_state) so we can
+  // see orphans filling the per-env kernel cap. Uses the worker's own RBAC-
+  // correct resolveBase, so it reads the same /api/kernels the exec path uses.
+  if (msg.op === 'klist') {
+    const pg = await ensurePage();
+    const r = await pg.evaluate(async () => {
+      const K = window.__hxw;
+      if (!K) return { err: 'client not installed' };
+      try {
+        // Raw detail API response — tells us the env's jupyterUrl + status so we
+        // can distinguish "Jupyter not provisioned" from "wrong ingress base".
+        let detail = null;
+        try {
+          const tok = K.getAccessToken();
+          const hdrs = { projectid: K.project, poolid: K.pool };
+          if (tok) hdrs.Authorization = 'Bearer ' + tok;
+          const dr = await fetch('/kunlun/web/develop/v1/detail?id=' + encodeURIComponent(K.envId), {
+            credentials: 'include', headers: hdrs,
+          });
+          const dt = await dr.text();
+          try { detail = { status: dr.status, data: JSON.parse(dt) }; } catch { detail = { status: dr.status, raw: dt.slice(0, 200) }; }
+        } catch (e) { detail = { err: String(e) }; }
+        const base = await K.resolveBase();
+        const res = await K.api('/kernels');
+        const txt = await res.text();
+        let kids = null; try { kids = JSON.parse(txt); } catch {}
+        return { base, kernApiStatus: res.status, count: Array.isArray(kids) ? kids.length : null,
+          kernels: Array.isArray(kids) ? kids.map(k => ({ id: k.id, name: k.name, conn: k.connections, st: k.execution_state, last: k.last_activity })) : null,
+          raw: Array.isArray(kids) ? undefined : txt.slice(0, 160), detail };
+      } catch (e) { return { err: String(e) }; }
+    });
+    return { ok: !r.err, diag: r };
+  }
+  // Diagnostic: delete orphans (conn:0 idle older than maxAgeMs, default 0=any
+  // age) to free the kernel cap. Bounded; never touches a connected kernel.
+  if (msg.op === 'kprune') {
+    const pg = await ensurePage();
+    const maxAge = Number(msg.maxAgeMs || 0);
+    const r = await pg.evaluate(async (age) => {
+      const K = window.__hxw;
+      if (!K) return { err: 'client not installed' };
+      const now = Date.now();
+      let deleted = 0, scanned = 0;
+      try {
+        const res = await K.api('/kernels');
+        const kids = await res.json();
+        if (!Array.isArray(kids)) return { err: 'no kernel array', status: res.status };
+        for (const k of kids) {
+          scanned++;
+          if (!k || !k.id || k.connections !== 0 || k.execution_state !== 'idle') continue;
+          const t = Date.parse(k.last_activity || '');
+          if (Number.isFinite(t) && now - t < age) continue;
+          try { await K.api('/kernels/' + k.id, { method: 'DELETE' }); deleted++; } catch {}
+          if (deleted >= 50) break;
+        }
+        return { scanned, deleted };
+      } catch (e) { return { err: String(e) }; }
+    }, maxAge);
+    return { ok: !r.err, diag: r };
   }
   // default: exec
   const r = await doExec(msg.code, msg.timeoutMs);

@@ -80,6 +80,77 @@ export function buildShellViaKernelCode(command: string, cwd?: string): string {
   ].join("\n");
 }
 
+/**
+ * Build Python source that runs a program (`code`) with the given interpreter
+ * as a subprocess INSIDE the persistent Jupyter kernel — the fast path for
+ * `run_code` (~0.35s) instead of the daemon's in-page xterm shell (~27s, and
+ * serialized behind a lock that a long shell/training command can hold for
+ * minutes). The subprocess keeps the kernel namespace clean (no variable
+ * leakage into the kernel), so `run_code` stays semantically a fresh program.
+ *
+ * The last expression `_p.returncode` becomes the kernel execute_result, so the
+ * caller reads the exit status from `res.result` with no marker parsing.
+ */
+export function buildProgramViaKernelCode(
+  code: string,
+  interpreter: "python3" | "node" | "bash",
+  cwd?: string,
+): string {
+  if (typeof code !== "string" || code.length === 0) throw new Error("code is empty");
+  const bin = interpreter === "node" ? "node" : interpreter === "bash" ? "bash" : "python3";
+  const cwdLit = cwd !== undefined ? JSON.stringify(cwd) : "None";
+  const codeLit = JSON.stringify(code);
+  return [
+    "import subprocess as _sp, sys as _sys",
+    `_p = _sp.run(${JSON.stringify(bin)}, input=${codeLit}, shell=False, capture_output=True, text=True, cwd=${cwdLit})`,
+    "_sys.stdout.write(_p.stdout)",
+    "_sys.stderr.write(_p.stderr)",
+    "_sys.stdout.flush()",
+    "_sys.stderr.flush()",
+    "_p.returncode",
+  ].join("\n");
+}
+
+/**
+ * Build Python source that reads up to `maxBytes` of a file and writes its
+ * base64 to stdout — the fast path for `read_file`. The last expression is the
+ * exit status (0 ok, 1 error), mirroring the shell version's contract so the
+ * caller decodes the same base64 payload either way.
+ */
+export function buildReadFileViaKernelCode(path: string, maxBytes: number): string {
+  const lim = Math.max(1, Math.floor(maxBytes));
+  return [
+    "import sys as _sys, base64 as _b64",
+    "try:",
+    `    with open(${JSON.stringify(path)}, 'rb') as _f: _data = _f.read(${lim})`,
+    "except Exception as _e:",
+    "    _sys.stderr.write('ERROR: ' + str(_e)); _sys.stdout.flush(); _sys.stderr.flush(); 1",
+    "else:",
+    "    _sys.stdout.write(_b64.b64encode(_data).decode()); _sys.stdout.flush(); 0",
+  ].join("\n");
+}
+
+/**
+ * Build Python source that writes base64-decoded content to `path` (creating
+ * parent dirs) — the fast path for `write_file`. The last expression is the
+ * exit status (0 ok, 1 error).
+ */
+export function buildWriteFileViaKernelCode(path: string, contentBase64: string): string {
+  if (!contentBase64) throw new Error("content is empty");
+  return [
+    "import sys as _sys, base64 as _b64, os as _os",
+    "try:",
+    `    _p = ${JSON.stringify(path)}`,
+    "    _d = _os.path.dirname(_p)",
+    "    if _d: _os.makedirs(_d, exist_ok=True)",
+    `    with open(_p, 'wb') as _f: _f.write(_b64.b64decode(${JSON.stringify(contentBase64)}))`,
+    "except Exception as _e:",
+    "    _sys.stderr.write('ERROR: ' + str(_e)); _sys.stdout.flush(); _sys.stderr.flush(); 1",
+    "else:",
+    "    _sys.stdout.flush(); 0",
+  ].join("\n");
+}
+
 /** Wrap text as `base64 -d > file`, so binary/large content is written intact. */
 export function buildWriteFileCommand(path: string, contentBase64: string): string {
   if (!contentBase64) throw new Error("content is empty");

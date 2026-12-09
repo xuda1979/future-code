@@ -375,6 +375,17 @@ export function defaultSupervisorDeps(health: (spec: EnvSpec) => Promise<DaemonH
       const repo = path.dirname(path.dirname(script));
       const logPath = `/tmp/huanxin-daemon-${spec.name}.log`;
       const out = openSync(logPath, "a");
+      // Use the SAME persistent per-env profile dir the healthy daemons use
+      // (browser-automation/profile-env/<name>), which holds the OAuth2-proxy
+      // cookie so the env is already authenticated. Spawning with a throwaway
+      // temp profile (HUANXIN_PROFILE_COPY_NAME) boots an UNAUTHENTICATED
+      // Chrome — the xterm shell never binds a live session and every command
+      // hangs. The base profile lives under the daemon repo's parent, so its
+      // sibling `profile-env` is derived from the script path, not cwd.
+      const baseProfileDir = process.env.HUANXIN_BASE_PROFILE_DIR
+        || path.join(repo, "profile");
+      const envProfileDir = process.env.HUANXIN_PROFILE_DIR
+        || path.join(path.dirname(baseProfileDir), "profile-env", spec.name);
       const child = spawn(resolveNode(), [script, spec.name, "--port", String(spec.port)], {
         cwd: repo,
         detached: true,
@@ -382,11 +393,18 @@ export function defaultSupervisorDeps(health: (spec: EnvSpec) => Promise<DaemonH
         env: {
           ...process.env,
           HUANXIN_HEADLESS: "1",
-          HUANXIN_PROFILE_COPY_NAME: process.env.HUANXIN_PROFILE_COPY_NAME || "quantum-rnd",
+          HUANXIN_PROFILE_DIR: envProfileDir,
+          // Pin this env's Chrome CDP port. huanxin_browser_launch.js defaults
+          // --remote-debugging-port to 9224 when unset; without an explicit
+          // per-env port, every supervisor-spawned daemon tries to bind 9224,
+          // collides with whichever env already owns it (e.g. ASI1), and wedges
+          // forever in launchPersistentContext (never reaches server.listen →
+          // env shows "unreachable"). Each spec already carries a stable cdpPort.
+          HUANXIN_CDP_PORT: String(spec.cdpPort),
         },
       });
       child.unref();
-      return `pid ${child.pid} log ${logPath}`;
+      return `pid ${child.pid} profile ${envProfileDir} log ${logPath}`;
     },
     async login(spec: EnvSpec) {
       const broker = await seedFromAuthBroker();
