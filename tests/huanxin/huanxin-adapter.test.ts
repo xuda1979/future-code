@@ -18,6 +18,7 @@ import {
   dirname,
 } from "../../adapters/huanxin/commands.ts";
 import { createHuanxinServer } from "../../adapters/huanxin/mcp-server.ts";
+import { DaemonSupervisor, parseSecretsFile, defaultSupervisorDeps } from "../../adapters/huanxin/supervisor.ts";
 
 // A fake daemon replicating only the loopback surface this adapter depends on.
 function fakeDaemon(): { server: Server; port: () => number; close: () => Promise<void> } {
@@ -233,6 +234,109 @@ test("dispatch: run_shell wraps the command and reports daemon status", async ()
       assert.equal(calls[0].waitMs, 120000); // default wait
     },
   );
+});
+
+test("dispatch: run_shell uses the fast kernel-subprocess path when a pool is present", async () => {
+  const pooled: { env: string; code: string; timeoutMs: number }[] = [];
+  let execUsed = false;
+  await withServer(
+    () => ({
+      health: async () => healthCanned,
+      exec: async () => {
+        execUsed = true;
+        return { output: "daemon-shell\n", commandStatus: 0, commandOk: true };
+      },
+    }),
+    async (client) => {
+      const res: any = await client.callTool({
+        name: "run_shell",
+        arguments: { env: "ASI1", command: "ls -lrt", cwd: "/root" },
+      });
+      assert.notEqual(res.isError, true);
+      const parsed = JSON.parse(res.content[0].text);
+      assert.equal(parsed.transport, "kernel-subprocess");
+      assert.equal(parsed.exitStatus, 0);
+      assert.equal(parsed.ok, true);
+      assert.equal(execUsed, false); // daemon shell not touched
+      // The command runs as a subprocess via the kernel, with the requested cwd.
+      assert.match(pooled[0].code, /import subprocess as _sp/);
+      assert.ok(pooled[0].code.includes('"ls -lrt"'));
+      assert.ok(pooled[0].code.includes('cwd="/root"'));
+    },
+    {
+      kernelPool: {
+        exec: async (spec: any, code: string, timeoutMs: number) => {
+          pooled.push({ env: spec.name, code, timeoutMs });
+          return { ok: true, ms: 350, output: "a.txt\nb.txt\n", result: "0" };
+        },
+      },
+    },
+  );
+});
+
+test("dispatch: run_shell reports a nonzero kernel-subprocess exit status as not ok, without daemon retry", async () => {
+  let execUsed = false;
+  await withServer(
+    () => ({
+      health: async () => healthCanned,
+      exec: async () => {
+        execUsed = true;
+        return { output: "daemon\n", commandStatus: 0, commandOk: true };
+      },
+    }),
+    async (client) => {
+      const res: any = await client.callTool({
+        name: "run_shell",
+        arguments: { env: "ASI1", command: "false" },
+      });
+      const parsed = JSON.parse(res.content[0].text);
+      assert.equal(parsed.transport, "kernel-subprocess");
+      assert.equal(parsed.exitStatus, 3);
+      assert.equal(parsed.ok, false);
+      assert.equal(execUsed, false);
+    },
+    {
+      kernelPool: {
+        exec: async () => ({ ok: true, ms: 120, output: "", result: "3" }),
+      },
+    },
+  );
+});
+
+test("dispatch: run_shell falls back to the daemon shell when the kernel path errors", async () => {
+  let execUsed = false;
+  const supervisor = new DaemonSupervisor({
+    deps: {
+      health: async () => healthCanned as any,
+      spawnDaemon: () => "pid 1",
+      login: async () => ({ ok: true }),
+      sleep: async () => {},
+      now: () => 0,
+    },
+  });
+  const server = createHuanxinServer({
+    createClient: () => ({
+      health: async () => healthCanned,
+      exec: async () => {
+        execUsed = true;
+        return { output: "daemon-fallback\n", commandStatus: 0, commandOk: true };
+      },
+    }) as any,
+    kernelPool: { exec: async () => { throw new Error("cdp down"); } },
+    supervisor,
+  });
+  const [serverT, clientT] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "t", version: "0.0.0" });
+  await Promise.all([server.connect(serverT), client.connect(clientT)]);
+  try {
+    const res: any = await client.callTool({ name: "run_shell", arguments: { env: "ASI1", command: "echo hi" } });
+    assert.notEqual(res.isError, true);
+    const parsed = JSON.parse(res.content[0].text);
+    assert.equal(parsed.output, "daemon-fallback\n");
+    assert.equal(execUsed, true);
+  } finally {
+    await Promise.all([server.close(), client.close()]);
+  }
 });
 
 test("dispatch: run_kernel prefers the CDP worker pool and reports latency", async () => {
@@ -505,4 +609,238 @@ test("portability: adapter loads under node --experimental-strip-types", async (
     (r.stdout || "").includes('"serverInfo"'),
     `no initialize response from ${realNode}; stderr:\n${stderr}`,
   );
+});
+
+// ---------------------------------------------------------------------------
+// Daemon supervisor: auto-start / auto-login / keepalive policy, driven with
+// fakes so no real daemon or browser is touched.
+// ---------------------------------------------------------------------------
+
+function readyHealth(overrides: Partial<DaemonHealthLike> = {}): DaemonHealthLike {
+  return {
+    ok: true, ready: true, startupState: "ready", startupError: null,
+    env: "ASI1", port: 1, pid: 1, uptime: 1, commandCount: 0, busy: false,
+    busyAgeMs: 0, shellSurfaceReady: true, authDriftDetected: false,
+    currentUrl: "https://aihuanxin.cn/x", healthSummary: "ready", ...overrides,
+  };
+}
+type DaemonHealthLike = Parameters<DaemonSupervisor["probe"]> extends never ? never : any;
+
+/** A fake clock/sleep so deadline+poll loops run instantly and deterministically. */
+function fakeClock(stepMs = 1_000) {
+  let t = 0;
+  return {
+    now: () => t,
+    sleep: async (ms: number) => { t += Math.max(ms, stepMs); },
+    advance: (ms: number) => { t += ms; },
+  };
+}
+
+test("supervisor: reachable + ready => action ready, no spawn, no login", async () => {
+  const clock = fakeClock();
+  let spawned = 0, loggedIn = 0;
+  const sup = new DaemonSupervisor({
+    deps: {
+      health: async () => readyHealth(),
+      spawnDaemon: () => { spawned++; return "pid 1"; },
+      login: async () => { loggedIn++; return { ok: true }; },
+      sleep: clock.sleep, now: clock.now,
+    },
+    pollMs: 10,
+  });
+  const r = await sup.ensureReady(ENVS.ASI1);
+  assert.equal(r.ok, true);
+  assert.equal(r.action, "ready");
+  assert.equal(spawned, 0);
+  assert.equal(loggedIn, 0);
+});
+
+test("supervisor: unreachable daemon => spawns it, waits, then ready", async () => {
+  const clock = fakeClock();
+  let spawned = 0;
+  let up = false;
+  const sup = new DaemonSupervisor({
+    deps: {
+      health: async () => {
+        if (!up) throw new Error("ECONNREFUSED");
+        return readyHealth();
+      },
+      spawnDaemon: () => { spawned++; up = true; return "pid 99"; }, // comes up on spawn
+      login: async () => ({ ok: true }),
+      sleep: clock.sleep, now: clock.now,
+    },
+    pollMs: 10, bootDeadlineMs: 60_000,
+  });
+  const r = await sup.ensureReady(ENVS.ASI1);
+  assert.equal(r.ok, true);
+  assert.equal(r.action, "started");
+  assert.equal(spawned, 1);
+});
+
+test("supervisor: spawn succeeds but daemon never comes up => unreachable past deadline", async () => {
+  const clock = fakeClock();
+  const sup = new DaemonSupervisor({
+    deps: {
+      health: async () => { throw new Error("ECONNREFUSED"); },
+      spawnDaemon: () => "pid 1",
+      login: async () => ({ ok: true }),
+      sleep: clock.sleep, now: clock.now,
+    },
+    pollMs: 10, bootDeadlineMs: 50,
+  });
+  const r = await sup.ensureReady(ENVS.ASI1);
+  assert.equal(r.ok, false);
+  assert.equal(r.action, "unreachable");
+});
+
+test("supervisor: auth drift => login clears it (relogged)", async () => {
+  const clock = fakeClock();
+  let loggedIn = 0;
+  const sup = new DaemonSupervisor({
+    deps: {
+      health: async () => (loggedIn > 0 ? readyHealth() : readyHealth({ ready: false, authDriftDetected: true })),
+      spawnDaemon: () => "pid 1",
+      login: async () => { loggedIn++; return { ok: true }; },
+      sleep: clock.sleep, now: clock.now,
+    },
+    pollMs: 10,
+  });
+  const r = await sup.ensureReady(ENVS.ASI1);
+  assert.equal(r.ok, true);
+  assert.equal(r.action, "relogged");
+  assert.equal(loggedIn, 1);
+});
+
+test("supervisor: auth drift that login cannot fix => auth_failed after bounded attempts", async () => {
+  const clock = fakeClock();
+  let loggedIn = 0;
+  const sup = new DaemonSupervisor({
+    deps: {
+      health: async () => readyHealth({ ready: false, authDriftDetected: true }),
+      spawnDaemon: () => "pid 1",
+      login: async () => { loggedIn++; return { ok: false, detail: "captcha fail" }; },
+      sleep: clock.sleep, now: clock.now,
+    },
+    maxLoginAttempts: 2, pollMs: 10,
+  });
+  const r = await sup.ensureReady(ENVS.ASI1);
+  assert.equal(r.ok, false);
+  assert.equal(r.action, "auth_failed");
+  assert.equal(loggedIn, 2); // bounded, not infinite
+});
+
+test("supervisor: keepaliveOnce ensures every registered env", async () => {
+  const clock = fakeClock();
+  const seen: string[] = [];
+  const sup = new DaemonSupervisor({
+    deps: {
+      health: async (spec) => { seen.push(spec.name); return readyHealth(); },
+      spawnDaemon: () => "pid 1",
+      login: async () => ({ ok: true }),
+      sleep: clock.sleep, now: clock.now,
+    },
+    pollMs: 10,
+    envs: [ENVS.ASI1, ENVS.ASI2],
+  });
+  await sup.keepaliveOnce();
+  assert.deepEqual(seen.sort(), ["ASI1", "ASI2"]);
+});
+
+test("supervisor: parseSecretsFile extracts export/plain/quote forms", () => {
+  const parsed = parseSecretsFile(
+    "# comment\n" +
+    "export HUANXIN_LOGIN_PHONE=xuda1979\n" +
+    'HUANXIN_LOGIN_PASSWORD="p@ss w0rd"\n' +
+    "PLAIN=value\n" +
+    "\n",
+  );
+  assert.equal(parsed.HUANXIN_LOGIN_PHONE, "xuda1979");
+  assert.equal(parsed.HUANXIN_LOGIN_PASSWORD, "p@ss w0rd");
+  assert.equal(parsed.PLAIN, "value");
+});
+
+test("supervisor: defaultSupervisorDeps login falls back to autologin when broker down", async () => {
+  // Point the broker at a dead port so seedFromAuthBroker fails, and remove the
+  // autologin script so runAutoLogin returns a clear error (no creds needed).
+  const prevPort = process.env.HUANXIN_AUTH_BROKER_PORT;
+  const prevScript = process.env.HX_AUTOLOGIN_SCRIPT;
+  process.env.HUANXIN_AUTH_BROKER_PORT = "1"; // refused
+  process.env.HX_AUTOLOGIN_SCRIPT = "/nonexistent/autologin.js";
+  try {
+    const deps = defaultSupervisorDeps(async () => readyHealth());
+    const r = await deps.login(ENVS.ASI1);
+    assert.equal(r.ok, false);
+    // Broker is down, so it falls through to autologin, which reports the first
+    // unavailable prerequisite (missing password or missing script). Either way
+    // it is a non-throwing, actionable failure (never a crash).
+    assert.match(String(r.detail), /broker|auto-login|password|missing/i);
+  } finally {
+    if (prevPort === undefined) delete process.env.HUANXIN_AUTH_BROKER_PORT; else process.env.HUANXIN_AUTH_BROKER_PORT = prevPort;
+    if (prevScript === undefined) delete process.env.HX_AUTOLOGIN_SCRIPT; else process.env.HX_AUTOLOGIN_SCRIPT = prevScript;
+  }
+});
+
+test("dispatch: run_shell auto-ensures a dead daemon before exec (supervisor start)", async () => {
+  const clock = fakeClock();
+  let up = false;
+  const supervisor = new DaemonSupervisor({
+    deps: {
+      health: async () => { if (!up) throw new Error("down"); return readyHealth(); },
+      spawnDaemon: () => { up = true; return "pid 7"; },
+      login: async () => ({ ok: true }),
+      sleep: clock.sleep, now: clock.now,
+    },
+    pollMs: 10, bootDeadlineMs: 60_000,
+  });
+  const server = createHuanxinServer({
+    createClient: () => ({
+      health: async () => readyHealth(),
+      exec: async () => ({ output: "after-start\n", commandStatus: 0, commandOk: true }),
+    }) as any,
+    kernelPool: null,
+    supervisor,
+  });
+  const [serverT, clientT] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "t", version: "0.0.0" });
+  await Promise.all([server.connect(serverT), client.connect(clientT)]);
+  try {
+    const res: any = await client.callTool({ name: "run_shell", arguments: { env: "ASI1", command: "echo hi" } });
+    assert.notEqual(res.isError, true);
+    assert.equal(JSON.parse(res.content[0].text).output, "after-start\n");
+  } finally {
+    await Promise.all([server.close(), client.close()]);
+  }
+});
+
+test("dispatch: exec fails closed with actionable error when supervisor cannot ready the env", async () => {
+  const clock = fakeClock();
+  const supervisor = new DaemonSupervisor({
+    deps: {
+      health: async () => { throw new Error("down"); },
+      spawnDaemon: () => "pid 1",
+      login: async () => ({ ok: true }),
+      sleep: clock.sleep, now: clock.now,
+    },
+    pollMs: 10, bootDeadlineMs: 40,
+  });
+  let execUsed = false;
+  const server = createHuanxinServer({
+    createClient: () => ({
+      health: async () => readyHealth(),
+      exec: async () => { execUsed = true; return { output: "", commandStatus: 0, commandOk: true }; },
+    }) as any,
+    kernelPool: null,
+    supervisor,
+  });
+  const [serverT, clientT] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: "t", version: "0.0.0" });
+  await Promise.all([server.connect(serverT), client.connect(clientT)]);
+  try {
+    const res: any = await client.callTool({ name: "run_shell", arguments: { env: "ASI1", command: "echo hi" } });
+    assert.equal(res.isError, true);
+    assert.match(res.content[0].text, /unreachable/);
+    assert.equal(execUsed, false);
+  } finally {
+    await Promise.all([server.close(), client.close()]);
+  }
 });

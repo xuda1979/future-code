@@ -38,6 +38,25 @@ daemon changes — these MCP tools keep the same contract.
 | `read_file`         | read a file (base64 lossless; text or base64 out)   |
 | `write_file`        | write a file (utf8 or base64; creates parent dirs)  |
 
+### `run_shell` — the fast path
+
+`run_shell` is the primary `huanxin("ASI1", "ls -lrt")` surface. The in-page
+`xterm` shell is inherently slow (~**27 s** per command end-to-end). So the
+tool routes the command through the **reused `run_kernel` fast path**: it runs
+the command as a shell subprocess *inside the persistent Jupyter kernel*
+(`buildShellViaKernelCode` in `commands.ts`), which measured **~0.2 s warm /
+~2.7 s cold** on ASI1 whenever the kernel worker is up — a ~100× improvement.
+
+- `transport: "kernel-subprocess"` — fast path (default when a kernel pool is
+  available). Returns `exitStatus`, stdout/stderr, and `ok` (true only when the
+  process exited 0).
+- Daemon `xterm` fallback — used when the kernel path is unavailable or
+  `HX_SHELL_FORCE_DAEMON=1`. Same output contract, `transport: "daemon"`.
+
+The other side-effectful tools (`run_code`, `read_file`, `write_file`, and
+`run_kernel`'s daemon fallback) each call the supervisor's `ensureReady` first,
+so a dead or logged-out daemon is transparently restarted/re-authenticated.
+
 ### `run_kernel` — the fast + stable path
 
 `run_kernel` runs Python in a **persistent Jupyter kernel** and keeps
@@ -62,6 +81,29 @@ It auto-restarts on crash and drops its kernel after `HX_WORKER_IDLE_MS`
 `env` is always one of `ASI1`, `ASI2`, `ASI3` (fail-closed for anything else).
 Output is capped (256 KiB exec, 1 MiB read) so a runaway command can't flood the
 model context.
+
+## Supervisor — self-healing, keepalive, auto-login
+
+`supervisor.ts` (`DaemonSupervisor`) keeps the resident daemons alive so the
+tools above stay fast without manual intervention:
+
+- **Auto-start** — `ensureReady(spec)` probes `/health`; if the daemon is dead
+  it spawns it (`HX_DAEMON_SCRIPT`) and polls until `bootDeadlineMs`. The
+  side-effectful tools call this before acting.
+- **Auto-login** — on `authDrift`/logged-out it re-authenticates as
+  `xuda1979`, in precedence order: (1) seed cookies from the local auth broker
+  (`HUANXIN_AUTH_BROKER_PORT`, default 19090), else (2) run the captcha-solving
+  auto-login script (`HX_AUTOLOGIN_SCRIPT`). Password precedence:
+  `HUANXIN_LOGIN_PASSWORD` env > secrets file (`HX_SECRETS_FILE`, default
+  `~/.codex/secrets/huanxin.env`).
+- **Keepalive** — `startKeepalive()` periodically re-probes every env (and
+  re-ensures a dead/logged-out one) on `HX_KEEPALIVE_MS` (default 120 s).
+  The daemon itself already heartbeats/reloads its page; this adds a
+  process-level watchdog for the whole env set.
+
+Env vars: `HX_KEEPALIVE_MS`, `HX_SHELL_FORCE_DAEMON`, `HX_SECRETS_FILE`,
+`HX_DAEMON_SCRIPT`, `HX_AUTOLOGIN_SCRIPT`, `HX_NODE`,
+`HUANXIN_AUTH_BROKER_PORT`, `HUANXIN_LOGIN_PASSWORD`.
 
 ## Wiring into Future Code
 

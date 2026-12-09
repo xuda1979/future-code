@@ -26,10 +26,12 @@ import {
 import { DaemonClient, HuanxinClientError } from "./client.ts";
 import { ENVS, ENV_NAMES, requireEnv, type EnvSpec } from "./envs.ts";
 import { KernelWorkerPool } from "./kernel-worker-client.ts";
+import { DaemonSupervisor, defaultSupervisorDeps } from "./supervisor.ts";
 import {
   buildCodeCommand,
   buildReadFileCommand,
   buildShellCommand,
+  buildShellViaKernelCode,
   buildWriteFileCommand,
   decodeBase64Payload,
 } from "./commands.ts";
@@ -229,6 +231,13 @@ export interface HuanxinServerOptions {
    * pool; pass `null` to disable (tests) or a fake to stub it.
    */
   kernelPool?: KernelPoolLike | null;
+  /**
+   * Daemon supervisor: auto-starts a dead daemon, logs in on auth drift, and
+   * runs a keepalive loop so `huanxin(...)` never fails just because the
+   * resident daemon died or its SSO lapsed. In production (no injected
+   * `createClient`) a real supervisor is created; tests pass `null`.
+   */
+  supervisor?: DaemonSupervisor | null;
 }
 
 /**
@@ -242,6 +251,37 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
   // holds the daemon) and gives each session its own kernel on a shared env.
   const kernelPool: KernelPoolLike | null =
     opts.kernelPool === undefined ? new KernelWorkerPool() : opts.kernelPool;
+
+  // Daemon supervisor: keeps the resident browser daemons alive + logged in.
+  // Only constructed in production (no injected client, not disabled); tests
+  // pass `supervisor: null`. It auto-starts a dead daemon, logs in on auth
+  // drift, and runs a low-frequency keepalive so an idle pool never rots.
+  // Production (no injected client) gets the real supervisor; an injected
+  // client means tests/wrappers manage the daemon themselves, so skip it.
+  const supervisor: DaemonSupervisor | null =
+    opts.supervisor !== undefined
+      ? opts.supervisor
+      : opts.createClient
+        ? null
+        : new DaemonSupervisor({
+            deps: defaultSupervisorDeps((spec) => createClient(spec).health()),
+            envs: ENV_NAMES.map((n) => ENVS[n]),
+            keepaliveMs: Number(process.env.HX_KEEPALIVE_MS ?? 120_000),
+          });
+  supervisor?.startKeepalive();
+
+  /**
+   * Ensure an env's daemon is reachable + ready + authenticated before an
+   * exec. Returns an error result to surface to the model, or null if usable.
+   */
+  async function ensure(spec: EnvSpec): Promise<{ content: { type: "text"; text: string }[]; isError: true } | null> {
+    if (!supervisor) return null;
+    const r = await supervisor.ensureReady(spec);
+    if (r.ok) return null;
+    return fail(
+      `[${r.action}] ${spec.name} not ready after ${r.waitedMs}ms${r.detail ? `: ${r.detail}` : ""}`,
+    );
+  }
 
   const server = new Server(
     { name: "future-code-huanxin", version: "0.1.0" },
@@ -332,6 +372,12 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
             }
           }
 
+          // The CDP path above does not touch the daemon, so it needs no
+          // readiness gate. Paths 2/3 do — ensure the daemon is up + logged in
+          // before we depend on it (auto-start / auto-login / keepalive).
+          const ready = await ensure(spec);
+          if (ready) return ready;
+
           // Path 2: in-daemon /kernel (serialized with the shell lock).
           if (typeof client.kernel === "function") {
             try {
@@ -363,9 +409,52 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           const spec = requireEnv(a.env);
           const command = String(a.command ?? "");
           if (!command) return fail("command is required");
-          const waitMs = clampWait(a.waitMs);
-          const cmd = buildShellCommand(command, { cwd: a.cwd ? String(a.cwd) : undefined });
-          return runInEnv(createClient(spec), cmd, waitMs);
+          const cwd = a.cwd ? String(a.cwd) : undefined;
+          const timeoutMs = clampWait(a.waitMs);
+          const forceDaemon = process.env.HX_SHELL_FORCE_DAEMON === "1";
+
+          // Fast path: run the command as a subprocess inside the persistent
+          // Jupyter kernel (~0.35s) instead of the daemon's in-page xterm shell
+          // (~27s). This is what makes huanxin(env, "ls -lrt") usable. The
+          // daemon's shell surface is still reconciled by `ensure()`/keepalive
+          // so the fallback stays warm.
+          if (kernelPool && !forceDaemon) {
+            try {
+              const res = await kernelPool.exec(
+                spec,
+                buildShellViaKernelCode(command, cwd),
+                timeoutMs,
+              );
+              if (res.ok || res.err === "timeout" || res.err === "worker_timeout") {
+                const status = res.result != null ? Number(res.result) : null;
+                const clipped = clip(res.output ?? "");
+                return ok({
+                  env: spec.name,
+                  ok: res.ok && (status === null || status === 0),
+                  transport: "kernel-subprocess",
+                  exitStatus: Number.isFinite(status) ? status : null,
+                  durationMs: res.ms,
+                  truncated: clipped.truncated,
+                  output: clipped.text,
+                  ...(res.err ? { kernelError: res.err } : {}),
+                  ...(res.error ? { error: res.error } : {}),
+                });
+              }
+              console.error(
+                `[huanxin-mcp] kernel-subprocess shell failed for ${spec.name}: ${res.error ?? res.err ?? "unknown"}; using daemon shell`,
+              );
+            } catch (e) {
+              console.error(
+                `[huanxin-mcp] kernel-subprocess shell transport failed for ${spec.name}: ${errorText(e)}; using daemon shell`,
+              );
+            }
+          }
+
+          // Fallback: the daemon's in-page xterm shell (slower but authoritative).
+          const ready = await ensure(spec);
+          if (ready) return ready;
+          const cmd = buildShellCommand(command, { cwd });
+          return runInEnv(createClient(spec), cmd, timeoutMs);
         }
 
         case "run_code": {
@@ -374,6 +463,8 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           if (!code) return fail("code is required");
           const interp = (a.interpreter as "python3" | "node" | "bash") ?? "python3";
           if (!["python3", "node", "bash"].includes(interp)) return fail("interpreter must be python3|node|bash");
+          const ready = await ensure(spec);
+          if (ready) return ready;
           const waitMs = clampWait(a.waitMs);
           const prog = buildCodeCommand(code, interp);
           const cmd = a.cwd ? buildShellCommand(prog, { cwd: String(a.cwd) }) : prog;
@@ -384,6 +475,8 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           const spec = requireEnv(a.env);
           const path = String(a.path ?? "");
           if (!path) return fail("path is required");
+          const ready = await ensure(spec);
+          if (ready) return ready;
           const maxBytes = Math.min(Number(a.maxBytes ?? 262144) || 262144, MAX_READ_BYTES);
           const waitMs = clampWait(a.waitMs);
           const res = await createClient(spec).exec(buildReadFileCommand(path, maxBytes), waitMs);
@@ -417,6 +510,8 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           const raw = String(a.content ?? "");
           const encoding = (a.encoding as "utf8" | "base64") ?? "utf8";
           if (!["utf8", "base64"].includes(encoding)) return fail("encoding must be utf8|base64");
+          const ready = await ensure(spec);
+          if (ready) return ready;
           const b64 = encoding === "base64" ? raw : Buffer.from(raw, "utf8").toString("base64");
           const waitMs = clampWait(a.waitMs);
           const res = await createClient(spec).exec(buildWriteFileCommand(path, b64), waitMs);

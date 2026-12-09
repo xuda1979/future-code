@@ -51,6 +51,35 @@ export function buildCodeCommand(code: string, interpreter: "python3" | "node" |
   return `${bin} - <<'__FUTURE_CODE_PROGRAM__'\n${code}\n__FUTURE_CODE_PROGRAM__`;
 }
 
+/**
+ * Build Python source that runs a shell command inside the env via the
+ * persistent Jupyter kernel's `subprocess` — the fast path for `run_shell`.
+ *
+ * Why: the daemon's in-page xterm shell is ~27 s per command (it waits on the
+ * terminal surface), while a kernel subprocess is ~0.35 s (verified live on
+ * ASI1 2026-12-09). The last expression `_r.returncode` becomes the kernel's
+ * execute_result, so the caller reads the exit status from `res.result` with
+ * zero marker parsing (stream output stays clean in `res.output`).
+ *
+ * `command` is JSON-encoded into a Python string literal: the JSON string
+ * grammar is a safe subset of Python's for shell text, so no quoting pitfalls.
+ * The `!` in JSON.stringify never produces a bogus escape for shell input.
+ */
+export function buildShellViaKernelCode(command: string, cwd?: string): string {
+  if (typeof command !== "string") throw new Error("command must be a string");
+  const cwdLit = cwd !== undefined ? JSON.stringify(cwd) : "None";
+  const cmdLit = JSON.stringify(command);
+  return [
+    "import subprocess as _sp, sys as _sys",
+    `_r = _sp.run(${cmdLit}, shell=True, capture_output=True, text=True, cwd=${cwdLit})`,
+    "_sys.stdout.write(_r.stdout)",
+    "_sys.stderr.write(_r.stderr)",
+    "_sys.stdout.flush()",
+    "_sys.stderr.flush()",
+    "_r.returncode",
+  ].join("\n");
+}
+
 /** Wrap text as `base64 -d > file`, so binary/large content is written intact. */
 export function buildWriteFileCommand(path: string, contentBase64: string): string {
   if (!contentBase64) throw new Error("content is empty");
