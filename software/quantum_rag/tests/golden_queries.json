@@ -1,0 +1,19 @@
+{
+  "note": "Developer-written paraphrase queries (NOT benchmark text). Each maps to the doc ids that should be retrieved. Used to measure recall@k / MRR independently of the IBM benchmark.",
+  "queries": [
+    {"q": "how do I run a circuit on a local simulator and get counts", "relevant": ["pattern.measure_counts", "pattern.backends_execution"]},
+    {"q": "replace execute with backend.run on a qiskit_aer simulator", "relevant": ["migration.execute_removed"]},
+    {"q": "cannot import name 'Aer' from qiskit", "relevant": ["migration.aer_import", "error.import_signatures"]},
+    {"q": "bind_parameters is gone, how do I bind a Parameter", "relevant": ["migration.bind_parameters", "error.attribute_type"]},
+    {"q": "prepare a GHZ state on n qubits", "relevant": ["pattern.state_prep"]},
+    {"q": "look at the final statevector of my circuit up to global phase", "relevant": ["pattern.statevector_unitary"]},
+    {"q": "transpile a circuit for a backend and export to QASM", "relevant": ["pattern.transpile_qasm"]},
+    {"q": "Unroller pass removed, how to rewrite to a basis", "relevant": ["migration.unroller"]},
+    {"q": "qiskit.opflow is missing, use SparsePauliOp", "relevant": ["migration.removed_modules"]},
+    {"q": "Sampler primitive requires a backend or session", "relevant": ["migration.primitives"]},
+    {"q": "what output format should my code block use", "relevant": ["format.submission"]},
+    {"q": "which module holds Statevector and Operator", "relevant": ["concept.api_map", "pattern.statevector_unitary"]},
+    {"q": "create a fake backend coupling map for testing", "relevant": ["pattern.backends_execution"]},
+    {"q": "assign parameters in place on a parametrized circuit", "relevant": ["migration.bind_parameters", "api.QuantumCircuit.assign_parameters"]}
+  ]
+}

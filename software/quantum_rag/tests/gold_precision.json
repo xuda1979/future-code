@@ -1,0 +1,94 @@
+{
+  "_note": "Hand-labeled relevance gold set. `relevant` = documents a quantum engineer would genuinely find useful for THIS problem (comprehensive, not minimal). `irrelevant_must_not` = documents that must NEVER appear: format-contract docs (always), plus any doc from a clearly wrong class for this task. Labels are human judgments from reading each doc, not a token rule. `on_domain:false` problems must return an EMPTY context.",
+  "cases": [
+    {
+      "id": "teleport_counts",
+      "query": "Teleport the state RZ(0.8)RY(1.1)|0> in Qiskit. Prepare it using RY(1.1) then RZ(0.8). Apply a standard teleportation circuit with a Bell pair, measure the two source qubits, apply conditional corrections, and report counts from 1024 shots.",
+      "on_domain": true,
+      "relevant": ["pattern.state_prep", "pattern.measure_counts", "pattern.backends_execution",
+                   "migration.primitives", "api.QuantumCircuit.measure", "api.QuantumCircuit.rz",
+                   "api.QuantumCircuit.ry"],
+      "irrelevant_must_not": ["format.submission", "migration.unroller", "error.import_signatures",
+                              "pattern.transpile_qasm"]
+    },
+    {
+      "id": "w_state",
+      "query": "Prepare the exact 3-qubit W state in Qiskit using StatePreparation applied to a normalized amplitude vector, and verify with Statevector that the amplitudes match.",
+      "on_domain": true,
+      "relevant": ["pattern.state_prep", "api.qiskit.circuit.library.StatePreparation",
+                   "pattern.statevector_unitary", "api.qiskit.quantum_info.Statevector"],
+      "irrelevant_must_not": ["format.submission", "migration.execute_removed",
+                              "api.qiskit.circuit.ParameterVector", "error.import_signatures"]
+    },
+    {
+      "id": "grover",
+      "query": "Implement Grover search for a marked state with 3 qubits using a phase oracle and the diffusion operator, run for the optimal number of iterations, and return the measured counts.",
+      "on_domain": true,
+      "relevant": ["api.qiskit.circuit.library.GroverOperator", "pattern.backends_execution",
+                   "pattern.measure_counts", "pattern.state_prep", "pattern.statevector_unitary"],
+      "irrelevant_must_not": ["format.submission", "migration.removed_modules",
+                              "api.qiskit.circuit.library.PhaseEstimation"]
+    },
+    {
+      "id": "qft_unitary",
+      "query": "Build a QFT circuit on 4 qubits and obtain its unitary matrix; compare it against the analytic Fourier transform to validate correctness.",
+      "on_domain": true,
+      "relevant": ["pattern.statevector_unitary", "api.qiskit.circuit.library.QFTGate",
+                   "api.qiskit.circuit.library.QFT", "api.qiskit.circuit.library.UnitaryGate"],
+      "irrelevant_must_not": ["format.submission", "pattern.measure_counts", "migration.execute_removed"]
+    },
+    {
+      "id": "legacy_execute_migration",
+      "query": "This code fails with ImportError: cannot import name 'execute' from 'qiskit'. Rewrite it to run on an AerSimulator backend and get counts.",
+      "on_domain": true,
+      "relevant": ["error.import_signatures", "migration.execute_removed", "migration.aer_import",
+                   "pattern.backends_execution", "pattern.measure_counts", "api.qiskit_aer.AerSimulator"],
+      "irrelevant_must_not": ["format.submission", "pattern.state_prep", "api.qiskit.circuit.library.QFT"]
+    },
+    {
+      "id": "bind_parameters",
+      "query": "My circuit uses circuit.bind_parameters({theta: value}) and raises AttributeError: 'QuantumCircuit' object has no attribute 'bind_parameters'. Show the modern equivalent.",
+      "on_domain": true,
+      "relevant": ["error.attribute_type", "migration.bind_parameters",
+                   "api.QuantumCircuit.assign_parameters"],
+      "irrelevant_must_not": ["format.submission", "pattern.measure_counts", "pattern.state_prep"]
+    },
+    {
+      "id": "transpile_qasm_roundtrip",
+      "query": "Transpile a circuit to a target backend with an optimization level, then export it to OpenQASM 3 and load it back with from_qasm_str.",
+      "on_domain": true,
+      "relevant": ["pattern.transpile_qasm", "api.QuantumCircuit.from_qasm_str", "api.qiskit.transpile",
+                   "pattern.backends_execution", "migration.unroller"],
+      "irrelevant_must_not": ["format.submission", "pattern.measure_counts", "pattern.state_prep"]
+    },
+    {
+      "id": "entropy_partial_trace",
+      "query": "Compute the von Neumann entropy of the reduced density matrix of a Bell state using quantum_info entropy and partial_trace.",
+      "on_domain": true,
+      "relevant": ["api.qiskit.quantum_info.partial_trace", "api.qiskit.quantum_info.entropy",
+                   "api.qiskit.quantum_info.DensityMatrix"],
+      "irrelevant_must_not": ["format.submission", "concept.api_map", "pattern.state_prep"]
+    },
+    {
+      "id": "off_jsonl_etl",
+      "query": "Implement a memory-bounded JSONL ETL CLI that streams a large file, transforms records, and writes them out with a self-contained test fixture generator.",
+      "on_domain": false,
+      "relevant": [],
+      "irrelevant_must_not": ["format.submission", "migration.execute_removed", "pattern.state_prep", "error.import_signatures"]
+    },
+    {
+      "id": "off_plugin_registry",
+      "query": "Design and implement a small typed plugin registry supporting 12 fixture plugins with precedence layers and validation.",
+      "on_domain": false,
+      "relevant": [],
+      "irrelevant_must_not": ["format.submission", "migration.execute_removed", "pattern.measure_counts", "concept.api_map"]
+    },
+    {
+      "id": "off_config_loader",
+      "query": "Build a typed configuration loader with exactly four precedence layers, from low to high, merging dictionaries.",
+      "on_domain": false,
+      "relevant": [],
+      "irrelevant_must_not": ["format.submission", "migration.execute_removed", "pattern.state_prep", "api.qiskit.QuantumCircuit"]
+    }
+  ]
+}
