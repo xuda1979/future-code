@@ -93,6 +93,13 @@ class EnvWorker {
     });
     child.on("exit", () => {
       this.child = null;
+      // Drop any partial line the dying child left in the buffer. If we keep it,
+      // the replacement child's first full response gets prefixed with the stale
+      // fragment, fails JSON.parse, and is consumed-and-dropped by onData — that
+      // exec (and every later one on the same replacement) then stalls until the
+      // stdio hardcap, the breaker re-trips on every probe, and the env's CDP
+      // fast path stays dead until the MCP server restarts (~27s shell fallback).
+      this.buf = "";
       // Fail any in-flight requests so callers can fall back.
       for (const [id, p] of [...this.pending]) {
         clearTimeout(p.timer);
