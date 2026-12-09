@@ -57,6 +57,10 @@ const LANES = [
   // Exercises the REAL src/utils/messages.ts (api-error JSON round-trip); the
   // `api` lane stubs that module via its preload, so it needs its own lane.
   { id: "api-serialization", runner: "bun", args: ["test", "tests/api/api-error-serialization.test.ts"], heavy: false },
+  // Transcript JSONL integrity: concurrent tombstones (positional r+ rewrite)
+  // must not corrupt records against the O_APPEND drain. Real sessionStorage,
+  // so needs its own lane (own preload/env set inside the test).
+  { id: "session-tombstone", runner: "bun", args: ["test", "tests/api/session-storage-tombstone.test.ts"], heavy: false },
   { id: "hact",        runner: "bun",  args: ["test", "tests/hact"],                    heavy: true },
   { id: "retirement",  runner: "bun",  args: ["test", "tests/retirement"],              heavy: true },
 
