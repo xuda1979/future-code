@@ -578,6 +578,13 @@ class Project {
   private internalSubagentEventReader: InternalEventReader | null = null
   private pendingWriteCount: number = 0
   private flushResolvers: Array<() => void> = []
+  // Per-file serialization for the transcript's two asynchronous writers:
+  // the append-queue drain (O_APPEND) and removeMessageByUuid's positional
+  // truncate+rewrite (r+). Without this, a tombstone that truncates the file
+  // while a queued append is mid-write leaves NUL holes / torn records — the
+  // file is opened r+ and rewritten in place, so the two writes must not
+  // interleave. Keyed by absolute file path; value chains the tail lock.
+  private fileLocks = new Map<string, Promise<void>>()
   // Per-file write queues. Each entry carries a resolve callback so
   // callers of enqueueWrite can optionally await their specific write.
   private writeQueues = new Map<
@@ -599,6 +606,7 @@ class Project {
     this.flushTimer = null
     this.activeDrain = null
     this.writeQueues = new Map()
+    this.fileLocks = new Map()
   }
 
   private incrementPendingWrites(): void {
@@ -623,6 +631,34 @@ class Project {
     } finally {
       this.decrementPendingWrites()
     }
+  }
+
+  /**
+   * Serialize all writes to a single transcript file. The append drain and
+   * removeMessageByUuid's positional truncate+rewrite must never interleave:
+   * the latter reopens the file r+ and rewrites in place, so a concurrent
+   * O_APPEND from the drain can land inside a truncated region and leave NUL
+   * holes or torn records. Chains per-path so callers run FIFO.
+   */
+  private withFileLock<T>(filePath: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.fileLocks.get(filePath) ?? Promise.resolve()
+    // Swallow the previous lock's rejection so one failed writer does not
+    // poison every later writer; the lock only guards ordering, not outcomes.
+    const run = prev.then(fn, fn)
+    // Store a settled-safe tail so the next caller always chains off us.
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    this.fileLocks.set(filePath, tail)
+    // Drop the entry once this is the last holder so the map does not grow
+    // unbounded across many sessions.
+    void tail.then(() => {
+      if (this.fileLocks.get(filePath) === tail) {
+        this.fileLocks.delete(filePath)
+      }
+    })
+    return run
   }
 
   private enqueueWrite(filePath: string, entry: Entry): Promise<void> {
@@ -671,32 +707,36 @@ class Project {
       }
       const batch = queue.splice(0)
 
-      let content = ''
-      const resolvers: Array<() => void> = []
+      // Serialize against removeMessageByUuid's positional rewrite so an
+      // append cannot land inside a region the tombstone just truncated.
+      await this.withFileLock(filePath, async () => {
+        let content = ''
+        const resolvers: Array<() => void> = []
 
-      for (const { entry, resolve } of batch) {
-        const line = jsonStringify(entry) + '\n'
+        for (const { entry, resolve } of batch) {
+          const line = jsonStringify(entry) + '\n'
 
-        if (content.length + line.length >= this.MAX_CHUNK_BYTES) {
-          // Flush chunk and resolve its entries before starting a new one
+          if (content.length + line.length >= this.MAX_CHUNK_BYTES) {
+            // Flush chunk and resolve its entries before starting a new one
+            await this.appendToFile(filePath, content)
+            for (const r of resolvers) {
+              r()
+            }
+            resolvers.length = 0
+            content = ''
+          }
+
+          content += line
+          resolvers.push(resolve)
+        }
+
+        if (content.length > 0) {
           await this.appendToFile(filePath, content)
           for (const r of resolvers) {
             r()
           }
-          resolvers.length = 0
-          content = ''
         }
-
-        content += line
-        resolvers.push(resolve)
-      }
-
-      if (content.length > 0) {
-        await this.appendToFile(filePath, content)
-        for (const r of resolvers) {
-          r()
-        }
-      }
+      })
     }
 
     // Clean up empty queues
@@ -893,82 +933,87 @@ class Project {
   async removeMessageByUuid(targetUuid: UUID): Promise<void> {
     return this.trackWrite(async () => {
       if (this.sessionFile === null) return
-      try {
-        let fileSize = 0
-        const fh = await fsOpen(this.sessionFile, 'r+')
+      // Serialize with the async append drain: the truncate+rewrite below is
+      // positional and must not overlap an O_APPEND landing past fileSize.
+      const filePath = this.sessionFile
+      await this.withFileLock(filePath, async () => {
         try {
-          const { size } = await fh.stat()
-          fileSize = size
-          if (size === 0) return
-
-          const chunkLen = Math.min(size, LITE_READ_BUF_SIZE)
-          const tailStart = size - chunkLen
-          const buf = Buffer.allocUnsafe(chunkLen)
-          const { bytesRead } = await fh.read(buf, 0, chunkLen, tailStart)
-          const tail = buf.subarray(0, bytesRead)
-
-          // Entries are serialized via JSON.stringify (no key-value
-          // whitespace). Search for the full `"uuid":"..."` pattern, not
-          // just the bare UUID, so we do not match the same value sitting
-          // in `parentUuid` of a child entry. UUIDs are pure ASCII so a
-          // byte-level search is correct.
-          const needle = `"uuid":"${targetUuid}"`
-          const matchIdx = tail.lastIndexOf(needle)
-
-          if (matchIdx >= 0) {
-            // 0x0a never appears inside a UTF-8 multi-byte sequence, so
-            // byte-scanning for line boundaries is safe even if the chunk
-            // starts mid-character.
-            const prevNl = tail.lastIndexOf(0x0a, matchIdx)
-            // If the preceding newline is outside our chunk and we did not
-            // read from the start of the file, the line is longer than the
-            // window - fall through to the slow path.
-            if (prevNl >= 0 || tailStart === 0) {
-              const lineStart = prevNl + 1 // 0 when prevNl === -1
-              const nextNl = tail.indexOf(0x0a, matchIdx + needle.length)
-              const lineEnd = nextNl >= 0 ? nextNl + 1 : bytesRead
-
-              const absLineStart = tailStart + lineStart
-              const afterLen = bytesRead - lineEnd
-              // Truncate first, then re-append the trailing lines. In the
-              // common case (target is the last entry) afterLen is 0 and
-              // this is a single ftruncate.
-              await fh.truncate(absLineStart)
-              if (afterLen > 0) {
-                await fh.write(tail, lineEnd, afterLen, absLineStart)
-              }
-              return
-            }
-          }
-        } finally {
-          await fh.close()
-        }
-
-        // Slow path: target was not in the last 64KB. Rare - requires many
-        // large entries to have landed between the write and the tombstone.
-        if (fileSize > MAX_TOMBSTONE_REWRITE_BYTES) {
-          logForDebugging(
-            `Skipping tombstone removal: session file too large (${formatFileSize(fileSize)})`,
-            { level: 'warn' },
-          )
-          return
-        }
-        const content = await readFile(this.sessionFile, { encoding: 'utf-8' })
-        const lines = content.split('\n').filter((line: string) => {
-          if (!line.trim()) return true
+          let fileSize = 0
+          const fh = await fsOpen(filePath, 'r+')
           try {
-            const entry = jsonParse(line)
-            return entry.uuid !== targetUuid
-          } catch {
-            return true // Keep malformed lines
+            const { size } = await fh.stat()
+            fileSize = size
+            if (size === 0) return
+
+            const chunkLen = Math.min(size, LITE_READ_BUF_SIZE)
+            const tailStart = size - chunkLen
+            const buf = Buffer.allocUnsafe(chunkLen)
+            const { bytesRead } = await fh.read(buf, 0, chunkLen, tailStart)
+            const tail = buf.subarray(0, bytesRead)
+
+            // Entries are serialized via JSON.stringify (no key-value
+            // whitespace). Search for the full `"uuid":"..."` pattern, not
+            // just the bare UUID, so we do not match the same value sitting
+            // in `parentUuid` of a child entry. UUIDs are pure ASCII so a
+            // byte-level search is correct.
+            const needle = `"uuid":"${targetUuid}"`
+            const matchIdx = tail.lastIndexOf(needle)
+
+            if (matchIdx >= 0) {
+              // 0x0a never appears inside a UTF-8 multi-byte sequence, so
+              // byte-scanning for line boundaries is safe even if the chunk
+              // starts mid-character.
+              const prevNl = tail.lastIndexOf(0x0a, matchIdx)
+              // If the preceding newline is outside our chunk and we did not
+              // read from the start of the file, the line is longer than the
+              // window - fall through to the slow path.
+              if (prevNl >= 0 || tailStart === 0) {
+                const lineStart = prevNl + 1 // 0 when prevNl === -1
+                const nextNl = tail.indexOf(0x0a, matchIdx + needle.length)
+                const lineEnd = nextNl >= 0 ? nextNl + 1 : bytesRead
+
+                const absLineStart = tailStart + lineStart
+                const afterLen = bytesRead - lineEnd
+                // Truncate first, then re-append the trailing lines. In the
+                // common case (target is the last entry) afterLen is 0 and
+                // this is a single ftruncate.
+                await fh.truncate(absLineStart)
+                if (afterLen > 0) {
+                  await fh.write(tail, lineEnd, afterLen, absLineStart)
+                }
+                return
+              }
+            }
+          } finally {
+            await fh.close()
           }
-        })
-        await writeFile(this.sessionFile, lines.join('\n'), {
-          encoding: 'utf8',
-        })
-      } catch {
-        // Silently ignore errors - the file might not exist yet
-      }
+
+          // Slow path: target was not in the last 64KB. Rare - requires many
+          // large entries to have landed between the write and the tombstone.
+          if (fileSize > MAX_TOMBSTONE_REWRITE_BYTES) {
+            logForDebugging(
+              `Skipping tombstone removal: session file too large (${formatFileSize(fileSize)})`,
+              { level: 'warn' },
+            )
+            return
+          }
+          const content = await readFile(filePath, { encoding: 'utf-8' })
+          const lines = content.split('\n').filter((line: string) => {
+            if (!line.trim()) return true
+            try {
+              const entry = jsonParse(line)
+              return entry.uuid !== targetUuid
+            } catch {
+              return true // Keep malformed lines
+            }
+          })
+          await writeFile(filePath, lines.join('\n'), {
+            encoding: 'utf8',
+          })
+        } catch {
+          // Silently ignore errors - the file might not exist yet
+        }
+      })
     })
   }
 
