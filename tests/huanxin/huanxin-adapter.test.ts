@@ -925,3 +925,115 @@ test("admission: shell saturation refuses fast before the DAEMON path when the C
     },
   );
 });
+
+// ---------------------------------------------------------------------------
+// The three remaining CDP-routed handlers (run_code/read_file/write_file) have
+// their own kernel fast paths that run OFF the daemon shell lock. They must
+// reach the kernel even while the shell is saturated, exactly like run_shell
+// and run_kernel above. Prior live validation of "all 5 handlers ~190-205ms"
+// went through a stale MCP server; these lock the shipped dispatch behavior.
+// ---------------------------------------------------------------------------
+
+const saturatedHealth = {
+  ...healthCanned,
+  busy: true,
+  pendingRequestCount: 3,
+  busyAgeMs: 120_000,
+};
+
+test("admission: shell saturation still runs run_code via the kernel fast path", async () => {
+  const pooled: { code: string }[] = [];
+  let daemonUsed = false;
+  await withServer(
+    () => ({
+      health: async () => saturatedHealth,
+      exec: async () => { daemonUsed = true; throw new Error("daemon shell must not run while kernel works"); },
+    }),
+    async (client) => {
+      const res: any = await client.callTool({
+        name: "run_code",
+        arguments: { env: "ASI1", code: "print(1+1)", interpreter: "python3" },
+      });
+      assert.notEqual(res.isError, true);
+      const parsed = JSON.parse(res.content[0].text);
+      assert.equal(parsed.transport, "kernel-subprocess");
+      assert.equal(parsed.ok, true);
+      assert.equal(parsed.exitStatus, 0);
+      assert.equal(daemonUsed, false);
+      // Code is executed as a fresh subprocess inside the kernel, not the shell.
+      assert.match(pooled[0].code, /import subprocess as _sp/);
+      assert.ok(pooled[0].code.includes('"print(1+1)"'));
+    },
+    {
+      kernelPool: {
+        exec: async (_spec: any, code: string) => {
+          pooled.push({ code });
+          return { ok: true, ms: 200, output: "2\n", result: "0" };
+        },
+      },
+    },
+  );
+});
+
+test("admission: shell saturation still reads files via the kernel fast path", async () => {
+  let daemonUsed = false;
+  const b64 = Buffer.from("hello kernel").toString("base64");
+  await withServer(
+    () => ({
+      health: async () => saturatedHealth,
+      exec: async () => { daemonUsed = true; throw new Error("daemon shell must not run while kernel works"); },
+    }),
+    async (client) => {
+      const res: any = await client.callTool({
+        name: "read_file",
+        arguments: { env: "ASI1", path: "/root/f" },
+      });
+      assert.notEqual(res.isError, true);
+      const parsed = JSON.parse(res.content[0].text);
+      assert.equal(parsed.bytes, 12);
+      assert.equal(parsed.encoding, "utf8");
+      assert.equal(parsed.content, "hello kernel");
+      assert.equal(daemonUsed, false);
+    },
+    {
+      kernelPool: {
+        exec: async (_spec: any, code: string) => {
+          assert.match(code, /b64encode/);
+          return { ok: true, ms: 190, output: b64, result: "0" };
+        },
+      },
+    },
+  );
+});
+
+test("admission: shell saturation still writes files via the kernel fast path", async () => {
+  let daemonUsed = false;
+  let sawCode = "";
+  await withServer(
+    () => ({
+      health: async () => saturatedHealth,
+      exec: async () => { daemonUsed = true; throw new Error("daemon shell must not run while kernel works"); },
+    }),
+    async (client) => {
+      const res: any = await client.callTool({
+        name: "write_file",
+        arguments: { env: "ASI1", path: "/root/out/f", content: "data!" },
+      });
+      assert.notEqual(res.isError, true);
+      const parsed = JSON.parse(res.content[0].text);
+      assert.equal(parsed.bytesWritten, 5);
+      assert.equal(parsed.ok, true);
+      assert.equal(daemonUsed, false);
+      // Content is base64-encoded into the kernel write program.
+      assert.ok(sawCode.includes(Buffer.from("data!").toString("base64")));
+    },
+    {
+      kernelPool: {
+        exec: async (_spec: any, code: string) => {
+          sawCode = code;
+          return { ok: true, ms: 205, output: "", result: "0" };
+        },
+      },
+    },
+  );
+});
