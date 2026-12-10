@@ -295,9 +295,20 @@ async function installClient(pg) {
         const txt = await r.text();
         let k = null; try { k = JSON.parse(txt); } catch {}
         if (r.ok && k && k.id) return k.id;
-        // Transient failure (e.g. server at kernel cap): free stale orphans and
-        // retry with a short backoff instead of collapsing to the slow shell.
-        if (r.status === 409 || r.status === 500 || r.status === 503 || /cap|limit|exceed/i.test(txt)) {
+        // 503 = the Jupyter backend is unavailable/restarting (ingress up, kernel
+        // service down — the exact ASI2 state observed 2026-12-10). Retrying
+        // create within ~1s is futile and pruneStale's own GET just 503s too, so
+        // the old loop burned ~4.8s (3× POST + prune + backoff) on EVERY cold
+        // CDP attempt before failing the same way. Fail FAST here: the pool trips
+        // its circuit breaker and the caller falls to the shell; real recovery is
+        // the breaker's 90s cooldown re-probe, not this loop.
+        if (r.status === 503) {
+          throw new Error('kernel create failed: backend unavailable (503)' + (txt ? ': ' + txt.slice(0, 120) : ''));
+        }
+        // Genuine resource pressure (kernel cap / 409 / transient 500): free stale
+        // orphans and retry with a short backoff instead of collapsing to the
+        // slow shell.
+        if (r.status === 409 || r.status === 500 || /cap|limit|exceed/i.test(txt)) {
           await K.pruneStale();
           await new Promise((res) => setTimeout(res, 250 * (attempt + 1)));
           continue;
