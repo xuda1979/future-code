@@ -164,6 +164,19 @@ export class Store {
   }
   artifact(value: Json): string {
     const text = canonical(value); const hash = digest(value); const path = join(this.root, "artifacts", `${hash}.json`);
+    // Content-addressed dedup: identical content always hashes to the same
+    // path, so a verified pre-existing file is authoritative and need not be
+    // rewritten. Skip the write+fsync+link+dir-fsync+unlink dance when the
+    // file already exists AND verifies; that sequence is the dominant cost of
+    // steady-state claim/publish/accept loops (repeated shared artifacts).
+    // Verification is preserved (read+digest) so a tampered blob still throws.
+    try {
+      const existing = readFileSync(path, "utf8");
+      invariant(digest(JSON.parse(existing)) === hash, "artifact integrity failure");
+      return hash;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    }
     const temporary = join(this.root, "artifacts", `.pending-${randomUUID()}`);
     const fd = openSync(temporary, "wx", 0o600);
     try { writeFileSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
