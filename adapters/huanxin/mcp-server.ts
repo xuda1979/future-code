@@ -44,11 +44,14 @@ const MAX_OUTPUT_BYTES = 256 * 1024;
 const MAX_READ_BYTES = 1024 * 1024;
 
 /**
- * Stable per-process kernel session id. Each future-code session spawns its
- * own MCP server process, so this isolates this session's Jupyter kernel
- * (own namespace) from every other session sharing the same env. Derived from
- * the future-code session id when present (so it is stable across MCP
- * reconnects within one session), else a random per-process id.
+ * Stable per-process kernel session id, sent with in-daemon /kernel calls.
+ * NOTE: the current daemon IGNORES it — /kernel serves one shared kernel per
+ * env behind the daemon's global lock, so the daemon fallback path has NO
+ * per-session namespace isolation (state can leak across sessions; calls
+ * serialize). Per-process isolation is a property of the primary CDP
+ * dedicated-page path (KernelWorkerPool: own page + kernel per env per MCP
+ * process). Derived from the future-code session id when present (stable
+ * across MCP reconnects within one session), else a random per-process id.
  */
 const KERNEL_SESSION_ID = (() => {
   const fromEnv =

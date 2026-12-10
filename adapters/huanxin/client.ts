@@ -102,10 +102,14 @@ export class DaemonClient {
    * daemon's already-authenticated browser page, so the one-time OAuth2 login
    * in the persistent profile is reused with no re-login.
    *
-   * Multi-session: each future-code session passes a stable `sessionId` and
-   * gets its OWN kernel (isolated namespace), so many sessions can share one
-   * env concurrently without clobbering each other's variables or blocking on
-   * a shared lock. State persists across calls within the same sessionId.
+   * NO per-session isolation on this path: the current daemon ignores
+   * `sessionId`, serves ONE shared kernel per env (adopting the first idle
+   * kernel it finds) and serializes /kernel calls behind its global shell
+   * lock — so namespace state persists across every session sharing the env
+   * and concurrent calls queue. `sessionId` is still sent as a stable
+   * identifier for daemons that support it. True per-session isolation comes
+   * from the CDP dedicated-page path (KernelWorkerPool), which gives each MCP
+   * process its own page + kernel per env.
    */
   async kernel(code: string, timeoutMs?: number, sessionId?: string): Promise<DaemonKernelResult> {
     const wait = timeoutMs ?? 60_000;
