@@ -696,6 +696,10 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           const spec = requireEnv(a.env);
           const path = String(a.path ?? "");
           if (!path) return fail("path is required");
+          // content:"" is a legitimate empty-file write (create/truncate);
+          // only a MISSING content argument is a parameter error. Check before
+          // admit()/ensure() so no daemon side effects precede the rejection.
+          if (a.content === undefined || a.content === null) return fail("content is required");
           const raw = String(a.content ?? "");
           const encoding = (a.encoding as "utf8" | "base64") ?? "utf8";
           if (!["utf8", "base64"].includes(encoding)) return fail("encoding must be utf8|base64");

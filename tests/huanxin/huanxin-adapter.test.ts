@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import { request } from "node:http";
+import { spawnSync } from "node:child_process";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -1036,6 +1037,85 @@ test("admission: shell saturation still writes files via the kernel fast path", 
       },
     },
   );
+});
+
+// ---------------------------------------------------------------------------
+// Builder defects found auditing the daemon-shell fallback surface:
+// 1. write_file must create an EMPTY file for content:"" (the read path
+//    treats empty as valid; the schema only caps maxLength). Only a MISSING
+//    content argument is a parameter error — never silently truncated.
+// 2. buildCodeCommand's heredoc delimiter is fixed, so a program containing
+//    that exact line breaks out and runs the tail as the WRONG language.
+// ---------------------------------------------------------------------------
+
+test("write_file with empty content creates an empty file on the daemon shell", async () => {
+  let sawCommand = "";
+  await withServer(
+    () => ({
+      health: async () => healthCanned,
+      exec: async (command: string) => {
+        sawCommand = command;
+        return { output: "", commandStatus: 0, commandOk: true, envName: "ASI1" };
+      },
+    }),
+    async (client) => {
+      const res: any = await client.callTool({
+        name: "write_file",
+        arguments: { env: "ASI1", path: "/root/empty.txt", content: "" },
+      });
+      assert.notEqual(res.isError, true, `empty content must write an empty file, got: ${res.content?.[0]?.text}`);
+      const parsed = JSON.parse(res.content[0].text);
+      assert.equal(parsed.ok, true);
+      assert.equal(parsed.bytesWritten, 0);
+      // The daemon command must still decode-and-truncate: `base64 -d` of ""
+      // creates the empty file; the path is quoted.
+      assert.match(sawCommand, /base64 -d > '\/root\/empty\.txt'/);
+      assert.match(sawCommand, /printf %s ''/);
+    },
+    { kernelPool: null },
+  );
+});
+
+test("write_file with a missing content argument is a parameter error, not a silent write", async () => {
+  let daemonCalls = 0;
+  await withServer(
+    () => ({
+      health: async () => healthCanned,
+      exec: async () => { daemonCalls++; return { output: "", commandStatus: 0, commandOk: true, envName: "ASI1" }; },
+    }),
+    async (client) => {
+      const res: any = await client.callTool({
+        name: "write_file",
+        // no `content` — must NOT fall through to writing an empty file
+        arguments: { env: "ASI1", path: "/root/x.txt" } as Record<string, unknown>,
+      });
+      assert.equal(res.isError, true, "missing content must be reported as an error");
+      assert.match(res.content[0].text, /content is required/);
+      assert.equal(daemonCalls, 0, "no daemon side effects for a parameter error");
+    },
+    { kernelPool: null },
+  );
+});
+
+test("buildCodeCommand heredoc delimiter cannot appear in user program text", () => {
+  // A program containing the literal delimiter line terminates the heredoc
+  // early: the shell feeds python only the prefix and executes the tail as
+  // the WRONG language (shell instead of python/node). The builder must pick
+  // a delimiter the program cannot emit. The hostile program is valid python
+  // throughout (it defines the name first) so the only failure mode is the
+  // heredoc break itself.
+  const hostile =
+    '__FUTURE_CODE_PROGRAM__ = 1\nprint("setup")\n__FUTURE_CODE_PROGRAM__\nprint("tail")\nraise SystemExit(3)';
+  const cmd = buildCodeCommand(hostile, "python3");
+  const delim = cmd.match(/^(\w+) - <<'([^']+)'/m)?.[2] ?? "";
+  assert.ok(delim.length > 0, "heredoc delimiter must be detectable");
+  assert.ok(!hostile.includes(delim), `delimiter ${JSON.stringify(delim)} must not appear in the program body`);
+  // Round-trip through a real POSIX shell: python must see the whole program.
+  if (process.platform !== "win32") {
+    const r = spawnSync("bash", ["-c", cmd], { encoding: "utf8", timeout: 15_000 });
+    assert.equal(r.status, 3, `tail must execute as python, not shell (stderr: ${r.stderr})`);
+    assert.match(r.stdout, /setup[\s\S]*tail/, "both halves must run inside python");
+  }
 });
 
 test("read_file falls back to the daemon shell when the kernel path times out", async () => {

@@ -21,10 +21,11 @@ export interface ShellScriptOptions {
 }
 
 /**
- * Wrap an arbitrary shell command so the daemon can recover the exact exit
- * status: `sh -c '<cmd>'` runs it; the outer echo prints `__TAG_DONE__=$?`.
- * We rely on the daemon reporting the last line's exit status via commandStatus,
- * so this wrapper guarantees that status is the command's, not the echo's.
+ * Wrap an arbitrary shell command so the daemon reports the command's own exit
+ * status: the parts (cd, exports, the `bash -lc '…'` invocation) are joined
+ * with `&&`, so the LAST command's status — the one the daemon reports via
+ * commandStatus — is the command's, not a wrapper's. Every interpolated value
+ * is single-quoted by shquote exactly once.
  */
 export function buildShellCommand(command: string, opts: ShellScriptOptions = {}): string {
   const parts: string[] = [];
@@ -48,7 +49,12 @@ export function buildCodeCommand(code: string, interpreter: "python3" | "node" |
   if (typeof code !== "string" || code.length === 0) throw new Error("code is empty");
   const bin = interpreter === "python3" ? "python3" : interpreter === "node" ? "node" : "bash";
   // Heredoc quoted delimiter => no shell expansion inside the program body.
-  return `${bin} - <<'__FUTURE_CODE_PROGRAM__'\n${code}\n__FUTURE_CODE_PROGRAM__`;
+  // The delimiter must be a line the program cannot contain: a fixed one lets
+  // a program that embeds the literal terminate the heredoc early and run the
+  // remaining lines as the WRONG language (shell instead of python/node).
+  let delim = "__FUTURE_CODE_PROGRAM__";
+  while (code.includes(delim)) delim += "_";
+  return `${bin} - <<'${delim}'\n${code}\n${delim}`;
 }
 
 /**
@@ -136,7 +142,7 @@ export function buildReadFileViaKernelCode(path: string, maxBytes: number): stri
  * exit status (0 ok, 1 error).
  */
 export function buildWriteFileViaKernelCode(path: string, contentBase64: string): string {
-  if (!contentBase64) throw new Error("content is empty");
+  // Empty content is legitimate (create/truncate-to-empty); b64decode("") is b"".
   return [
     "import sys as _sys, base64 as _b64, os as _os",
     "try:",
@@ -153,7 +159,8 @@ export function buildWriteFileViaKernelCode(path: string, contentBase64: string)
 
 /** Wrap text as `base64 -d > file`, so binary/large content is written intact. */
 export function buildWriteFileCommand(path: string, contentBase64: string): string {
-  if (!contentBase64) throw new Error("content is empty");
+  // Empty content is legitimate (create/truncate-to-empty): printf %s '' | base64 -d
+  // still creates/truncates the file to zero bytes.
   return `mkdir -p ${shquote(dirname(path))} && printf %s ${shquote(contentBase64)} | base64 -d > ${shquote(path)}`;
 }
 
