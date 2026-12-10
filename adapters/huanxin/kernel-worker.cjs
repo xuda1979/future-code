@@ -611,9 +611,26 @@ function enqueue(msg) {
 }
 
 function maybeExit() {
-  if (closing && inflight === 0) exitNow();
+  if (closing && inflight === 0 && !exiting) exitNow();
 }
-function exitNow() {
+let exiting = false;
+async function exitNow() {
+  if (exiting) return;
+  exiting = true;
+  // Close the dedicated tab BEFORE disconnecting. browser.close() over a
+  // connectOverCDP connection only DISCONNECTS from the shared daemon browser;
+  // it does NOT close tabs we created with ctx.newPage(). Without an explicit
+  // page.close() every worker recycle (idle timeout, session end) orphans a
+  // heavy kl-web SPA tab in the long-lived daemon browser, accumulating over
+  // hours/days of monitoring (live 2026-12-10: ASI4=19, ASI2=13 tabs). Await
+  // the close (bounded) so the CDP Target.closeTarget actually reaches the
+  // daemon before process.exit truncates the socket; the parent hard-kills us
+  // ~3s after 'drop', so the 1500ms bound is well inside its grace window.
+  try {
+    if (page && !page.isClosed()) {
+      await Promise.race([page.close().catch(() => {}), new Promise((r) => setTimeout(r, 1500))]);
+    }
+  } catch {}
   try { if (browser) browser.close(); } catch {}
   process.exit(0);
 }
