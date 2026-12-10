@@ -285,9 +285,12 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
    * client. When the queue is over the cap we REFUSE the call fast and tell the
    * model the situation, instead of silently enqueuing and blocking.
    *
-   * The gate runs BEFORE the CDP Jupyter-kernel attempt: on a saturated env the
-   * kernel path is broken too, so refusing fast (2ms) beats a doomed ~5s CDP
-   * retry before the model sees the refusal. Cap tunable via HX_MAX_QUEUE_DEPTH.
+   * Call sites are the daemon-shell fallback paths only: since 08d01a9 the CDP
+   * Jupyter-kernel attempt runs FIRST and un-gated (the dedicated kernel page
+   * never touches the daemon shell lock, so a shell-saturated env can still
+   * have a healthy kernel — gating before CDP refused the one path that
+   * works). Refusing fast here (2ms) beats enqueuing behind a backlog that
+   * strands the call ~60s. Cap tunable via HX_MAX_QUEUE_DEPTH.
    */
   async function admit(spec: EnvSpec): Promise<{ content: { type: "text"; text: string }[]; isError: true } | null> {
     const cap = Number(process.env.HX_MAX_QUEUE_DEPTH ?? 20);
