@@ -98,6 +98,10 @@ const BOOT_MS = Number(process.env.HX_WORKER_BOOT_MS) || 30000;
 // path is already bounded (20s); its fetch siblings must not stay the
 // unbounded exception. Bounded on the exec path (default 20s, tunable).
 const FETCH_MS = Number(process.env.HX_INPAGE_FETCH_MS) || 20000;
+// How long a FALLBACK-derived ingress base stays valid before the detail API is
+// re-probed (bounded) to recover the authoritative jupyterUrl. Small in tests so
+// the TTL-expiry path is reachable; production default 60s.
+const FALLBACK_TTL = Number(process.env.HX_BASE_FALLBACK_TTL_MS) || 60000;
 
 async function ensurePage() {
   if (page && !page.isClosed()) return page;
@@ -147,7 +151,7 @@ async function ensurePage() {
 
 // Page-resident engine: persistent channels WebSocket, serial execs on it.
 async function installClient(pg) {
-  await pg.evaluate(({ base, envId, project, pool, fetchMs }) => {
+  await pg.evaluate(({ base, envId, project, pool, fetchMs, fallbackTtl }) => {
     if (window.__hxw && window.__hxw.ready) return;
     const K = { ready: false, base, envId, project, pool, kernelId: null, ws: null, pending: new Map() };
     window.__hxw = K;
@@ -207,49 +211,70 @@ async function installClient(pg) {
       const ingress = K.ingressId || '68b329';
       return '/kunlun/ingress/' + ingress + '/' + projectId + '/' + id + '-0';
     };
+    // Single-flight ingress-base probe. Returns the running probe so concurrent
+    // callers share it (never two detail-API probes in flight at once).
+    let probing = null;
+    K.probeBase = () => {
+      if (probing) return probing;
+      probing = (async () => {
+        const tok = K.getAccessToken();
+        try {
+          // The detail API REQUIRES `projectid` + `poolid` headers; without them
+          // it returns code 170029 "项目id为空" (project id empty) and no
+          // jupyterUrl, which sent us to the hardcoded ASI1-only ingress ->
+          // 503/404 on ASI2/3/4 (so the fast path silently fell back to the slow
+          // shell). With the headers it returns each env's authoritative
+          // jupyterUrl for any env.
+          const hdrs = { projectid: K.project, poolid: K.pool };
+          if (tok) hdrs.Authorization = 'Bearer ' + tok;
+          const r = await K.fetchB('/kunlun/web/develop/v1/detail?id=' + encodeURIComponent(K.envId), {
+            credentials: 'include',
+            headers: hdrs,
+          });
+          if (r.ok) {
+            const j = await r.json();
+            const jurl = j && j.data && j.data.jupyterUrl;
+            K.status = j && j.data && j.data.status;
+            if (jurl) {
+              const mm = jurl.match(/\/kunlun\/ingress\/([^/]+)\//);
+              if (mm) K.ingressId = mm[1];
+              K.base = jurl.replace(/\/(lab|tree)(\?.*)?$/, '');
+              K.fallbackUntil = null; // authoritative again
+              K.resolved = true;
+              return K.base;
+            }
+          }
+        } catch (e) {}
+        const derived = K.baseFromUrl();
+        if (!derived) throw new Error('could not resolve ingress base (detail + url fallback failed)');
+        K.base = derived;
+        // A fallback base is only stale-valid: after the TTL the detail API is
+        // re-probed (bounded) so the authoritative jupyterUrl is recovered the
+        // moment the backend heals.
+        K.fallbackUntil = Date.now() + (fallbackTtl || 60000);
+        K.resolved = true;
+        return K.base;
+      })().finally(() => { probing = null; });
+      return probing;
+    };
+
     K.resolveBase = async (bust) => {
       // A base resolved from the detail API is authoritative for the page's
-      // life. A FALLBACK base (detail API down) is only stale-valid: after the
-      // TTL the detail API is re-probed (bounded) so the authoritative
-      // jupyterUrl is recovered the moment the backend heals — without paying
-      // one bounded stall per exec while it is down.
+      // life. A FALLBACK base (detail API down) is only stale-valid. When its
+      // TTL expires the re-probe runs in the BACKGROUND: the expiring exec keeps
+      // the current base and returns immediately — a synchronous stall on a dead
+      // detail API once per TTL window, forever, is exactly the repeated
+      // slowness this adapter previously shipped. The single-flight probe still
+      // recovers the authoritative jupyterUrl the moment the detail API heals,
+      // and a failed probe re-arms the TTL (at most ONE probe per window).
       if (K.resolved && !bust) {
         if (!K.fallbackUntil || Date.now() < K.fallbackUntil) return K.base;
-        // Fallback TTL expired: re-probe the detail API below.
+        K.probeBase().catch(() => {}); // background; failures re-arm the TTL
+        return K.base;
       }
-      const tok = K.getAccessToken();
-      try {
-        // The detail API REQUIRES `projectid` + `poolid` headers; without them it
-        // returns code 170029 "项目id为空" (project id empty) and no jupyterUrl,
-        // which sent us to the hardcoded ASI1-only ingress -> 503/404 on ASI2/3/4
-        // (so the fast path silently fell back to the slow shell). With the
-        // headers it returns each env's authoritative jupyterUrl for any env.
-        const hdrs = { projectid: K.project, poolid: K.pool };
-        if (tok) hdrs.Authorization = 'Bearer ' + tok;
-        const r = await K.fetchB('/kunlun/web/develop/v1/detail?id=' + encodeURIComponent(K.envId), {
-          credentials: 'include',
-          headers: hdrs,
-        });
-        if (r.ok) {
-          const j = await r.json();
-          const jurl = j && j.data && j.data.jupyterUrl;
-          K.status = j && j.data && j.data.status;
-          if (jurl) {
-            const mm = jurl.match(/\/kunlun\/ingress\/([^/]+)\//);
-            if (mm) K.ingressId = mm[1];
-            K.base = jurl.replace(/\/(lab|tree)(\?.*)?$/, '');
-            K.fallbackUntil = null; // authoritative again
-            K.resolved = true;
-            return K.base;
-          }
-        }
-      } catch (e) {}
-      const derived = K.baseFromUrl();
-      if (!derived) throw new Error('could not resolve ingress base (detail + url fallback failed)');
-      K.base = derived;
-      K.fallbackUntil = Date.now() + 60000;
-      K.resolved = true;
-      return K.base;
+      // First resolution (or an explicit bust): no cached base to return yet, so
+      // the probe must complete before the caller can proceed.
+      return K.probeBase();
     };
 
     K.api = async (path, opts) => {
@@ -467,7 +492,7 @@ async function installClient(pg) {
     };
 
     K.ready = true;
-  }, { base: BASE, envId: ENV_ID, project: PROJECT, pool: POOL, fetchMs: FETCH_MS });
+  }, { base: BASE, envId: ENV_ID, project: PROJECT, pool: POOL, fetchMs: FETCH_MS, fallbackTtl: FALLBACK_TTL });
 }
 
 async function doExec(code, timeoutMs) {
