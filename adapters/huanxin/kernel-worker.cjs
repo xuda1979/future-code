@@ -91,6 +91,13 @@ let bootGen = 0;
 // answer again → client stdio hardcap → breaker trips → env's CDP fast path
 // dead until the MCP server restarts (silent ~27s shell for hours/days).
 const BOOT_MS = Number(process.env.HX_WORKER_BOOT_MS) || 30000;
+// A backend can ACCEPT a request and then never answer (TLS ok, body never
+// arrives): an unbounded in-page fetch then holds a Chrome connection forever,
+// stalls every exec until doExec's wrap floor, trips the breaker, and pins the
+// page's per-host connection pool even after the backend heals. The ws-open
+// path is already bounded (20s); its fetch siblings must not stay the
+// unbounded exception. Bounded on the exec path (default 20s, tunable).
+const FETCH_MS = Number(process.env.HX_INPAGE_FETCH_MS) || 20000;
 
 async function ensurePage() {
   if (page && !page.isClosed()) return page;
@@ -140,10 +147,37 @@ async function ensurePage() {
 
 // Page-resident engine: persistent channels WebSocket, serial execs on it.
 async function installClient(pg) {
-  await pg.evaluate(({ base, envId, project, pool }) => {
+  await pg.evaluate(({ base, envId, project, pool, fetchMs }) => {
     if (window.__hxw && window.__hxw.ready) return;
     const K = { ready: false, base, envId, project, pool, kernelId: null, ws: null, pending: new Map() };
     window.__hxw = K;
+
+    // Bound every in-page fetch on the exec path (default 20s): a backend that
+    // accepts but never answers must not hold a Chrome connection forever nor
+    // stall an exec until doExec's wrap floor (breaker trip + per-host pool
+    // pinned after the backend heals). The ws-open path is already bounded; the
+    // fetch siblings are the unbounded exception. AbortController is what makes
+    // the fetch actually release its connection; the race is the backstop that
+    // settles regardless (a signal can be ignored by the transport, or absent
+    // in an old page / test sandbox) — same deadline either way, one timer.
+    K.fetchB = (url, opts) => {
+      const ms = fetchMs || 20000;
+      const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      let timer = null;
+      const guard = new Promise((_, rej) => {
+        timer = setTimeout(() => {
+          if (ctl) ctl.abort();
+          rej(new Error('fetch timeout after ' + ms + 'ms'));
+        }, ms);
+      });
+      const p = ctl
+        ? fetch(url, Object.assign({}, opts, { signal: ctl.signal }))
+        : fetch(url, opts);
+      return Promise.race([p, guard]).then(
+        (v) => { if (timer) clearTimeout(timer); return v; },
+        (e) => { if (timer) clearTimeout(timer); throw e; },
+      );
+    };
 
     // The ingress base is NOT a stable constant: each env's Jupyter lab is
     // served from a per-env `jupyterUrl` (the ingress id / path can differ, and
@@ -174,7 +208,15 @@ async function installClient(pg) {
       return '/kunlun/ingress/' + ingress + '/' + projectId + '/' + id + '-0';
     };
     K.resolveBase = async (bust) => {
-      if (K.base && !bust && K.resolved) return K.base;
+      // A base resolved from the detail API is authoritative for the page's
+      // life. A FALLBACK base (detail API down) is only stale-valid: after the
+      // TTL the detail API is re-probed (bounded) so the authoritative
+      // jupyterUrl is recovered the moment the backend heals — without paying
+      // one bounded stall per exec while it is down.
+      if (K.resolved && !bust) {
+        if (!K.fallbackUntil || Date.now() < K.fallbackUntil) return K.base;
+        // Fallback TTL expired: re-probe the detail API below.
+      }
       const tok = K.getAccessToken();
       try {
         // The detail API REQUIRES `projectid` + `poolid` headers; without them it
@@ -184,7 +226,7 @@ async function installClient(pg) {
         // headers it returns each env's authoritative jupyterUrl for any env.
         const hdrs = { projectid: K.project, poolid: K.pool };
         if (tok) hdrs.Authorization = 'Bearer ' + tok;
-        const r = await fetch('/kunlun/web/develop/v1/detail?id=' + encodeURIComponent(K.envId), {
+        const r = await K.fetchB('/kunlun/web/develop/v1/detail?id=' + encodeURIComponent(K.envId), {
           credentials: 'include',
           headers: hdrs,
         });
@@ -196,6 +238,7 @@ async function installClient(pg) {
             const mm = jurl.match(/\/kunlun\/ingress\/([^/]+)\//);
             if (mm) K.ingressId = mm[1];
             K.base = jurl.replace(/\/(lab|tree)(\?.*)?$/, '');
+            K.fallbackUntil = null; // authoritative again
             K.resolved = true;
             return K.base;
           }
@@ -204,6 +247,7 @@ async function installClient(pg) {
       const derived = K.baseFromUrl();
       if (!derived) throw new Error('could not resolve ingress base (detail + url fallback failed)');
       K.base = derived;
+      K.fallbackUntil = Date.now() + 60000;
       K.resolved = true;
       return K.base;
     };
@@ -214,7 +258,7 @@ async function installClient(pg) {
       // path. Joining via `new URL` handles both; naive string concat produced
       // "https://aihuanxin.cnhttps://…" for absolute URLs -> "Failed to fetch".
       const u = new URL(b + '/api' + path, location.origin).toString();
-      return fetch(u, Object.assign({ credentials: 'include' }, opts || {}));
+      return K.fetchB(u, Object.assign({ credentials: 'include' }, opts || {}));
     };
 
     // Prune kernels our leaked fire-and-forget DELETEs left behind: idle
@@ -391,7 +435,7 @@ async function installClient(pg) {
     };
 
     K.ready = true;
-  }, { base: BASE, envId: ENV_ID, project: PROJECT, pool: POOL });
+  }, { base: BASE, envId: ENV_ID, project: PROJECT, pool: POOL, fetchMs: FETCH_MS });
 }
 
 async function doExec(code, timeoutMs) {
