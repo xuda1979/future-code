@@ -56,7 +56,7 @@ export interface DaemonKernelResult {
 }
 
 export class HuanxinClientError extends Error {
-  readonly kind: "unreachable" | "http" | "bad_json" | "daemon";
+  readonly kind: "unreachable" | "timeout" | "http" | "bad_json" | "daemon";
   readonly status?: number;
   constructor(
     kind: HuanxinClientError["kind"],
@@ -146,16 +146,28 @@ export class DaemonClient {
     timeoutMs: number,
   ): Promise<T> {
     const url = this.base + path;
+    const budget = Math.min(timeoutMs, this.timeoutMs);
     let res: Response;
     try {
       res = await fetch(url, {
         method,
         headers: body === undefined ? undefined : { "content-type": "application/json" },
         body: body === undefined ? undefined : JSON.stringify(body),
-        signal: AbortSignal.timeout(Math.min(timeoutMs, this.timeoutMs)),
+        signal: AbortSignal.timeout(budget),
       });
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
+      if (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError")) {
+        // Our OWN budget fired against a daemon that accepted the connection:
+        // it is alive; the request may just be queued behind the daemon's
+        // serial shell lock. Labeling this "unreachable" sent sessions off to
+        // inspect/restart a healthy daemon (live: ASI4 2026-12-10, six
+        // 62-280s "unreachable" failures on a daemon with days of uptime).
+        throw new HuanxinClientError(
+          "timeout",
+          `daemon at ${this.base} accepted the request but did not answer within ${budget}ms (it may still be busy on an earlier command): ${msg}`,
+        );
+      }
       throw new HuanxinClientError(
         "unreachable",
         `daemon at ${this.base} unreachable (is the resident browser daemon running?): ${msg}`,

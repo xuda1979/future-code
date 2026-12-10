@@ -150,6 +150,34 @@ test("DaemonClient: unreachable daemon becomes a typed error, not a crash", asyn
   await assert.rejects(() => client.health(), /unreachable/);
 });
 
+test("DaemonClient: own budget timeout is a 'timeout' kind, not 'unreachable'", async () => {
+  // A daemon that ACCEPTS the connection but does not answer within the
+  // client's budget is alive — the request may still be queued behind the
+  // daemon's serial shell lock and complete later. The old code labeled the
+  // AbortSignal.timeout firing "unreachable (is the resident browser daemon
+  // running?)", sending sessions off to check a healthy daemon (live:
+  // ASI4 2026-12-10, six 62-280s failures on a daemon with days of uptime).
+  const server = createServer(() => {}); // accepts, never responds
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as { port: number }).port;
+  const client = new DaemonClient({ name: "ASI1", envId: "dl-x", port }, { timeoutMs: 300 });
+  try {
+    await assert.rejects(
+      () => client.health(),
+      (e: unknown) => {
+        assert.ok(e instanceof Error);
+        assert.equal((e as Error & { kind?: string }).kind, "timeout");
+        assert.match((e as Error).message, /did not answer within 300ms/);
+        assert.doesNotMatch((e as Error).message, /unreachable/);
+        return true;
+      },
+    );
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
+
 // ---------------------------------------------------------------------------
 // MCP dispatch layer, driven over InMemoryTransport with a fake daemon client.
 // ---------------------------------------------------------------------------
