@@ -419,14 +419,6 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           const timeoutMs = Math.min(Math.max(Number(a.timeoutMs ?? 60000) || 60000, 1000), 3_600_000);
           const client = createClient(spec);
 
-          // Refuse FAST when the daemon shell is saturated before the cdp →
-          // in-daemon kernel chain (on a saturated env both fail; this keeps
-          // the refusal ~2ms instead of ~7s of doomed retries).
-          {
-            const admitted = await admit(spec);
-            if (admitted) return admitted;
-          }
-
           // Path 1 (fast + stable): CDP dedicated-page kernel. A dedicated
           // page/tab per env sidesteps the daemon's shell lock, so execs stay
           // fast even while a long shell/training command holds the daemon.
@@ -460,9 +452,16 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
             }
           }
 
-          // The CDP path above does not touch the daemon, so it needs no
-          // readiness gate. Paths 2/3 do — ensure the daemon is up + logged in
-          // before we depend on it (auto-start / auto-login / keepalive).
+          // The CDP path above does not touch the daemon, so it runs FIRST and
+          // un-gated: the dedicated page sidesteps the daemon's shell lock, so a
+          // shell-saturated env can still have a perfectly healthy kernel (live
+          // ASI1: shell saturated, CDP kernel 224ms). The old code gated on shell
+          // saturation BEFORE CDP and refused the one path that works. Only the
+          // daemon-serialized paths below (2/3) need the gate + readiness.
+          {
+            const admitted = await admit(spec);
+            if (admitted) return admitted;
+          }
           const ready = await ensure(spec);
           if (ready) return ready;
 
@@ -503,14 +502,10 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           const timeoutMs = clampWait(a.waitMs);
           const forceDaemon = process.env.HX_SHELL_FORCE_DAEMON === "1";
 
-          // Refuse FAST when the daemon shell is saturated (>= cap or stale-busy)
-          // BEFORE burning time on a kernel fast-path attempt — on saturated envs
-          // the kernel path is broken too, so this turns a ~6s timeout into a
-          // instant, clear refusal. A ~2ms health() call is cheap.
-          {
-            const admitted = await admit(spec);
-            if (admitted) return admitted;
-          }
+          // NOTE: the kernel-subprocess fast path below does NOT touch the daemon
+          // shell lock, so shell saturation must NOT gate it (live ASI1: shell
+          // saturated while the CDP kernel answered in 224ms). The daemon-shell
+          // fallback at the bottom re-checks admit()/ensure() instead.
 
           // Fast path: run the command as a subprocess inside the persistent
           // Jupyter kernel (~0.35s) instead of the daemon's in-page xterm shell
@@ -567,14 +562,9 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           const waitMs = clampWait(a.waitMs);
           const cwd = a.cwd ? String(a.cwd) : undefined;
 
-          // Refuse FAST when the daemon shell is saturated before any kernel
-          // attempt (same rationale as run_shell: on a saturated env the kernel
-          // path is broken too; this keeps the refusal ~2ms instead of seconds).
-          {
-            const admitted = await admit(spec);
-            if (admitted) return admitted;
-          }
-
+          // NOTE: the kernel fast path below runs off the kernel page,
+          // not the daemon shell lock, so shell saturation must NOT gate it;
+          // the daemon-shell fallback re-checks admit()/ensure() instead.
           // Fast path: run the program as a subprocess inside the persistent
           // Jupyter kernel (~0.35s) instead of the daemon's in-page xterm shell
           // (~27s, serialized behind a lock a long command can hold). Same
@@ -627,13 +617,9 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           const maxBytes = Math.min(Number(a.maxBytes ?? 262144) || 262144, MAX_READ_BYTES);
           const waitMs = clampWait(a.waitMs);
 
-          // Refuse FAST when the daemon shell is saturated before any kernel
-          // attempt (uniform with run_shell/run_code/run_kernel/write_file).
-          {
-            const admitted = await admit(spec);
-            if (admitted) return admitted;
-          }
-
+          // NOTE: the kernel fast path below runs off the kernel page,
+          // not the daemon shell lock, so shell saturation must NOT gate it;
+          // the daemon-shell fallback re-checks admit()/ensure() instead.
           // Fast path: read the file inside the persistent Jupyter kernel
           // (~0.35s) instead of the daemon's in-page xterm shell (~27s, and
           // serialized behind a lock a long command can hold). Same base64
@@ -707,13 +693,9 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           const b64 = encoding === "base64" ? raw : Buffer.from(raw, "utf8").toString("base64");
           const waitMs = clampWait(a.waitMs);
 
-          // Refuse FAST when the daemon shell is saturated before any kernel
-          // attempt (uniform with run_shell/run_code/run_kernel).
-          {
-            const admitted = await admit(spec);
-            if (admitted) return admitted;
-          }
-
+          // NOTE: the kernel fast path below runs off the kernel page,
+          // not the daemon shell lock, so shell saturation must NOT gate it;
+          // the daemon-shell fallback re-checks admit()/ensure() instead.
           // Fast path: write the file inside the persistent Jupyter kernel
           // (~0.35s) instead of the daemon's in-page xterm shell (~27s,
           // serialized behind a lock a long command can hold).

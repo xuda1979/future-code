@@ -851,10 +851,12 @@ test("dispatch: exec fails closed with actionable error when supervisor cannot r
   }
 });
 
-test("admission: shell saturation refuses fast BEFORE the CDP kernel attempt", async () => {
-  // Lock the documented gate-before-CDP contract: on a saturated env the kernel
-  // path is broken too, so admit() must refuse in ~2ms without spending a CDP
-  // bootstrap on a doomed attempt (c75ea32's live ASI3 finding).
+test("admission: shell saturation still runs the CDP kernel fast path (independent of the shell lock)", async () => {
+  // The CDP dedicated-page kernel runs off its own page, NOT the daemon's shell
+  // lock, so a shell-saturated env can still have a healthy kernel (live ASI1:
+  // shell saturated while the CDP kernel answered in 224ms). The old code gated
+  // on shell saturation BEFORE the CDP attempt and refused the one path that
+  // works; that is the regression this locks against.
   let poolUsed = false;
   await withServer(
     () => ({
@@ -864,7 +866,45 @@ test("admission: shell saturation refuses fast BEFORE the CDP kernel attempt", a
         pendingRequestCount: 3,
         busyAgeMs: 120_000,
       }),
-      exec: async () => { throw new Error("exec must not run"); },
+      exec: async () => { throw new Error("daemon shell must not run while CDP works"); },
+    }),
+    async (client) => {
+      const res: any = await client.callTool({
+        name: "run_kernel",
+        arguments: { env: "ASI1", code: "1+1" },
+      });
+      assert.notEqual(res.isError, true);
+      const parsed = JSON.parse(res.content[0].text);
+      assert.equal(parsed.transport, "cdp");
+      assert.equal(parsed.ok, true);
+      assert.equal(parsed.output, "2");
+      assert.equal(poolUsed, true);
+    },
+    {
+      kernelPool: {
+        exec: async () => { poolUsed = true; return { ok: true, ms: 12, output: "2" }; },
+      },
+    },
+  );
+});
+
+test("admission: shell saturation refuses fast before the DAEMON path when the CDP kernel also fails", async () => {
+  // When the CDP kernel is unavailable (e.g. backend 503) AND the shell is
+  // saturated, the daemon-serialized fallbacks must still be gated: refuse fast
+  // (~2ms) with a clear message instead of enqueuing behind the jam. This keeps
+  // the c75ea32 live finding (do not strand behind a saturated shell) for the
+  // paths that actually touch the shell.
+  let execUsed = false;
+  await withServer(
+    () => ({
+      health: async () => ({
+        ...healthCanned,
+        busy: true,
+        pendingRequestCount: 3,
+        busyAgeMs: 120_000,
+      }),
+      exec: async () => { execUsed = true; throw new Error("exec must not run"); },
+      kernel: async () => { throw new Error("in-daemon kernel must not run"); },
     }),
     async (client) => {
       const t0 = Date.now();
@@ -875,13 +915,13 @@ test("admission: shell saturation refuses fast BEFORE the CDP kernel attempt", a
       const el = Date.now() - t0;
       assert.equal(res.isError, true);
       assert.match(res.content[0].text, /saturated|refus/i);
-      assert.equal(poolUsed, false);
+      assert.equal(execUsed, false);
       assert.ok(el < 3000, `refusal must be fast (took ${el}ms)`);
     },
     {
-      kernelPool: {
-        exec: async () => { poolUsed = true; return { ok: true, ms: 1, output: "x" }; },
-      },
+      // CDP fails (like a 503 backend) so the flow reaches the gateway before
+      // the daemon-serialized Path 2/3.
+      kernelPool: { exec: async () => ({ ok: false, error: "kernel create failed: backend unavailable (503)" }) },
     },
   );
 });
