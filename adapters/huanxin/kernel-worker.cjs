@@ -411,7 +411,24 @@ async function installClient(pg) {
       const id = 'w' + Math.random().toString(36).slice(2);
       return new Promise((resolve) => {
         const st = { output: '', result: undefined, t0: performance.now() };
-        st.timer = setTimeout(() => { K.pending.delete(id); resolve({ ok: false, err: 'timeout', output: st.output, ms: Math.round(performance.now() - st.t0) }); }, timeoutMs || 60000);
+        st.timer = setTimeout(() => {
+          K.pending.delete(id);
+          // The in-page timeout left the orphaned cell RUNNING on this kernel.
+          // The ws is still open, so the next exec would send its execute_request
+          // behind the busy cell (Jupyter runs one cell at a time), time out
+          // again, and — because err:'timeout' never trips the pool's breaker —
+          // degrade the env's CDP path to timeoutMs-per-exec forever. Recover:
+          // detach the stuck ws, forget the kernel id, and best-effort DELETE
+          // the dedicated stuck kernel (fire-and-forget so the timeout response
+          // stays fast; K.api bounds the delete itself). The next open adopts an
+          // idle kernel or creates a fresh, answering one.
+          const stuck = K.kernelId;
+          try { if (K.ws) K.ws.close(); } catch {}
+          K.ws = null;
+          K.kernelId = null;
+          if (stuck) { K.api('/kernels/' + stuck, { method: 'DELETE' }).catch(() => {}); }
+          resolve({ ok: false, err: 'timeout', output: st.output, ms: Math.round(performance.now() - st.t0) });
+        }, timeoutMs || 60000);
         st.resolve = resolve;
         K.pending.set(id, st);
         ws.send(JSON.stringify({
@@ -424,8 +441,12 @@ async function installClient(pg) {
     };
 
     K.drop = async () => {
-      try { if (K.ws) K.ws.close(); } catch {}
+      // Capture the id BEFORE closing: ws.close() may synchronously fire
+      // onclose, which nulls K.kernelId — on a sync-close transport the DELETE
+      // below would then silently never run, orphaning the kernel until
+      // pruneStale's 30-min sweep (kernel cap pressure on shared envs).
       const id = K.kernelId;
+      try { if (K.ws) K.ws.close(); } catch {}
       K.ws = null; K.kernelId = null;
       // AWAIT the DELETE: a fire-and-forget here is why shared envs leaked
       // dozens of orphaned kernels (the worker exited before the request
