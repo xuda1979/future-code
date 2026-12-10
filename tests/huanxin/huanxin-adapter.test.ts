@@ -1037,3 +1037,46 @@ test("admission: shell saturation still writes files via the kernel fast path", 
     },
   );
 });
+
+test("read_file falls back to the daemon shell when the kernel path times out", async () => {
+  // A timeout result is NOT a payload: worker_timeout carries no output at all
+  // (an empty string would decode as a silent empty-file success) and an
+  // in-page timeout can carry a PARTIAL base64 stream (a clean prefix decodes
+  // as silently truncated content). Both must fall back to the authoritative
+  // daemon shell like any other kernel failure.
+  const b64 = Buffer.from("real file content").toString("base64"); // 24 chars
+  const kernelResults: unknown[] = [
+    { ok: false, err: "worker_timeout", error: "kernel worker did not answer within the hardcap" },
+    { ok: false, err: "timeout", ms: 30000, output: b64.slice(0, 16) }, // clean partial prefix
+  ];
+  let ki = 0;
+  let daemonUsed = false;
+  await withServer(
+    () => ({
+      health: async () => healthCanned,
+      exec: async () => {
+        daemonUsed = true;
+        return { output: b64, commandStatus: 0, commandOk: true, envName: "ASI1" };
+      },
+    }),
+    async (client) => {
+      for (let i = 0; i < kernelResults.length; i++) {
+        daemonUsed = false;
+        const res: any = await client.callTool({
+          name: "read_file",
+          arguments: { env: "ASI1", path: "/root/f" },
+        });
+        assert.notEqual(res.isError, true, `case ${i}: daemon fallback must serve the file`);
+        const parsed = JSON.parse(res.content[0].text);
+        assert.equal(parsed.bytes, 17, `case ${i}: full content, not empty/truncated`);
+        assert.equal(parsed.content, "real file content", `case ${i}`);
+        assert.equal(daemonUsed, true, `case ${i}: timeout must not be trusted as a payload; daemon shell must serve it`);
+      }
+    },
+    {
+      kernelPool: {
+        exec: async () => kernelResults[ki++],
+      },
+    },
+  );
+});

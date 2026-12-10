@@ -636,7 +636,13 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
                 buildReadFileViaKernelCode(path, maxBytes),
                 waitMs,
               );
-              if (res.ok || res.err === "timeout" || res.err === "worker_timeout") {
+              // Only a healthy completion is a base64 payload. A timeout is
+              // NOT one: worker_timeout carries no output (it would decode as
+              // a silent empty-file success) and an in-page timeout can carry
+              // a partial stream (a clean prefix decodes as silently
+              // truncated content) — both must fall back to the authoritative
+              // daemon shell like any other kernel failure.
+              if (res.ok) {
                 const status = res.result != null ? Number(res.result) : null;
                 if (/^ERROR:/m.test(res.output ?? "") || (status !== null && status !== 0)) {
                   return fail(`read failed (status ${status ?? "?"}): ${clip(res.output ?? "").text}`);
