@@ -21,6 +21,10 @@ SELF = str(Path(__file__).resolve())
 SESSION_NAME = 'future-code'
 TERMINAL = {'EXITED', 'FAILED', 'STOPPED', 'UNKNOWN'}
 LOG_LIMIT = 4 * 1024 * 1024
+# Private servers run with `-f /dev/null`, so tmux's 2000-line default would
+# cap how far users can scroll back. 50000 matches a comfortable interactive
+# buffer without unbounded memory growth.
+SESSION_HISTORY_LIMIT = 50000
 
 
 def root():
@@ -211,7 +215,16 @@ def main(args):
     write_json(path / 'launch.json', argv)
     size = shutil.get_terminal_size((120, 40))
     try:
-        tmux(path, 'new-session', '-d', '-s', SESSION_NAME, '-c', os.getcwd(),
+        # Configure the private server BEFORE the first window exists:
+        # history-limit only applies to new windows, and mouse must be on for
+        # the wheel to enter copy-mode over the pane's scrollback. With
+        # `-f /dev/null` the user's tmux.conf never runs, so these defaults
+        # (mouse off, 2000-line history) would otherwise make scrolling up to
+        # see earlier output impossible — matching the reported bug.
+        tmux(path, 'start-server', ';',
+             'set-option', '-g', 'history-limit', str(SESSION_HISTORY_LIMIT), ';',
+             'set-option', '-g', 'mouse', 'on', ';',
+             'new-session', '-d', '-s', SESSION_NAME, '-c', os.getcwd(),
              '-x', str(size.columns), '-y', str(size.lines), '--',
              sys.executable, SELF, '_worker', str(path))
     except Exception as error:

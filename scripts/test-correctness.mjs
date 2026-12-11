@@ -21,6 +21,7 @@ gate(process.execPath, ["--experimental-strip-types", "--test", "--test-concurre
   "tests/correctness/acceptance.test.ts", "tests/correctness/replay.test.ts",
   "tests/correctness/response-liveness.test.ts",
   "tests/correctness/portable-context-recovery.test.ts",
+  "tests/correctness/terminal-scrollback.test.ts",
   "tests/correctness/remote-response-liveness.test.ts",
   "tests/correctness/query-activity.test.ts", "tests/correctness/model-stream-liveness.test.ts",
   "tests/correctness/git-delivery-policy.test.ts", "tests/correctness/project-experience.test.ts",

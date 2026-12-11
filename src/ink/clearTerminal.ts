@@ -1,6 +1,12 @@
 /**
- * Cross-platform terminal clearing with scrollback support.
- * Detects modern terminals that support ESC[3J for clearing scrollback.
+ * Cross-platform terminal clearing.
+ *
+ * Two callers with different needs:
+ *  - getClearTerminalSequence(): erase the screen *and* native scrollback.
+ *    Use only when the user explicitly asks to nuke history.
+ *  - getClearScreenSequence(): erase just the visible screen, leaving the
+ *    terminal's own scrollback intact. This is what the renderer's
+ *    damage-recovery full-reset needs (see fullResetSequence_CAUSES_FLICKER).
  */
 
 import {
@@ -66,6 +72,30 @@ export function getClearTerminalSequence(): string {
     }
   }
   return ERASE_SCREEN + ERASE_SCROLLBACK + CURSOR_HOME
+}
+
+/**
+ * Clears the visible screen without touching native scrollback.
+ *
+ * The renderer's main-screen full reset is pure damage recovery: rows above
+ * the viewport were dropped from the buffer and the cursor position is no
+ * longer trustworthy, so it must repaint from (0,0). Output that already
+ * scrolled off is still the user's record of their session and must survive.
+ * ERASE_SCROLLBACK (CSI 3J) is therefore deliberately omitted here.
+ *
+ * Linux terminals (VTE, kitty, alacritty, and tmux pane history) honour CSI 3J
+ * and drop everything above the viewport, so emitting it on a routine reset
+ * made earlier output un-scrollable ("can't scroll up to see history"). macOS
+ * Terminal.app ignores CSI 3J, which is why the two platforms diverged. macOS
+ * iTerm2 does honour it, so the divergence is terminal-specific, not universal.
+ */
+export function getClearScreenSequence(): string {
+  if (process.platform === 'win32') {
+    // The legacy Windows console cannot clear scrollback; modern Windows
+    // Terminal only needs the visible screen here too.
+    return ERASE_SCREEN + CURSOR_HOME_WINDOWS
+  }
+  return ERASE_SCREEN + CURSOR_HOME
 }
 
 /**
