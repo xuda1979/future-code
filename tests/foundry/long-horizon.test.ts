@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, existsSync } from "node:fs";
+import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InvariantsRatchet, deriveInvariantChecks } from "../../src/harness/invariants-ratchet.ts";
@@ -17,8 +17,9 @@ function workdir() {
   return dir;
 }
 
-test("invariant ratchet appends deterministic <200ms checks and runs them", () => {
+test("invariant ratchet appends deterministic <200ms checks and runs them", (t) => {
   const dir = workdir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, "src", "kernel.ts"), "export function write() {}\nexport const SIZE = 4;\n");
   const ratchet = new InvariantsRatchet(dir);
   const checks = deriveInvariantChecks(["src/kernel.ts"], 3,
@@ -43,8 +44,9 @@ test("invariant ratchet appends deterministic <200ms checks and runs them", () =
   assert.ok(trace.length <= 600, `trace too long: ${trace.length}`);
 });
 
-test("json schema invariants detect type drift", () => {
+test("json schema invariants detect type drift", (t) => {
   const dir = workdir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, "config.json"), JSON.stringify({ port: 8080, name: "svc" }));
   const ratchet = new InvariantsRatchet(dir);
   const checks = deriveInvariantChecks(["config.json"], 1,
@@ -55,8 +57,9 @@ test("json schema invariants detect type drift", () => {
   assert.equal(result.tripped.length, 1);
 });
 
-test("ratchet lock file is kernel-guarded append-only state", () => {
+test("ratchet lock file is kernel-guarded append-only state", (t) => {
   const dir = workdir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const ratchet = new InvariantsRatchet(dir);
   ratchet.append({ id: "assert:global:metric", kind: "fast_assertion", spec: "value >= 0", establishedEpoch: 0, budgetMs: 10 });
   const raw = JSON.parse(readFileSync(join(dir, ".control", "invariants.lock"), "utf8"));
@@ -67,8 +70,9 @@ test("ratchet lock file is kernel-guarded append-only state", () => {
   assert.equal(reloaded.size, 1);
 });
 
-test("over-budget invariant checks are rejected at append", () => {
+test("over-budget invariant checks are rejected at append", (t) => {
   const dir = workdir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const ratchet = new InvariantsRatchet(dir);
   assert.throws(() => ratchet.append({ id: "x:y:z", kind: "ast_regex", spec: "a", establishedEpoch: 0, budgetMs: 500 }));
 });
@@ -83,8 +87,9 @@ test("LH flags parse known names and ignore unknown", () => {
   assert.deepEqual([...LH_FLAG_NAMES].length, 5);
 });
 
-test("velocity governor enforces spike budgets and clean-task bypass", () => {
+test("velocity governor enforces spike budgets and clean-task bypass", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "lh-gov-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const gov = new VelocityGovernor(dir, "task-1");
   // spike budgets enforced
   assert.throws(() => gov.recordSpike("risky-assumption", "falsified", 200, 5));
@@ -97,8 +102,9 @@ test("velocity governor enforces spike budgets and clean-task bypass", () => {
   assert.equal(VelocityGovernor.shouldGovern(12), true);
 });
 
-test("velocity governor EMA breaker bans after sustained zero-velocity window", () => {
+test("velocity governor EMA breaker bans after sustained zero-velocity window", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "lh-gov-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const gov = new VelocityGovernor(dir, "task-2");
   let banned = 0;
   for (let i = 0; i < 10; i++) {
@@ -108,7 +114,9 @@ test("velocity governor EMA breaker bans after sustained zero-velocity window", 
   assert.ok(banned >= 1, "sustained zero velocity must trip the breaker");
   assert.ok(gov.currentEma() !== null && gov.currentEma()! < 0.02);
   // healthy velocity never trips
-  const healthy = new VelocityGovernor(mkdtempSync(join(tmpdir(), "lh-gov-")), "task-3");
+  const healthyDir = mkdtempSync(join(tmpdir(), "lh-gov-"));
+  t.after(() => rmSync(healthyDir, { recursive: true, force: true }));
+  const healthy = new VelocityGovernor(healthyDir, "task-3");
   let healthyBans = 0;
   for (let i = 0; i < 20; i++) {
     const ban = healthy.sample({ verifiedDelta: 2, expenditure: 10, atMs: i * 1000 });
@@ -120,8 +128,9 @@ test("velocity governor EMA breaker bans after sustained zero-velocity window", 
   assert.ok(reloaded.bannedMechanisms().length >= 1);
 });
 
-test("skeleton swarm phase-0 emits contracts and locks read-only", () => {
+test("skeleton swarm phase-0 emits contracts and locks read-only", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "lh-swarm-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, "src", "alpha"), { recursive: true });
   const registry = new ContractRegistry(dir);
   registry.emit({ schema: 1, module: "alpha",
@@ -144,8 +153,9 @@ test("skeleton swarm phase-0 emits contracts and locks read-only", () => {
   assert.ok(!registry.isLocked());
 });
 
-test("merge train lands clean batches and evicts only the breaking commit", async () => {
+test("merge train lands clean batches and evicts only the breaking commit", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "lh-train-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const failing = new Set(["c2"]);
   const ran: string[] = [];
   const runTests = async (tests: readonly string[]) => {
@@ -167,8 +177,9 @@ test("merge train lands clean batches and evicts only the breaking commit", asyn
   assert.equal(clean.bisected, false);
 });
 
-test("impact slicer builds static edges and slices transitively", () => {
+test("impact slicer builds static edges and slices transitively", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "lh-slicer-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const files = ["src/kernel.ts", "tests/kernel.test.ts", "tests/other.test.ts"];
   const contents: Record<string, string> = {
     "tests/kernel.test.ts": `import { run } from "../src/kernel.ts";\n`,
@@ -185,8 +196,9 @@ test("impact slicer builds static edges and slices transitively", () => {
   assert.ok(extended.includes("tests/other.test.ts"));
 });
 
-test("resident savs prunes dominated jobs after warmup with evidence archive", () => {
+test("resident savs prunes dominated jobs after warmup with evidence archive", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "lh-savs-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const savs = new ResidentSavs(dir);
   // incumbent job: strong metric stream; weakling is dominated.
   // mSPRT (delta=0.4, alpha=0.01) prunes a -0.8 gap at ~13 heartbeats.
