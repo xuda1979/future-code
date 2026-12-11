@@ -131,15 +131,19 @@ def status(path):
                 return data
             # A lost PTY/server cannot tell us whether detached external effects
             # completed. Leave reconciliation to the existing durable runtime.
+            persist = data['state'] == 'RUNNING' and is_dead_server(live)
             data = {**data, 'state': 'UNKNOWN', 'exitCode': None,
                     'error': 'terminal server unavailable; inspect saved task state before resuming'}
-            # Persist the reconcile *once* when the server is definitively dead,
-            # so later listings/reaps short-circuit instead of re-spawning one
-            # `tmux has-session` per dead session forever (linear latency). We
-            # only persist on stderr markers that prove the server is
-            # unreachable, never on a transient mid-boot miss, and never for a
-            # live server. A racing exit receipt re-read above already wins.
-            if is_dead_server(live):
+            # Persist the reconcile *once* when a RUNNING session's server is
+            # definitively dead, so later listings/reaps short-circuit instead
+            # of re-spawning one `tmux has-session` per dead session forever
+            # (linear latency; 144 of 157 observed). Only RUNNING qualifies:
+            # STARTING is written before the socket exists, so a concurrent
+            # listing could see "No such file or directory" mid-creation — that
+            # must never be persisted as dead. We also only persist on stderr
+            # markers that prove the server is unreachable, never a transient
+            # mid-boot miss, and a racing exit receipt re-read above still wins.
+            if persist:
                 finished = _finished_at(data, path)
                 data = {**data, 'finishedAt': finished or time.time()}
                 try:

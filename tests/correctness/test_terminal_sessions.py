@@ -359,6 +359,33 @@ class SessionReaper(unittest.TestCase):
             self.assertEqual(module.status(live)['state'], 'RUNNING')
             self.assertEqual(json.loads((live / 'status.json').read_text())['state'], 'RUNNING')
 
+    def test_starting_session_is_never_persisted_unknown(self):
+        # main() writes STARTING before it creates the tmux server and socket.
+        # A concurrent --sessions in that window sees has-session fail with
+        # "No such file or directory"; persisting that would mark a session
+        # that is still booting as dead and delete it once retention passes.
+        # Only a RUNNING snapshot may be persisted UNKNOWN.
+        module = self.load()
+        if not shutil.which('tmux'):
+            self.skipTest('requires tmux')
+        with tempfile.TemporaryDirectory() as directory:
+            os.environ['FUTURE_CODE_SESSION_DIR'] = directory
+            os.environ['TMUX_TMPDIR'] = directory
+            self.addCleanup(os.environ.pop, 'FUTURE_CODE_SESSION_DIR', None)
+            self.addCleanup(os.environ.pop, 'TMUX_TMPDIR', None)
+            base = Path(directory)
+            base.chmod(0o700)
+            starting = base / ('a' * 16)
+            starting.mkdir(mode=0o700)
+            (starting / 'status.json').write_text(json.dumps(
+                {'id': 'a' * 16, 'state': 'STARTING', 'createdAt': time.time(), 'exitCode': None}))
+            # No server/socket exists yet: has-session fails with a dead marker.
+            self.assertEqual(module.status(starting)['state'], 'UNKNOWN')
+            persisted = json.loads((starting / 'status.json').read_text())
+            self.assertEqual(persisted['state'], 'STARTING',
+                             'a booting session must never be durably marked dead')
+            self.assertNotIn('finishedAt', persisted)
+
     def test_is_dead_server_ignores_transient_boot_miss(self):
         # A listing racing a freshly created session may see "can't find
         # session"/"no such session" while the server is still coming up; those
