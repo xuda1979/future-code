@@ -1,6 +1,7 @@
 """Tiered gate tests: short-circuit on first failure, budget enforcement, L0-L3 order."""
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,13 @@ for _shared in ("evidence", "plan", "runner", "gates", "verify"):
     sys.modules.pop(_shared, None)
 sys.path.insert(0, str(ADAPTER))
 from gates import _validate_gate_config, run_gates
+
+
+def _run(*args, **kwargs):
+    """run_gates leaves its log dir on disk for CLI diagnostics; tests must reclaim it."""
+    report = run_gates(*args, **kwargs)
+    shutil.rmtree(report["logDirectory"], ignore_errors=True)
+    return report
 
 
 def gate_config(tiers):
@@ -59,7 +67,7 @@ class GateConfigTests(unittest.TestCase):
                 "L1": tier([sys.executable, "-c", "print('L1')"]),
                 "L0": tier([sys.executable, "-c", "print('L0')"]),
             })
-            report = run_gates(config, tmp)
+            report = _run(config, tmp)
             self.assertEqual(report["verdict"], "PASS")
             self.assertEqual(report["tiersRun"], ["L0", "L1"])
 
@@ -72,7 +80,7 @@ class GateRunTests(unittest.TestCase):
                 "L1": tier([sys.executable, "-c", "print('L1')"]),
                 "L2": tier([sys.executable, "-c", "print('L2')"]),
             })
-            report = run_gates(config, tmp)
+            report = _run(config, tmp)
             self.assertEqual(report["verdict"], "PASS")
             self.assertEqual(report["tiersRun"], ["L0", "L1", "L2"])
             self.assertEqual(len(report["rows"]), 3)
@@ -87,7 +95,7 @@ class GateRunTests(unittest.TestCase):
                 "L1": tier([sys.executable, "-c", "print('should never run')"]),
                 "L2": tier([sys.executable, "-c", "print('should never run either')"]),
             })
-            report = run_gates(config, tmp)
+            report = _run(config, tmp)
             self.assertEqual(report["verdict"], "FAIL")
             self.assertEqual(report["tiersRun"], ["L0"])
             self.assertIn("typo in collator", report["rows"][0]["diagnostic"])
@@ -101,7 +109,7 @@ class GateRunTests(unittest.TestCase):
                 "L1": tier([sys.executable, "-c", "import sys; print('shape mismatch'); sys.exit(3)"]),
                 "L2": tier([sys.executable, "-c", "print('never')"]),
             })
-            report = run_gates(config, tmp)
+            report = _run(config, tmp)
             self.assertEqual(report["verdict"], "FAIL")
             self.assertEqual(report["tiersRun"], ["L0", "L1"])
             self.assertIn("shape mismatch", report["rows"][1]["diagnostic"])
@@ -112,7 +120,7 @@ class GateRunTests(unittest.TestCase):
                 "L0": tier([sys.executable, "-c", "import time; time.sleep(30)"], timeout_ms=500),
             })
             started = time.monotonic()
-            report = run_gates(config, tmp)
+            report = _run(config, tmp)
             self.assertEqual(report["verdict"], "UNKNOWN")
             self.assertLess(time.monotonic() - started, 10, "timeout must kill promptly")
 
@@ -122,8 +130,8 @@ class GateRunTests(unittest.TestCase):
                 "L0": tier([sys.executable, "-c", "print('L0')"]),
                 "L1": tier([sys.executable, "-c", "print('L1')"]),
             })
-            self.assertEqual(run_gates(config, tmp, stop_after="L0")["tiersRun"], ["L0"])
-            self.assertEqual(run_gates(config, tmp, only="L1")["tiersRun"], ["L1"])
+            self.assertEqual(_run(config, tmp, stop_after="L0")["tiersRun"], ["L0"])
+            self.assertEqual(_run(config, tmp, only="L1")["tiersRun"], ["L1"])
 
     def test_cli_end_to_end(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -136,6 +144,7 @@ class GateRunTests(unittest.TestCase):
                                     capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stderr)
             report = json.loads(result.stdout)
+            self.addCleanup(shutil.rmtree, report["logDirectory"], ignore_errors=True)
             self.assertEqual(report["verdict"], "PASS")
             self.assertEqual(report["rows"][0]["targetS"], 3)
 
@@ -149,7 +158,9 @@ class GateRunTests(unittest.TestCase):
                                      "--config", str(root / "gates.json"), "--project", tmp],
                                     capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 1)
-            self.assertEqual(json.loads(result.stdout)["verdict"], "FAIL")
+            report = json.loads(result.stdout)
+            self.addCleanup(shutil.rmtree, report["logDirectory"], ignore_errors=True)
+            self.assertEqual(report["verdict"], "FAIL")
 
 
 if __name__ == "__main__":
