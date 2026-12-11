@@ -354,6 +354,36 @@ class SessionReaper(unittest.TestCase):
             self.assertFalse((sock_dir / dead).exists())
             self.assertTrue((sock_dir / live).exists(), 'a live server socket must remain')
 
+    def test_reap_proxy_logs_unlinks_only_old_empty_files(self):
+        # future-code.sh redirects each ephemeral proxy's stdout/stderr to
+        # $TMPDIR/future-code-proxy-<port>.log; the proxy logs via
+        # HUANXIN_PROXY_DEBUG_LOG, so these stay empty and leak one inode per
+        # launch. Reap empties past the window but never a non-empty log.
+        module = self.load()
+        module.PROXY_LOG_RETENTION_SECONDS = 3600
+        with tempfile.TemporaryDirectory() as directory:
+            os.environ['TMPDIR'] = directory
+            os.environ.pop('TMUX_TMPDIR', None)
+            self.addCleanup(os.environ.pop, 'TMPDIR', None)
+            now = time.time()
+            old_empty = Path(directory) / 'future-code-proxy-11111.log'
+            old_empty.write_bytes(b'')
+            os.utime(old_empty, (now - 7200, now - 7200))
+            fresh_empty = Path(directory) / 'future-code-proxy-22222.log'
+            fresh_empty.write_bytes(b'')
+            old_nonempty = Path(directory) / 'future-code-proxy-33333.log'
+            old_nonempty.write_bytes(b'traceback: boom')
+            os.utime(old_nonempty, (now - 7200, now - 7200))
+            unrelated = Path(directory) / 'something-else.log'
+            unrelated.write_bytes(b'')
+            os.utime(unrelated, (now - 7200, now - 7200))
+            removed = module.reap_proxy_logs(now=now)
+            self.assertIn(str(old_empty), removed)
+            self.assertFalse(old_empty.exists(), 'old empty proxy log must be removed')
+            self.assertTrue(fresh_empty.exists(), 'fresh empty proxy log must be kept')
+            self.assertTrue(old_nonempty.exists(), 'non-empty log must never be removed')
+            self.assertTrue(unrelated.exists(), 'unrelated files must never be removed')
+
 
 if __name__ == '__main__':
     unittest.main()

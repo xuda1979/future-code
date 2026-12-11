@@ -35,6 +35,12 @@ SESSION_RETENTION_SECONDS = 7 * 24 * 3600      # finished sessions kept this lon
 SESSION_MAX_RETAINED = 200                     # hard cap on finished sessions on disk
 SESSION_MIN_RETAINED_SECONDS = 3600            # never let the cap delete very fresh ones
 GC_THROTTLE_SECONDS = 6 * 3600                 # auto-prune at most this often
+# future-code.sh redirects each ephemeral proxy's stdout/stderr to
+# $TMPDIR/future-code-proxy-<port>.log (one per launch). The proxy emits its
+# diagnostics through HUANXIN_PROXY_DEBUG_LOG instead, so these redirections
+# stay empty and are never removed on exit/crash — accumulating one inode per
+# run over days. Reap only empty files past this window.
+PROXY_LOG_RETENTION_SECONDS = 24 * 3600
 
 
 def root():
@@ -154,6 +160,33 @@ def reap_sockets(keep=None):
     return removed
 
 
+def reap_proxy_logs(now=None):
+    """Unlink empty future-code proxy stdout logs older than the retention
+    window. Each launch redirects a fresh proxy's stdout/stderr into
+    $TMPDIR/future-code-proxy-<port>.log, but the proxy logs through
+    HUANXIN_PROXY_DEBUG_LOG instead, so these stay 0 bytes and are never
+    cleaned on exit/crash — one leaked inode per run over days. Only empty files
+    are removed so a log that somehow captured output is preserved for
+    debugging. Returns removed paths."""
+    now = time.time() if now is None else now
+    base = os.environ.get('TMUX_TMPDIR') or os.environ.get('TMPDIR') or '/tmp'
+    removed = []
+    try:
+        entries = list(Path(base).glob('future-code-proxy-*.log'))
+    except OSError:
+        return removed
+    for entry in entries:
+        try:
+            stat = entry.lstat()
+            if not entry.is_symlink() and entry.is_file() and stat.st_size == 0 \
+                    and now - stat.st_mtime > PROXY_LOG_RETENTION_SECONDS:
+                entry.unlink()
+                removed.append(str(entry))
+        except OSError:
+            pass
+    return removed
+
+
 def _finished_at(data, path):
     finished = data.get('finishedAt')
     if isinstance(finished, (int, float)):
@@ -211,6 +244,7 @@ def maybe_gc():
     try:
         reap_sessions()
         reap_sockets()
+        reap_proxy_logs()
     finally:
         try:
             stamp.touch()
@@ -300,6 +334,8 @@ def main(args):
             print(session_id)
         for socket_name in reap_sockets():
             print(socket_name)
+        for log_path in reap_proxy_logs():
+            print(log_path)
         return 0
     if command == '--sessions':
         if rest:
