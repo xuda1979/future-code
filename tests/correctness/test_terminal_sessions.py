@@ -250,6 +250,7 @@ class TerminalLogBounds(unittest.TestCase):
             self.assertTrue((path / 'output.log').read_bytes().endswith(b'LATEST-OUTPUT'))
 
 
+@unittest.skipIf(UNAVAILABLE, UNAVAILABLE)
 class SessionReaper(unittest.TestCase):
     """Dead persisted sessions must be reaped so disk and listing latency stay
     bounded; live sessions must never be touched."""
