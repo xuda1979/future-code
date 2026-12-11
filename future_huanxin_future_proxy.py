@@ -33,6 +33,38 @@ _CERT_EXPIRED_CODE = 10
 _STREAM_PEER_CHECK_SECONDS = 0.1
 _MAX_SSE_LINE_BYTES = 4 * 1024 * 1024
 
+# Total wall-clock budget for one request's upstream connect/retry ladder.
+# future-code aborts a silent model request after 180s (model idle deadline)
+# and, in persistent mode, immediately replays it -- so a proxy verdict that
+# arrives after 180s is never seen: the client stalls and retries into the
+# same wedge forever (live: 3.5h of identical retries, 2026-12-10). The whole
+# ladder of tries x per-attempt timeout must fit inside this budget; when the
+# budget is smaller than the configured ladder, later attempts get the
+# remaining time and exhaustion answers 502 immediately.
+_DEFAULT_CONNECT_BUDGET_S = 120.0
+
+
+def _connect_budget_seconds() -> float:
+    raw = os.environ.get("HUANXIN_PROXY_CONNECT_BUDGET_S", "")
+    try:
+        value = float(raw)
+    except ValueError:
+        return _DEFAULT_CONNECT_BUDGET_S
+    return value if value > 0 else _DEFAULT_CONNECT_BUDGET_S
+
+
+class _ConnectBudget:
+    """Wall-clock budget shared by one request's upstream ladder."""
+
+    def __init__(self, seconds: float):
+        self.deadline = time.monotonic() + seconds
+
+    def remaining(self) -> float:
+        return self.deadline - time.monotonic()
+
+    def expired(self) -> bool:
+        return self.remaining() <= 0
+
 _DEBUG_LOG_PATH = os.environ.get("HUANXIN_PROXY_DEBUG_LOG", "").strip()
 
 
@@ -978,8 +1010,14 @@ def _upstream_urlopen(request: urllib.request.Request, timeout: float, context: 
     return opener.open(request, timeout=timeout)
 
 
-def _perform_upstream(request: urllib.request.Request, context: ssl.SSLContext) -> tuple[int, dict[str, Any]]:
-    with _upstream_urlopen(request, int(os.environ.get("HUANXIN_GLM52_UPSTREAM_TIMEOUT", "60")), context) as response:
+def _perform_upstream(request: urllib.request.Request, context: ssl.SSLContext, connect_budget: "_ConnectBudget | None" = None) -> tuple[int, dict[str, Any]]:
+    timeout = int(os.environ.get("HUANXIN_GLM52_UPSTREAM_TIMEOUT", "60"))
+    if connect_budget is not None:
+        remaining = connect_budget.remaining()
+        if remaining <= 0:
+            raise TimeoutError("upstream connect budget exhausted before connect")
+        timeout = min(timeout, remaining)
+    with _upstream_urlopen(request, timeout, context) as response:
         response_body = response.read().decode("utf-8")
         content_type = response.headers.get("Content-Type", "")
         if "text/event-stream" in content_type or response_body.lstrip().startswith("data:"):
@@ -1634,10 +1672,15 @@ def upstream_chat(server: ThreadingHTTPServer, body: dict[str, Any]) -> tuple[in
     request = build_upstream_request(server, upstream_body, body)
 
     tries, base = _retry_config()
+    connect_budget = _ConnectBudget(_connect_budget_seconds())
     status, payload = HTTPStatus.BAD_GATEWAY, {"error": {"message": "no attempt", "type": "upstream_connection_error"}}
     for attempt in range(tries):
+        if connect_budget.expired():
+            debug_log("connect budget exhausted before attempt %s/%s; answering 502" % (attempt + 1, tries))
+            _circuit_record_failure()
+            break
         _reserve_upstream_slot(server)
-        status, payload = _upstream_chat_once(server, request)
+        status, payload = _upstream_chat_once(server, request, connect_budget)
         if status < 400:
             _circuit_record_success()
             return status, payload
@@ -1650,12 +1693,23 @@ def upstream_chat(server: ThreadingHTTPServer, body: dict[str, Any]) -> tuple[in
             # transcript corpus. Leave the breaker (and any accumulated failure
             # count) untouched here.
             return status, payload
+        # A budget-exhausted attempt spent its slice without a verdict; the
+        # client must get the 502 before its own idle deadline, so this is a
+        # terminal failure, not another backoff-sleep round trip.
+        if connect_budget.expired():
+            debug_log("connect budget exhausted after attempt %s/%s (no upstream verdict); answering 502" % (attempt + 1, tries))
+            _circuit_record_failure()
+            break
         # Rate-limit errors need a longer backoff than transient 500s.
         if _is_rate_limit_error(status, payload):
             delay = min(base * (2 ** attempt) * 3.0, 30.0)
         else:
             delay = min(base * (2 ** attempt), 8.0)
         if attempt + 1 < tries:
+            delay = min(delay, max(0.0, connect_budget.remaining()))
+            if delay <= 0:
+                _circuit_record_failure()
+                break
             debug_log("retryable upstream status=%s attempt=%s/%s sleeping=%.1fs" % (status, attempt + 1, tries, delay))
             time.sleep(delay)
         else:
@@ -1663,11 +1717,11 @@ def upstream_chat(server: ThreadingHTTPServer, body: dict[str, Any]) -> tuple[in
     return status, payload
 
 
-def _upstream_chat_once(server: ThreadingHTTPServer, request: urllib.request.Request) -> tuple[int, dict[str, Any]]:
+def _upstream_chat_once(server: ThreadingHTTPServer, request: urllib.request.Request, connect_budget: "_ConnectBudget | None" = None) -> tuple[int, dict[str, Any]]:
     insecure = bool(getattr(server, "insecure", False))
     context = server.insecure_context if insecure else server.verify_context  # type: ignore[attr-defined]
     try:
-        return _perform_upstream(request, context)
+        return _perform_upstream(request, context, connect_budget)
     except urllib.error.HTTPError as exc:
         raw_body = exc.read().decode("utf-8", "replace")
         try:
@@ -1689,7 +1743,7 @@ def _upstream_chat_once(server: ThreadingHTTPServer, request: urllib.request.Req
             )
             sys.stderr.flush()
             try:
-                return _perform_upstream(request, server.insecure_context)  # type: ignore[attr-defined]
+                return _perform_upstream(request, server.insecure_context, connect_budget)  # type: ignore[attr-defined]
             except urllib.error.HTTPError as exc2:
                 try:
                     payload = json.loads(exc2.read().decode("utf-8"))
@@ -2272,14 +2326,27 @@ class Handler(BaseHTTPRequestHandler):
         # stream has started we can no longer retry, but these errors surface at connect
         # time (as HTTPError), so retrying here absorbs the upstream's ~30% flakiness.
         tries, base = _retry_config()
+        connect_budget = _ConnectBudget(_connect_budget_seconds())
+        # Relay-phase idle timeout (independent of the connect budget): bounds how
+        # long an established stream may stay silent before the reader gives up.
         connect_timeout = int(os.environ.get("HUANXIN_GLM52_UPSTREAM_TIMEOUT", "60"))
         resp = None
         for attempt in range(tries):
+            if connect_budget.expired():
+                debug_log("stream connect budget exhausted before attempt %s/%s; answering 502" % (attempt + 1, tries))
+                _circuit_record_failure()
+                write_json(self, HTTPStatus.BAD_GATEWAY, {
+                    "error": {
+                        "message": "Huanxin inference gateway unavailable (connect budget exhausted)",
+                        "type": "upstream_connection_error",
+                    }
+                })
+                return True
             _reserve_upstream_slot(server)
             if _client_disconnected(self):
                 return True
             try:
-                resp = _upstream_urlopen(request, connect_timeout, context)
+                resp = _upstream_urlopen(request, min(int(os.environ.get("HUANXIN_GLM52_UPSTREAM_TIMEOUT", "60")), max(1.0, connect_budget.remaining())), context)
                 _circuit_record_success()
                 break
             except urllib.error.HTTPError as exc:
@@ -2321,7 +2388,7 @@ class Handler(BaseHTTPRequestHandler):
                     return True
                 if not insecure and not getattr(server, 'profile_route', False) and _is_expired_cert_error(exc):
                     try:
-                        resp = _upstream_urlopen(request, connect_timeout, server.insecure_context)  # type: ignore[attr-defined]
+                        resp = _upstream_urlopen(request, min(int(os.environ.get("HUANXIN_GLM52_UPSTREAM_TIMEOUT", "60")), max(1.0, connect_budget.remaining())), server.insecure_context)  # type: ignore[attr-defined]
                         break
                     except Exception:
                         _circuit_record_failure()
@@ -2333,7 +2400,19 @@ class Handler(BaseHTTPRequestHandler):
                         })
                         return True
                 if attempt + 1 < tries:
-                    delay = min(base * (2 ** attempt), 8.0)
+                    delay = min(base * (2 ** attempt), 8.0, max(0.0, connect_budget.remaining()))
+                    if delay <= 0:
+                        # Budget spent: a further silent attempt would outlive
+                        # the client's idle deadline. Answer now.
+                        debug_log("stream connect budget exhausted after attempt %s/%s; answering 502" % (attempt + 1, tries))
+                        _circuit_record_failure()
+                        write_json(self, HTTPStatus.BAD_GATEWAY, {
+                            "error": {
+                                "message": "Huanxin inference gateway unavailable (connect budget exhausted)",
+                                "type": "upstream_connection_error",
+                            }
+                        })
+                        return True
                     debug_log("stream conn error attempt=%s/%s sleep=%.1fs: %r" % (attempt + 1, tries, delay, exc))
                     if not _wait_for_stream_retry(self, delay):
                         return True

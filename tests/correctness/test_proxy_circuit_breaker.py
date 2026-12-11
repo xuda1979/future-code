@@ -83,7 +83,7 @@ class CircuitBreakerTests(unittest.TestCase):
         replies = list(replies)
         server = make_server()
         try:
-            def fake_once(_server, _request):
+            def fake_once(_server, _request, *_args):
                 return replies.pop(0) if replies else replies_guard[0]
 
             replies_guard = [replies[-1]] if replies else [TRANSIENT_500]
