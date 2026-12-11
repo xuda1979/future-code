@@ -315,6 +315,63 @@ class SessionReaper(unittest.TestCase):
             # The three most-recently finished survive; the rest are gone.
             self.assertEqual(remaining, ids[-3:])
 
+    def test_dead_running_session_persists_unknown_once_and_live_is_untouched(self):
+        # A crash leaves status.json at RUNNING with no server. status() used to
+        # reconcile to UNKNOWN only in memory, so every later listing re-spawned
+        # one `tmux has-session` per dead session forever (linear `--sessions`
+        # latency; 144 of 157 sessions observed). Once the server is provably
+        # gone, the UNKNOWN receipt must be persisted exactly once.
+        module = self.load()
+        if not shutil.which('tmux'):
+            self.skipTest('requires tmux')
+        with tempfile.TemporaryDirectory() as directory:
+            os.environ['FUTURE_CODE_SESSION_DIR'] = directory
+            os.environ['TMUX_TMPDIR'] = directory
+            self.addCleanup(os.environ.pop, 'FUTURE_CODE_SESSION_DIR', None)
+            self.addCleanup(os.environ.pop, 'TMUX_TMPDIR', None)
+            base = Path(directory)
+            base.chmod(0o700)
+            # No server ever created for this ID: has-session proves it is dead.
+            # A real crashed RUNNING receipt carries no finishedAt.
+            dead = base / ('e' * 16)
+            dead.mkdir(mode=0o700)
+            (dead / 'status.json').write_text(json.dumps(
+                {'id': 'e' * 16, 'state': 'RUNNING', 'createdAt': time.time() - 100, 'exitCode': 0}))
+            reconciled = module.status(dead)
+            self.assertEqual(reconciled['state'], 'UNKNOWN')
+            self.assertIsNone(reconciled['exitCode'])
+            self.assertIn('finishedAt', reconciled)
+            # The reconcile is durable: the next read short-circuits without a
+            # has-session probe (a non-terminal MARKER alone would re-probe).
+            persisted = json.loads((dead / 'status.json').read_text())
+            self.assertEqual(persisted['state'], 'UNKNOWN')
+            # A real live server must never be rewritten to UNKNOWN.
+            live_id = 'f' * 16
+            live = base / live_id
+            live.mkdir(mode=0o700)
+            (live / 'status.json').write_text(json.dumps(
+                {'id': live_id, 'state': 'RUNNING', 'createdAt': time.time() - 100, 'exitCode': 0}))
+            socket_name = f'future-code-{os.getuid()}-{live_id}'
+            subprocess.run(['tmux', '-L', socket_name, '-f', '/dev/null', 'new-session',
+                            '-d', '-s', 'future-code', 'sleep', '30'], check=True)
+            self.addCleanup(subprocess.run, ['tmux', '-L', socket_name, '-f', '/dev/null', 'kill-server'],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self.assertEqual(module.status(live)['state'], 'RUNNING')
+            self.assertEqual(json.loads((live / 'status.json').read_text())['state'], 'RUNNING')
+
+    def test_is_dead_server_ignores_transient_boot_miss(self):
+        # A listing racing a freshly created session may see "can't find
+        # session"/"no such session" while the server is still coming up; those
+        # must NOT persist UNKNOWN or we would mark a healthy session dead.
+        module = self.load()
+        booting = subprocess.CompletedProcess([], 1, stdout='',
+                                              stderr="can't find session: future-code")
+        missing = subprocess.CompletedProcess([], 1, stdout='', stderr='no such session: future-code')
+        dead = subprocess.CompletedProcess([], 1, stdout='', stderr='server exited unexpectedly')
+        self.assertFalse(module.is_dead_server(booting))
+        self.assertFalse(module.is_dead_server(missing))
+        self.assertTrue(module.is_dead_server(dead))
+
     def test_gc_subcommand_is_dispatched(self):
         if UNAVAILABLE:
             self.skipTest(UNAVAILABLE)

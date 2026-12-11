@@ -41,6 +41,20 @@ GC_THROTTLE_SECONDS = 6 * 3600                 # auto-prune at most this often
 # stay empty and are never removed on exit/crash — accumulating one inode per
 # run over days. Reap only empty files past this window.
 PROXY_LOG_RETENTION_SECONDS = 24 * 3600
+# A crash leaves status.json at RUNNING while the private server is gone. status()
+# reconciles that to UNKNOWN in memory on every call; if it never persists the
+# reconcile, each dead session re-spawns `tmux has-session` on every listing so
+# `--sessions`/`--gc` latency grows linearly with the dead count (144 of 157
+# sessions observed). These has-session stderr markers prove the *server* is
+# unreachable — not just a missing session mid-boot — so we may persist UNKNOWN
+# once. Deliberately excludes "can't find session": a listing racing a just
+# created session could see that while the server is still coming up.
+DEAD_SERVER_MARKERS = (
+    'no such file or directory',
+    'no server running',
+    'server exited unexpectedly',
+    'error connecting to',
+)
 
 
 def root():
@@ -82,6 +96,15 @@ def tmux(path, *args, check=True):
     return result
 
 
+def is_dead_server(result):
+    """True when a failed `tmux has-session` proves the private server itself is
+    gone (dead socket / exited server) rather than a transient miss while a
+    freshly created session is still booting. Only these markers let status()
+    persist UNKNOWN so dead sessions stop costing a has-session spawn per list."""
+    text = (result.stderr or '').lower()
+    return any(marker in text for marker in DEAD_SERVER_MARKERS)
+
+
 def read_status(path):
     """Parse status.json, tolerating a truncated write so one bad session never
     aborts a whole --sessions listing. A malformed/unreadable registry becomes a
@@ -110,6 +133,19 @@ def status(path):
             # completed. Leave reconciliation to the existing durable runtime.
             data = {**data, 'state': 'UNKNOWN', 'exitCode': None,
                     'error': 'terminal server unavailable; inspect saved task state before resuming'}
+            # Persist the reconcile *once* when the server is definitively dead,
+            # so later listings/reaps short-circuit instead of re-spawning one
+            # `tmux has-session` per dead session forever (linear latency). We
+            # only persist on stderr markers that prove the server is
+            # unreachable, never on a transient mid-boot miss, and never for a
+            # live server. A racing exit receipt re-read above already wins.
+            if is_dead_server(live):
+                finished = _finished_at(data, path)
+                data = {**data, 'finishedAt': finished or time.time()}
+                try:
+                    write_json(path / 'status.json', data)
+                except OSError:
+                    pass
     return data
 
 
