@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
-import { DaemonClient } from "../../adapters/huanxin/client.ts";
+import { DaemonClient, HuanxinClientError } from "../../adapters/huanxin/client.ts";
 import { ENVS, requireEnv, isEnvName, ENV_NAMES } from "../../adapters/huanxin/envs.ts";
 import {
   buildShellCommand,
@@ -1186,5 +1186,96 @@ test("read_file falls back to the daemon shell when the kernel path times out", 
         exec: async () => kernelResults[ki++],
       },
     },
+  );
+});
+
+test("list_environments: saturated summary never recommends the saturated env or other jammed envs", async () => {
+  // Live 2026-12-11: ASI1/2/3 all saturated, only ASI4 free. The old message
+  // hardcoded "use ASI1/ASI2/ASI4" — recommending the saturated env ITSELF and
+  // ASI2 (also jammed), misdirecting the model back into a jammed shell. The
+  // recommendation must be computed from live health: only free envs.
+  await withServer(
+    (name) => ({
+      health: async () => {
+        if (name === "ASI4") return { ...healthCanned, env: "ASI4", busy: false, busyAgeMs: 0, pendingRequestCount: 0 };
+        // ASI1/2/3 jammed: busy with waiters queued.
+        return { ...healthCanned, env: name, busy: true, pendingRequestCount: 5, busyAgeMs: 120_000 };
+      },
+      exec: async () => { throw new Error("not used"); },
+    }),
+    async (client) => {
+      const res: any = await client.callTool({ name: "list_environments", arguments: {} });
+      const parsed = JSON.parse(res.content[0].text);
+      const byName = (n: string) => parsed.environments.find((r: any) => r.name === n);
+      const asi1 = byName("ASI1");
+      assert.equal(asi1.saturated, true);
+      // The saturated ASI1 summary must NOT tell the model to use ASI1.
+      assert.doesNotMatch(asi1.summary, /use ASI1/, "must not recommend the saturated env itself");
+      assert.doesNotMatch(asi1.summary, /ASI1\/ASI2\/ASI4/, "must not hardcode the old broken list");
+      // The only free env is ASI4; that is the sole recommendation.
+      assert.match(asi1.summary, /use ASI4\b/, "must recommend the actually-free env");
+      assert.doesNotMatch(asi1.summary, /ASI2/, "must not recommend ASI2 (also jammed)");
+      // ASI4 itself is free and keeps its own health summary.
+      const asi4 = byName("ASI4");
+      assert.equal(asi4.saturated, false);
+      assert.equal(asi4.summary, "ready");
+    },
+  );
+});
+
+test("list_environments: when every env is saturated the hint says so, naming no env", async () => {
+  await withServer(
+    (name) => ({
+      health: async () => ({ ...healthCanned, env: name, busy: true, pendingRequestCount: 20, busyAgeMs: 200_000 }),
+      exec: async () => { throw new Error("not used"); },
+    }),
+    async (client) => {
+      const res: any = await client.callTool({ name: "list_environments", arguments: {} });
+      const parsed = JSON.parse(res.content[0].text);
+      const asi1 = parsed.environments.find((r: any) => r.name === "ASI1");
+      assert.equal(asi1.saturated, true);
+      assert.doesNotMatch(asi1.summary, /use ASI\d/, "no env is usable so none may be recommended");
+      assert.match(asi1.summary, /no env is free/i);
+    },
+  );
+});
+
+test("admission: a daemon-shell call that times out arms the latch so the NEXT call refuses fast", async () => {
+  // Live 2026-12-11 (session 28bbe587): the daemon /health reported idle
+  // (busy:false, pending:0, busyAgeMs:0) while its serial shell was still
+  // draining, so admit() let every retry through and each stranded 51–93s
+  // (client budget) then timed out — repeated for ~1h. A client timeout is
+  // ground truth the shell is jammed: the next call must refuse FAST (armed
+  // latch) instead of re-paying the full budget.
+  let healthCalls = 0;
+  let execCalls = 0;
+  await withServer(
+    () => ({
+      // Health always looks idle — the exact lie that defeated admit().
+      health: async () => { healthCalls++; return { ...healthCanned, busy: false, pendingRequestCount: 0, busyAgeMs: 0 }; },
+      exec: async () => {
+        execCalls++;
+        // Connection accepted, no answer within the budget: a client timeout.
+        throw new HuanxinClientError("timeout", "daemon accepted the request but did not answer within 90000ms");
+      },
+    }),
+    async (client) => {
+      // 1st call: admit() passes (health lies idle) -> exec times out -> latch armed.
+      const first: any = await client.callTool({ name: "run_shell", arguments: { env: "ASI1", command: "true" } });
+      assert.equal(first.isError, true);
+      assert.match(first.content[0].text, /\[timeout\]/);
+      assert.equal(execCalls, 1, "first call must reach exec (health looked idle)");
+
+      // 2nd call: admit() sees the armed latch -> refuses fast, exec NOT called again.
+      const t0 = Date.now();
+      const second: any = await client.callTool({ name: "run_shell", arguments: { env: "ASI1", command: "true" } });
+      const el = Date.now() - t0;
+      assert.equal(second.isError, true);
+      assert.match(second.content[0].text, /recently saturated|still draining|refus/i);
+      assert.equal(execCalls, 1, "latch must prevent a second stranding exec call");
+      assert.ok(el < 2000, `refusal after a timeout must be fast (took ${el}ms)`);
+    },
+    // No kernel pool: force the daemon-shell path so exec is exercised.
+    { kernelPool: null },
   );
 });

@@ -90,6 +90,7 @@ async function runInEnv(
   client: DaemonLike,
   command: string,
   waitMs: number,
+  onTimeout?: () => void,
 ): Promise<{ content: { type: "text"; text: string }[]; isError?: boolean }> {
   try {
     const res = await client.exec(command, waitMs);
@@ -105,8 +106,14 @@ async function runInEnv(
       ...(res.error ? { error: res.error } : {}),
     });
   } catch (e) {
+    onTimeout?.(isClientTimeout(e));
     return fail(errorText(e));
   }
+}
+
+/** True when the client budget fired against a connection-accepted daemon. */
+function isClientTimeout(e: unknown): boolean {
+  return e instanceof HuanxinClientError && e.kind === "timeout";
 }
 
 function errorText(e: unknown): string {
@@ -279,6 +286,27 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
   // Sticky per-env saturation latch: set when admit() refuses; all exec calls
   // to that env are refused for the latch window even as the queue briefly dips.
   const saturatedUntil = new Map<string, number>();
+  const admitLatchMs = () => Number(process.env.HX_ADMIT_LATCH_MS ?? 60_000);
+
+  /**
+   * Arm the saturation latch after a daemon-shell call actually timed out on
+   * the client. The daemon's /health snapshot can report idle
+   * (busy:false, pending:0, busyAgeMs:0) while its serial shell is still
+   * draining a long command — so admit() lets the call through, then it strands
+   * behind the lock for the full client budget and times out. That repeats each
+   * retry (live 2026-12-11: session 28bbe587 re-handed ASI4 a call every ~2 min
+   * for ~1h — each payed 51–93s — because the snapshot kept looking idle).
+   * A timeout is ground truth the shell is jammed; latch it so subsequent
+   * calls refuse fast instead of re-paying the full budget.
+   */
+  function armSaturation(spec: EnvSpec): void {
+    const ms = admitLatchMs();
+    saturatedUntil.set(spec.name, Date.now() + ms);
+    console.error(
+      `[huanxin-mcp] daemon call to ${spec.name} timed out (shell busy behind an ` +
+        `idle-looking snapshot); arming saturation latch for ${ms}ms`,
+    );
+  }
 
   /**
    * Admission control for the daemon's in-page xterm shell. The shell is a
@@ -373,7 +401,8 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
     try {
       switch (name) {
         case "list_environments": {
-          const rows = await Promise.all(
+          const cap = Number(process.env.HX_MAX_QUEUE_DEPTH ?? 20);
+          const raw = await Promise.all(
             ENV_NAMES.map(async (n) => {
               const spec = ENVS[n];
               try {
@@ -381,9 +410,7 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
                 const pending = Number((h as Record<string, unknown>).pendingRequestCount ?? 0);
                 const busyAgeMs = Number((h as Record<string, unknown>).busyAgeMs ?? 0);
                 const saturated =
-                  (h.busy === true && pending >= 1) ||
-                  busyAgeMs > 60_000 ||
-                  pending >= Number(process.env.HX_MAX_QUEUE_DEPTH ?? 20);
+                  (h.busy === true && pending >= 1) || busyAgeMs > 60_000 || pending >= cap;
                 return {
                   name: n,
                   envId: spec.envId,
@@ -399,9 +426,7 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
                   authDriftDetected: h.authDriftDetected,
                   uptime: h.uptime,
                   commandCount: h.commandCount,
-                  summary: saturated
-                    ? `${n} shell saturated: ${pending} queued (busy ${Math.round(busyAgeMs / 1000)}s) — exec calls refused fast; use ASI1/ASI2/ASI4`
-                    : h.healthSummary,
+                  healthSummary: h.healthSummary,
                   ...(h.startupError ? { startupError: h.startupError } : {}),
                 };
               } catch (e) {
@@ -409,6 +434,31 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
               }
             }),
           );
+          // Recommend only envs that are actually usable: reachable, ready and
+          // NOT saturated. The old message hardcoded "use ASI1/ASI2/ASI4", which
+          // recommended the saturated env itself and other jammed envs (live
+          // 2026-12-11: ASI1/2/3 all saturated, only ASI4 free) — actively
+          // misdirecting the model into re-targeting a jammed shell.
+          const usable = raw
+            .filter((r) => r.reachable && r.ready && !("saturated" in r && r.saturated))
+            .map((r) => r.name);
+          const hint =
+            usable.length > 0
+              ? `use ${usable.join("/")}`
+              : `no env is free right now — wait for a queue to drain or reduce background pollers`;
+          const rows = raw.map((r) => {
+            if (!("saturated" in r) || !r.saturated) {
+              return "healthSummary" in r
+                ? { ...r, summary: r.healthSummary }
+                : r;
+            }
+            return {
+              ...r,
+              summary:
+                `${r.name} shell saturated: ${r.pendingRequestCount} queued ` +
+                `(busy ${Math.round(r.busyAgeMs / 1000)}s) — exec calls refused fast; ${hint}`,
+            };
+          });
           return ok({ environments: rows });
         }
 
@@ -474,7 +524,13 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           // Path 2: in-daemon /kernel (serialized with the shell lock).
           if (typeof client.kernel === "function") {
             try {
-              const res = await client.kernel(code, timeoutMs, KERNEL_SESSION_ID);
+              let res: Awaited<ReturnType<DaemonLike["kernel"]>>;
+              try {
+                res = await client.kernel(code, timeoutMs, KERNEL_SESSION_ID);
+              } catch (e) {
+                if (isClientTimeout(e)) armSaturation(spec);
+                throw e;
+              }
               const combined = [res.output ?? "", res.result != null ? res.result : ""].filter(Boolean).join("");
               const clipped = clip(combined);
               return ok({
@@ -497,7 +553,7 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           const admitted = await admit(spec);
           if (admitted) return admitted;
           const waitMs = clampWait(undefined);
-          return runInEnv(client, buildCodeCommand(code, "python3"), waitMs);
+          return runInEnv(client, buildCodeCommand(code, "python3"), waitMs, () => armSaturation(spec));
         }
 
         case "run_shell": {
@@ -556,7 +612,7 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           const ready = await ensure(spec);
           if (ready) return ready;
           const cmd = buildShellCommand(command, { cwd });
-          return runInEnv(createClient(spec), cmd, timeoutMs);
+          return runInEnv(createClient(spec), cmd, timeoutMs, () => armSaturation(spec));
         }
 
         case "run_code": {
@@ -613,7 +669,7 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           if (ready) return ready;
           const prog = buildCodeCommand(code, interp);
           const cmd = cwd ? buildShellCommand(prog, { cwd }) : prog;
-          return runInEnv(createClient(spec), cmd, waitMs);
+          return runInEnv(createClient(spec), cmd, waitMs, () => armSaturation(spec));
         }
 
         case "read_file": {
@@ -668,7 +724,13 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
             if (admitted) return admitted;
             const ready = await ensure(spec);
             if (ready) return ready;
-            const res = await createClient(spec).exec(buildReadFileCommand(path, maxBytes), waitMs);
+            let res: Awaited<ReturnType<DaemonLike["exec"]>>;
+            try {
+              res = await createClient(spec).exec(buildReadFileCommand(path, maxBytes), waitMs);
+            } catch (e) {
+              if (isClientTimeout(e)) armSaturation(spec);
+              return fail(errorText(e));
+            }
             if (!res.commandOk) {
               return fail(`read failed (status ${res.commandStatus}): ${clip(res.output ?? "").text}`);
             }
@@ -748,7 +810,13 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           if (admitted) return admitted;
           const ready = await ensure(spec);
           if (ready) return ready;
-          const res = await createClient(spec).exec(buildWriteFileCommand(path, b64), waitMs);
+          let res: Awaited<ReturnType<DaemonLike["exec"]>>;
+          try {
+            res = await createClient(spec).exec(buildWriteFileCommand(path, b64), waitMs);
+          } catch (e) {
+            if (isClientTimeout(e)) armSaturation(spec);
+            return fail(errorText(e));
+          }
           return ok({
             env: res.envName,
             path,
