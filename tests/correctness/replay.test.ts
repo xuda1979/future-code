@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -90,4 +91,23 @@ test("cached truncated output remains fatal and cannot be converted into complet
     await assert.rejects(d.execute(c, AbortSignal.timeout(15000)), /truncated/);
     assert.equal(state(f).output, null);
   } finally { f.store.close(); f.cleanup(); }
+});
+
+test("fixture cleanup reclaims sibling worktrees it created and leaves others", async () => {
+  // Swarm hands mkdtemp their worktree under tmpdir() as a SIBLING of the
+  // fixture root; cleanup must reclaim those (their .git references this
+  // fixture's project) without touching another run's worktree. Otherwise each
+  // gate run leaks one future-swarm-worktree-* directory per worker.
+  const f = await fixture();
+  const mine = mkdtempSync(join(tmpdir(), "future-swarm-worktree-"));
+  const other = mkdtempSync(join(tmpdir(), "future-swarm-worktree-"));
+  try {
+    mkdirSync(join(mine, "tree"), { recursive: true });
+    writeFileSync(join(mine, "tree", ".git"), `gitdir: ${join(f.root, "project", ".git", "worktrees", "tree")}\n`);
+    mkdirSync(join(other, "tree"), { recursive: true });
+    writeFileSync(join(other, "tree", ".git"), "gitdir: /some/other/run/.git/worktrees/tree\n");
+    f.cleanup();
+    assert.equal(existsSync(mine), false, "this fixture's leaked worktree must be reclaimed");
+    assert.equal(existsSync(other), true, "another run's worktree must be left untouched");
+  } finally { rmSync(mine, { recursive: true, force: true }); rmSync(other, { recursive: true, force: true }); f.store.close(); f.cleanup(); }
 });

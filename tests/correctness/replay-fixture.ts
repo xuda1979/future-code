@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { execFileSync } from "node:child_process";
@@ -40,7 +40,24 @@ export async function fixture() {
   store.db.prepare("INSERT INTO tasks(run,id,spec,status,fence,owner,deadline) VALUES(?,?,?,'RUNNING',1,'first',?)")
     .run(capsule.runId, task.id, JSON.stringify(task), Date.now() + 600000);
   store.db.prepare("INSERT INTO attempts(run,task,fence,started,status) VALUES(?,?,1,?,'RUNNING')").run(capsule.runId, task.id, Date.now());
-  return { root, store, cfg, capsule, cleanup: () => rmSync(root, { recursive: true, force: true }) };
+  // Swarm workers create their worktrees via mkdtemp(join(tmpdir(), ...)) — as
+  // SIBLINGS of `root`, not under it — so `rmSync(root)` alone leaks one
+  // `future-swarm-worktree-*` directory per worker per run (and each one's .git
+  // points into this now-deleted project, so `git worktree remove` can never
+  // reclaim it). Sweep siblings whose .git references this fixture's unique
+  // project path, leaving any other run's live worktrees untouched.
+  const cleanup = () => {
+    try {
+      for (const name of readdirSync(tmpdir())) {
+        if (!name.startsWith("future-swarm-worktree-")) continue;
+        const dir = join(tmpdir(), name);
+        try { if (readFileSync(join(dir, "tree", ".git"), "utf8").includes(project)) rmSync(dir, { recursive: true, force: true }); }
+        catch { /* not this fixture's worktree */ }
+      }
+    } catch { /* best-effort */ }
+    rmSync(root, { recursive: true, force: true });
+  };
+  return { root, store, cfg, capsule, cleanup };
 }
 export function reclaim(store: Store, capsule: Capsule, previous = "EXPIRED"): Capsule {
   store.transaction(() => {
