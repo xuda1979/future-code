@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { runSwarm } from "../../src/harness/foundry/swarm/host.ts";
 import { fixture, reply, scripted, signal, task } from "./swarm-fixtures.ts";
@@ -113,11 +113,12 @@ test("identical failure signature twice stops the loop in hard mode", async () =
   });
 });
 
-test("import_closure widens a child scope deterministically and refuses overflow", async () => {
+test("import_closure widens a child scope deterministically and refuses overflow", async (t) => {
   const { widenSpawnScopes } = await import("../../src/harness/long-project/driverBridge.ts");
   const { mkdtempSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
   const root = mkdtempSync(join(tmpdir(), "lp-closure-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, "src"), { recursive: true });
   writeFileSync(join(root, "src/a.ts"), 'import "./b";\nexport const a = 1;\n');
   writeFileSync(join(root, "src/b.ts"), "export const b = 1;\n");

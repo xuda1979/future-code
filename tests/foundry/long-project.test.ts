@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -248,8 +248,9 @@ test("objective routing is deterministic and short goals stay direct", () => {
   assert.throws(() => steerFrame(frame, 1), /advance the revision/);
 });
 
-test("frame store round-trips and refuses a stale revision", () => {
+test("frame store round-trips and refuses a stale revision", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "lp-frame-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const store = new FrameStore(dir);
   assert.equal(store.read(), null);
   const frame = mintFrame({ rootId: "root", instruction: "x", acceptanceContract: {}, subgoalId: "sg",
