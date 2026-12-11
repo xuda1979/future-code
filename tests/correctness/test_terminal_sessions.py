@@ -326,6 +326,34 @@ class SessionReaper(unittest.TestCase):
                                     text=True, capture_output=True, timeout=15)
             self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_reap_sockets_unlinks_dead_but_keeps_live_server(self):
+        # tmux never unlinks a socket on kill-server/crash, so dead socket files
+        # accumulate in $TMUX_TMPDIR/tmux-<uid>/ across session churn.
+        module = self.load()
+        if not shutil.which('tmux'):
+            self.skipTest('requires tmux')
+        with tempfile.TemporaryDirectory() as directory:
+            os.environ['TMUX_TMPDIR'] = directory
+            self.addCleanup(os.environ.pop, 'TMUX_TMPDIR', None)
+            sock_dir = Path(directory) / f'tmux-{os.getuid()}'
+            sock_dir.mkdir()
+            uid = os.getuid()
+            live = f'future-code-{uid}-{"a" * 16}'
+            dead = f'future-code-{uid}-{"b" * 16}'
+            subprocess.run(['tmux', '-L', live, '-f', '/dev/null', 'new-session',
+                            '-d', '-s', 'future-code', 'sleep', '30'], check=True)
+            self.addCleanup(subprocess.run, ['tmux', '-L', live, '-f', '/dev/null', 'kill-server'],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.run(['tmux', '-L', dead, '-f', '/dev/null', 'new-session',
+                            '-d', '-s', 'future-code', 'sleep', '30'], check=True)
+            subprocess.run(['tmux', '-L', dead, '-f', '/dev/null', 'kill-server'], check=True)
+            self.assertTrue((sock_dir / dead).exists(), 'kill-server should leave a socket file')
+            removed = module.reap_sockets()
+            self.assertIn(dead, removed)
+            self.assertNotIn(live, removed)
+            self.assertFalse((sock_dir / dead).exists())
+            self.assertTrue((sock_dir / live).exists(), 'a live server socket must remain')
+
 
 if __name__ == '__main__':
     unittest.main()

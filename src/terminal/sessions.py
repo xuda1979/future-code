@@ -113,6 +113,47 @@ def session_dirs():
             yield path
 
 
+def socket_dir():
+    """Directory tmux uses for `-L` sockets: $TMUX_TMPDIR or $TMPDIR (default
+    /tmp), plus `tmux-<uid>`. tmux does NOT unlink a socket on kill-server or on
+    server death, so one file accumulates per session lifetime — reclaimed here."""
+    base = os.environ.get('TMUX_TMPDIR') or os.environ.get('TMPDIR') or '/tmp'
+    return Path(base) / f'tmux-{os.getuid()}'
+
+
+def reap_sockets(keep=None):
+    """Unlink future-code tmux sockets whose server is gone (a dead/orphan
+    socket file), leaving any socket named in `keep` (live sessions) alone.
+    tmux leaves the socket file behind after kill-server/crash, so over days of
+    session churn /tmp/tmux-<uid>/ fills with dead sockets. Returns removed
+    socket names."""
+    keep = set(keep or ())
+    removed = []
+    try:
+        entries = list(socket_dir().iterdir())
+    except OSError:
+        return removed
+    for entry in entries:
+        name = entry.name
+        match = re.fullmatch(rf'future-code-{os.getuid()}-([0-9a-f]{{16}})', name)
+        if not match or name in keep or entry.is_symlink():
+            continue
+        if match.group(1) in keep:
+            continue
+        # A socket with no live server is a stale file: has-session fails.
+        result = subprocess.run(['tmux', '-L', name, '-f', '/dev/null',
+                                 'has-session', '-t', SESSION_NAME],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
+        if result.returncode == 0:
+            continue  # live server still owns it
+        try:
+            entry.unlink()
+            removed.append(name)
+        except OSError:
+            pass
+    return removed
+
+
 def _finished_at(data, path):
     finished = data.get('finishedAt')
     if isinstance(finished, (int, float)):
@@ -169,6 +210,7 @@ def maybe_gc():
         pass
     try:
         reap_sessions()
+        reap_sockets()
     finally:
         try:
             stamp.touch()
@@ -256,6 +298,8 @@ def main(args):
             raise ValueError('--gc takes no arguments')
         for session_id in reap_sessions():
             print(session_id)
+        for socket_name in reap_sockets():
+            print(socket_name)
         return 0
     if command == '--sessions':
         if rest:
