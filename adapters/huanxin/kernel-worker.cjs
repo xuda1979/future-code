@@ -617,6 +617,25 @@ let exiting = false;
 async function exitNow() {
   if (exiting) return;
   exiting = true;
+  // Drop the remote Jupyter kernel BEFORE closing the page. This exitNow path
+  // is reached via stdin EOF, i.e. the PARENT MCP process died — often by
+  // SIGTERM, which Bun does NOT surface to process.once('exit') listeners
+  // (verified 2026-12-11), so the pool's graceful dispose(true)/{op:'drop'} is
+  // skipped. Closing the page only drops the kernel's websocket (connection→0);
+  // the kernel itself persists server-side as an idle orphan. Over hours/days of
+  // sessions/monitoring these leak against the shared per-env kernel cap (the
+  // only other pruneStale call runs on cap pressure in createKernel, so orphans
+  // otherwise accumulate), pushing 'kernel create' into 409/cap 503s. Mirror
+  // K.drop: await the DELETE (bounded) so it lands before we exit, exactly as
+  // the graceful path already promises at kernel-worker-client.ts dispose().
+  try {
+    if (page && !page.isClosed()) {
+      await Promise.race([
+        page.evaluate(() => window.__hxw && window.__hxw.drop()).catch(() => {}),
+        new Promise((r) => setTimeout(r, 1500)),
+      ]);
+    }
+  } catch {}
   // Close the dedicated tab BEFORE disconnecting. browser.close() over a
   // connectOverCDP connection only DISCONNECTS from the shared daemon browser;
   // it does NOT close tabs we created with ctx.newPage(). Without an explicit
