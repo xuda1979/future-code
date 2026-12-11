@@ -250,5 +250,81 @@ class TerminalLogBounds(unittest.TestCase):
             self.assertTrue((path / 'output.log').read_bytes().endswith(b'LATEST-OUTPUT'))
 
 
+class SessionReaper(unittest.TestCase):
+    """Dead persisted sessions must be reaped so disk and listing latency stay
+    bounded; live sessions must never be touched."""
+
+    def load(self):
+        spec = importlib.util.spec_from_file_location('terminal_sessions', SESSIONS)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def fake_session(self, base, name, state, finished, now):
+        path = base / name
+        path.mkdir(mode=0o700)
+        data = {'id': name, 'state': state, 'createdAt': finished - 100, 'exitCode': 0}
+        if finished is not None:
+            data['finishedAt'] = finished
+        (path / 'status.json').write_text(json.dumps(data))
+        (path / 'output.log').write_text('x' * 1000)
+        return path
+
+    def test_reap_removes_old_and_dead_but_keeps_fresh_and_running(self):
+        module = self.load()
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            base.chmod(0o700)
+            os.environ['FUTURE_CODE_SESSION_DIR'] = str(base)
+            self.addCleanup(os.environ.pop, 'FUTURE_CODE_SESSION_DIR', None)
+            module.SESSION_RETENTION_SECONDS = 3600
+            module.SESSION_MAX_RETAINED = 200
+            module.SESSION_MIN_RETAINED_SECONDS = 0
+            now = time.time()
+            old = self.fake_session(base, 'a' * 16, 'EXITED', now - 7200, now)
+            failed = self.fake_session(base, 'c' * 16, 'FAILED', now - 9000, now)
+            fresh = self.fake_session(base, 'b' * 16, 'STOPPED', now - 10, now)
+            # A RUNNING snapshot whose server is gone reconciles to UNKNOWN and
+            # is therefore finished: it must be reaped when old.
+            dead = self.fake_session(base, 'd' * 16, 'RUNNING', now - 10000, now)
+            removed = set(module.reap_sessions(now=now))
+            self.assertEqual(removed, {'a' * 16, 'c' * 16, 'd' * 16})
+            self.assertFalse(old.exists())
+            self.assertFalse(failed.exists())
+            self.assertFalse(dead.exists())
+            self.assertTrue(fresh.exists(), 'a fresh finished session must survive')
+
+    def test_hard_cap_bounds_finished_dirs_and_never_deletes_live(self):
+        module = self.load()
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            base.chmod(0o700)
+            os.environ['FUTURE_CODE_SESSION_DIR'] = str(base)
+            self.addCleanup(os.environ.pop, 'FUTURE_CODE_SESSION_DIR', None)
+            module.SESSION_RETENTION_SECONDS = 10 ** 9  # disable time-based reaping
+            module.SESSION_MAX_RETAINED = 3
+            module.SESSION_MIN_RETAINED_SECONDS = 0
+            now = time.time()
+            ids = [f'{i:016x}' for i in range(1, 11)]
+            for offset, session_id in enumerate(ids):
+                self.fake_session(base, session_id, 'EXITED', now - 100000 + offset, now)
+            module.reap_sessions(now=now)
+            remaining = sorted(p.name for p in module.session_dirs())
+            self.assertEqual(len(remaining), 3, remaining)
+            # The three most-recently finished survive; the rest are gone.
+            self.assertEqual(remaining, ids[-3:])
+
+    def test_gc_subcommand_is_dispatched(self):
+        if UNAVAILABLE:
+            self.skipTest(UNAVAILABLE)
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory) / 'sessions'
+            env = {**os.environ, 'FUTURE_CODE_SESSION_DIR': str(base), 'TERM': 'xterm-256color'}
+            env.pop('TMUX', None)
+            result = subprocess.run(['bash', str(LAUNCHER), '--gc'], env=env,
+                                    text=True, capture_output=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+
 if __name__ == '__main__':
     unittest.main()

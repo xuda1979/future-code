@@ -25,6 +25,16 @@ LOG_LIMIT = 4 * 1024 * 1024
 # cap how far users can scroll back. 50000 matches a comfortable interactive
 # buffer without unbounded memory growth.
 SESSION_HISTORY_LIMIT = 50000
+# Dead persisted sessions were never reaped: every `--detach`/`--persist`
+# leaves a directory with up to 2x4 MiB of logs, and a session whose tmux
+# server died reconciles to UNKNOWN but never gets removed. Over days this
+# reaches hundreds of directories and >1 GiB, and `--sessions` spawns one
+# `tmux has-session` per directory so listing latency grows linearly with the
+# stale count. Keep a bounded window of finished sessions instead.
+SESSION_RETENTION_SECONDS = 7 * 24 * 3600      # finished sessions kept this long
+SESSION_MAX_RETAINED = 200                     # hard cap on finished sessions on disk
+SESSION_MIN_RETAINED_SECONDS = 3600            # never let the cap delete very fresh ones
+GC_THROTTLE_SECONDS = 6 * 3600                 # auto-prune at most this often
 
 
 def root():
@@ -95,6 +105,75 @@ def status(path):
             data = {**data, 'state': 'UNKNOWN', 'exitCode': None,
                     'error': 'terminal server unavailable; inspect saved task state before resuming'}
     return data
+
+
+def session_dirs():
+    for path in root().iterdir():
+        if re.fullmatch(r'[0-9a-f]{16}', path.name) and not path.is_symlink() and path.is_dir():
+            yield path
+
+
+def _finished_at(data, path):
+    finished = data.get('finishedAt')
+    if isinstance(finished, (int, float)):
+        return float(finished)
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def reap_sessions(now=None):
+    """Remove dead persisted sessions so disk and listing latency stay bounded.
+
+    Only sessions that are genuinely finished are removed: a STOPPED/EXITED/
+    FAILED receipt, or a non-terminal snapshot whose tmux server is gone (which
+    `status` reconciles to UNKNOWN). Live RUNNING sessions are never touched.
+    Retention is a time window plus a hard cap on the number of finished dirs;
+    very fresh finished sessions are always preserved so a burst of short runs
+    cannot delete a session the user is still about to inspect. Returns the
+    list of removed session IDs."""
+    now = time.time() if now is None else now
+    finished = []
+    for path in session_dirs():
+        data = status(path)  # reconciles dead servers to UNKNOWN
+        if data['state'] not in TERMINAL:
+            continue  # RUNNING (or a still-live server): never reap
+        finished.append((_finished_at(data, path), path))
+    finished.sort()  # oldest first
+    removed = []
+    excess = len(finished) - SESSION_MAX_RETAINED
+    for index, (finished_at, path) in enumerate(finished):
+        old = now - finished_at > SESSION_RETENTION_SECONDS
+        over_cap = index < excess and now - finished_at > SESSION_MIN_RETAINED_SECONDS
+        if not (old or over_cap):
+            continue
+        try:
+            shutil.rmtree(path)
+            removed.append(path.name)
+        except OSError:
+            pass
+    return removed
+
+
+def maybe_gc():
+    """Throttled opportunistic reaper invoked on session creation so an
+    interactive user never has to run maintenance by hand. Best-effort: any
+    failure here must never block launching the session."""
+    stamp = root() / '.last-gc'
+    try:
+        last = stamp.stat().st_mtime
+        if time.time() - last < GC_THROTTLE_SECONDS:
+            return
+    except OSError:
+        pass
+    try:
+        reap_sessions()
+    finally:
+        try:
+            stamp.touch()
+        except OSError:
+            pass
 
 
 def log_writer(path):
@@ -172,6 +251,12 @@ def main(args):
     if not args:
         raise ValueError('missing session command')
     command, rest = args[0], args[1:]
+    if command == '--gc':
+        if rest:
+            raise ValueError('--gc takes no arguments')
+        for session_id in reap_sessions():
+            print(session_id)
+        return 0
     if command == '--sessions':
         if rest:
             raise ValueError('--sessions takes no arguments')
@@ -208,6 +293,12 @@ def main(args):
     argv = rest[1:] if rest[:1] == ['--'] else ['bash', launcher, *rest]
     if not argv:
         raise ValueError('missing command after --')
+    # Opportunistically prune dead sessions so disk and listing cost stay bounded
+    # without requiring manual maintenance. Throttled and best-effort.
+    try:
+        maybe_gc()
+    except Exception:
+        pass
     path = root() / uuid.uuid4().hex[:16]
     path.mkdir(mode=0o700)
     write_json(path / 'status.json', {'id': path.name, 'state': 'STARTING',

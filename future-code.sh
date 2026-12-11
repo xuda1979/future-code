@@ -59,7 +59,7 @@ fi
 # `--sessions` / `--attach` inside a session fall through to the binary, which
 # rejects the flag ("unknown option '--detach'").
 case "${1:-}" in
-  --persist|--detach|--sessions|--attach|--session-status|--session-log|--stop-session)
+  --persist|--detach|--sessions|--attach|--session-status|--session-log|--stop-session|--gc)
     exec python3 "$SCRIPT_DIR/src/terminal/sessions.py" "$SOURCE_FILE" "$@"
     ;;
   --foreground)
