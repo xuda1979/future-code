@@ -482,6 +482,52 @@ test("dispatch: run_kernel falls back to stdin python when both kernel paths thr
   );
 });
 
+test("dispatch: a down in-daemon kernel is latched so the next run_kernel skips the doomed /kernel attempt", async () => {
+  // Fleet-wide Jupyter outage: the daemon's backend returns 500 while the in-page
+  // shell is healthy. Without the latch each run_kernel re-pays a doomed ~0.8s
+  // in-daemon /kernel attempt before the shell fallback. After the first failure
+  // the second call within the window must go straight to the shell (kernel not
+  // re-invoked).
+  let daemonKernelCalls = 0;
+  let execCalls = 0;
+  await withServer(
+    () => ({
+      health: async () => healthCanned,
+      exec: async () => {
+        execCalls += 1;
+        return { output: "shell-ok\n", commandStatus: 0, commandOk: true };
+      },
+      // Generic (non-timeout) error mirrors the daemon's HTTP 500 "kernel create
+      // http 503" — falls through to the shell AND must arm the down-latch.
+      kernel: async () => {
+        daemonKernelCalls += 1;
+        throw new Error("daemon /kernel returned HTTP 500: kernel create http 503");
+      },
+    }),
+    async (client) => {
+      const first: any = await client.callTool({
+        name: "run_kernel",
+        arguments: { env: "ASI1", code: "print(1)" },
+      });
+      assert.notEqual(first.isError, true);
+      assert.equal(daemonKernelCalls, 1);
+      assert.equal(execCalls, 1);
+
+      const second: any = await client.callTool({
+        name: "run_kernel",
+        arguments: { env: "ASI1", code: "print(2)" },
+      });
+      assert.notEqual(second.isError, true);
+      // KEY: the latched kernel path was skipped — no second doomed attempt —
+      // and the call still succeeded via the shell.
+      assert.equal(daemonKernelCalls, 1);
+      assert.equal(execCalls, 2);
+      assert.equal(JSON.parse(second.content[0].text).output, "shell-ok\n");
+    },
+  );
+});
+
+
 test("dispatch: run_shell without a command fails closed before any exec", async () => {
   await withServer(
     () => {

@@ -288,6 +288,16 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
   const saturatedUntil = new Map<string, number>();
   const admitLatchMs = () => Number(process.env.HX_ADMIT_LATCH_MS ?? 60_000);
 
+  // Sticky per-env latch for the IN-DAEMON /kernel transport (run_kernel path 2).
+  // The daemon's Jupyter backend can be down (observed fleet-wide HTTP 500
+  // "kernel create http 503") while the daemon in-page shell stays perfectly
+  // healthy. The CDP pool (path 1) has its own circuit breaker; the in-daemon
+  // path had NONE, so every run_kernel re-paid a doomed ~0.8s /kernel attempt
+  // before the shell fallback. Latch here (mirrors the CDP breaker) so kept-down
+  // backends are skipped and auto-re-probed once the window elapses.
+  const kernelDownUntil = new Map<string, number>();
+  const kernelLatchMs = () => Number(process.env.HX_KERNEL_DAEMON_LATCH_MS ?? 60_000);
+
   /**
    * Arm the saturation latch after a daemon-shell call actually timed out on
    * the client. The daemon's /health snapshot can report idle
@@ -521,14 +531,26 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           const ready = await ensure(spec);
           if (ready) return ready;
 
-          // Path 2: in-daemon /kernel (serialized with the shell lock).
-          if (typeof client.kernel === "function") {
+          // Path 2: in-daemon /kernel (serialized with the shell lock). Gated by
+          // a per-env latch: when the daemon's Jupyter backend is down (HTTP 500
+          // "kernel create http 503") the call is still doomed but the in-page
+          // shell is healthy, so re-probing it every call only adds ~0.8s of
+          // dead time before the shell fallback. Skip while latched; auto-
+          // re-probe once the window elapses so recovery is automatic.
+          if (typeof client.kernel === "function" && Date.now() >= (kernelDownUntil.get(spec.name) ?? 0)) {
             try {
               let res: Awaited<ReturnType<DaemonLike["kernel"]>>;
               try {
                 res = await client.kernel(code, timeoutMs, KERNEL_SESSION_ID);
               } catch (e) {
-                if (isClientTimeout(e)) armSaturation(spec);
+                if (isClientTimeout(e)) {
+                  armSaturation(spec);
+                } else {
+                  // Transport/http error (e.g. backend 500) — the kernel path is
+                  // down, not merely busy. Arm the latch so the next calls skip
+                  // straight to the shell instead of re-paying this attempt.
+                  kernelDownUntil.set(spec.name, Date.now() + kernelLatchMs());
+                }
                 throw e;
               }
               const combined = [res.output ?? "", res.result != null ? res.result : ""].filter(Boolean).join("");
