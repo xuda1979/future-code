@@ -6,8 +6,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 register('./cleanup-subagents-loader.mjs', import.meta.url)
-const { cleanupOldSessionFiles, cleanupOldShellSnapshots, cleanupOldMessageFiles } =
-  await import('../../src/utils/cleanup.ts')
+const {
+  cleanupOldSessionFiles,
+  cleanupOldShellSnapshots,
+  cleanupOldMessageFiles,
+  cleanupOldMessageFilesThrottled,
+} = await import('../../src/utils/cleanup.ts')
 
 const DAY = 24 * 60 * 60 * 1000
 
@@ -106,6 +110,40 @@ test('cleanupOldShellSnapshots prunes old snapshots and keeps fresh ones', async
 
   assert.equal(existsSync(oldSh), false, 'old shell snapshot must be pruned')
   assert.equal(existsSync(freshSh), true, 'fresh shell snapshot must survive')
+})
+
+test('cleanupOldMessageFilesThrottled prunes once per day and is idempotent', async (t) => {
+  // Regression: the full cleanup chain used to run exactly once per session
+  // (needsCleanup guard in backgroundHousekeeping), so a session kept alive for
+  // days froze cleanup after its first ten minutes and re-accumulated stale
+  // transcripts/snapshots/cache logs. The throttled wrapper re-runs the chain
+  // at most once per day (marker + lock) so long-lived sessions keep pruning.
+  const { base, cleanup } = setup()
+  t.after(cleanup)
+  const snapDir = join(base, 'shell-snapshots')
+  mkdirSync(snapDir, { recursive: true })
+  const firstOld = join(snapDir, 'snapshot-bash-1000000000000-aaa.sh')
+  oldFile(firstOld, 40)
+
+  await cleanupOldMessageFilesThrottled()
+  assert.equal(existsSync(firstOld), false, 'first throttled run prunes stale files')
+  assert.equal(existsSync(join(base, '.session-cleanup')), true, 'marker written after a successful run')
+
+  // Second run within 24h must be skipped by the marker even if new stale files
+  // appeared — proves the once-per-day throttle instead of a per-call sweep.
+  const secondOld = join(snapDir, 'snapshot-bash-1000000000001-bbb.sh')
+  mkdirSync(snapDir, { recursive: true })
+  oldFile(secondOld, 40)
+  await cleanupOldMessageFilesThrottled()
+  assert.equal(existsSync(secondOld), true, 'second run within 24h is skipped by the marker')
+
+  // Age the marker past a day (and release any stale lock) so the next run goes.
+  const marker = join(base, '.session-cleanup')
+  const stale = (Date.now() - 2 * DAY) / 1000
+  utimesSync(marker, stale, stale)
+  rmSync(marker + '.lock', { recursive: true, force: true })
+  await cleanupOldMessageFilesThrottled()
+  assert.equal(existsSync(secondOld), false, 'next day re-runs the chain and prunes newly stale files')
 })
 
 test('cleanupOldMessageFiles prunes mcp-logs and error logs across ABANDONED project cache dirs', async (t) => {

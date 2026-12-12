@@ -17,6 +17,7 @@ import { getIsInteractive, getLastInteractionTime } from '../bootstrap/state.js'
 import {
   cleanupNpmCacheForFuturePackages,
   cleanupOldMessageFilesInBackground,
+  cleanupOldMessageFilesThrottled,
   cleanupOldVersionsThrottled,
 } from './cleanup.js'
 import { cleanupOldVersions } from './nativeInstaller/index.js'
@@ -78,6 +79,16 @@ export function startBackgroundHousekeeping(): void {
     runVerySlowOps,
     DELAY_VERY_SLOW_OPERATIONS_THAT_HAPPEN_EVERY_SESSION,
   ).unref()
+
+  // For long-running sessions, keep the slow cleanup chain alive: a session kept
+  // open for days would otherwise freeze cleanup at the single startup run, so
+  // transcripts, shell snapshots, cache logs and session-env dirs grow unbounded.
+  // The throttled wrapper runs at most once per day across processes (marker +
+  // lock), so this is cheap and safe even with many sessions open.
+  const sessionCleanupInterval = setInterval(() => {
+    void cleanupOldMessageFilesThrottled()
+  }, RECURRING_CLEANUP_INTERVAL_MS)
+  sessionCleanupInterval.unref()
 
   // For long-running sessions, schedule recurring cleanup every 24 hours.
   // Both cleanup functions use marker files and locks to throttle to once per day

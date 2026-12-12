@@ -520,18 +520,19 @@ export async function cleanupOldDebugLogs(): Promise<CleanupResult> {
 const ONE_DAY_MS = 24 * 60 * 60 * 1000
 
 /**
- * Clean up old npm cache entries for Future packages.
- * This helps reduce disk usage since we publish many dev versions per day.
- * Only runs once per day for Ant users.
+ * Acquire a cross-process once-per-day marker. Returns the marker path when the
+ * caller should run (and now holds the lock), or null when another process ran
+ * recently / holds the lock. Callers must unlock in a finally block.
  */
-export async function cleanupNpmCacheForFuturePackages(): Promise<void> {
-  const markerPath = join(getFutureConfigHomeDir(), '.npm-cache-cleanup')
-
+async function acquireDailyMarker(
+  markerPath: string,
+  label: string,
+): Promise<string | null> {
   try {
     const stat = await fs.stat(markerPath)
     if (Date.now() - stat.mtimeMs < ONE_DAY_MS) {
-      logForDebugging('npm cache cleanup: skipping, ran recently')
-      return
+      logForDebugging(`${label}: skipping, ran recently`)
+      return null
     }
   } catch {
     // File doesn't exist, proceed with cleanup
@@ -540,9 +541,49 @@ export async function cleanupNpmCacheForFuturePackages(): Promise<void> {
   try {
     await lockfile.lock(markerPath, { retries: 0, realpath: false })
   } catch {
-    logForDebugging('npm cache cleanup: skipping, lock held')
-    return
+    logForDebugging(`${label}: skipping, lock held`)
+    return null
   }
+  return markerPath
+}
+
+/**
+ * Recurring wrapper around the full session-cleanup chain. Unlike the
+ * once-per-session startup run, this runs at most once per day across all
+ * processes (marker + lock) so a session kept alive for days keeps pruning
+ * transcripts, shell snapshots, cache logs, session-env dirs, etc. instead of
+ * freezing cleanup after its first ten minutes. Every step prunes by mtime, so
+ * repeating it is idempotent.
+ */
+export async function cleanupOldMessageFilesThrottled(): Promise<void> {
+  const marker = await acquireDailyMarker(
+    join(getFutureConfigHomeDir(), '.session-cleanup'),
+    'session cleanup',
+  )
+  if (!marker) return
+
+  logForDebugging('session cleanup: starting (throttled)')
+  try {
+    await cleanupOldMessageFilesInBackground()
+    await fs.writeFile(marker, new Date().toISOString())
+  } catch (error) {
+    logError(error as Error)
+  } finally {
+    await lockfile.unlock(marker, { realpath: false }).catch(() => {})
+  }
+}
+
+/**
+ * Clean up old npm cache entries for Future packages.
+ * This helps reduce disk usage since we publish many dev versions per day.
+ * Only runs once per day for Ant users.
+ */
+export async function cleanupNpmCacheForFuturePackages(): Promise<void> {
+  const marker = await acquireDailyMarker(
+    join(getFutureConfigHomeDir(), '.npm-cache-cleanup'),
+    'npm cache cleanup',
+  )
+  if (!marker) return
 
   logForDebugging('npm cache cleanup: starting')
 
@@ -597,7 +638,7 @@ export async function cleanupNpmCacheForFuturePackages(): Promise<void> {
       keysToRemove.map(key => cacache.rm.entry(npmCachePath, key)),
     )
 
-    await fs.writeFile(markerPath, new Date().toISOString())
+    await fs.writeFile(marker, new Date().toISOString())
 
     const durationMs = Date.now() - startTime
     if (keysToRemove.length > 0) {
@@ -619,7 +660,7 @@ export async function cleanupNpmCacheForFuturePackages(): Promise<void> {
       durationMs: Date.now() - startTime,
     })
   } finally {
-    await lockfile.unlock(markerPath, { realpath: false }).catch(() => {})
+    await lockfile.unlock(marker, { realpath: false }).catch(() => {})
   }
 }
 
