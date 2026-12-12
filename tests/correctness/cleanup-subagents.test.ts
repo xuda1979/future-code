@@ -11,6 +11,7 @@ const {
   cleanupOldShellSnapshots,
   cleanupOldMessageFiles,
   cleanupOldMessageFilesThrottled,
+  cleanupOldTaskDirs,
 } = await import('../../src/utils/cleanup.ts')
 
 const DAY = 24 * 60 * 60 * 1000
@@ -176,4 +177,27 @@ test('cleanupOldMessageFiles prunes mcp-logs and error logs across ABANDONED pro
   assert.equal(existsSync(oldLog), false, 'stale mcp-log in abandoned project pruned')
   assert.equal(existsSync(oldErr), false, 'stale error log in abandoned project pruned')
   assert.equal(existsSync(freshLog), true, 'fresh mcp-log survives')
+})
+
+test('cleanupOldTaskDirs prunes old task-list dirs and keeps fresh ones', async (t) => {
+  // Regression: ~/.future/tasks/<sessionId>/ task lists were never cleaned up,
+  // so a dir per session accumulated without bound (observed: 81 orphaned task
+  // dirs, all >30 days old, with no matching transcript). Transcripts are pruned
+  // at the same cutoff, so an untouched task dir is dead weight. Prune by mtime.
+  const { base, cleanup } = setup()
+  t.after(cleanup)
+  const tasksRoot = join(base, 'tasks')
+  const oldDir = join(tasksRoot, 'old-session')
+  const freshDir = join(tasksRoot, 'fresh-session')
+  mkdirSync(oldDir, { recursive: true })
+  mkdirSync(freshDir, { recursive: true })
+  oldFile(join(oldDir, '1.json'), 40)
+  const stay = join(freshDir, '1.json')
+  freshFile(stay)
+
+  await cleanupOldTaskDirs()
+
+  assert.equal(existsSync(oldDir), false, 'old task-list dir pruned')
+  assert.equal(existsSync(freshDir), true, 'fresh task-list dir survives')
+  assert.equal(existsSync(stay), true, 'fresh task file survives')
 })

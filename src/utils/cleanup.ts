@@ -517,6 +517,69 @@ export async function cleanupOldDebugLogs(): Promise<CleanupResult> {
   return result
 }
 
+/**
+ * Prune old task-list directories from ~/.future/tasks/. Each dir holds one
+ * session's/team's task JSON, keyed by session id, and was previously never
+ * cleaned up, so it grew without bound (observed: 81 orphaned task-list dirs
+ * all >30 days old with no matching transcript). Task files are only useful
+ * while their session is resumable, and transcripts themselves are pruned at
+ * the same cutoff, so a dir untouched past the cutoff is dead weight.
+ *
+ * Prune by the NEWEST file mtime inside the dir, not the dir mtime: a task
+ * status update rewrites an existing .json in place, which bumps the file
+ * mtime but leaves the directory mtime untouched. Pruning by dir mtime would
+ * wrongly delete an actively-used task list that just happened to be created
+ * long ago. The dir is dead only when every file in it is older than the cutoff.
+ */
+export async function cleanupOldTaskDirs(): Promise<CleanupResult> {
+  const cutoffDate = getCutoffDate()
+  const result: CleanupResult = { messages: 0, errors: 0 }
+  const fsImpl = getFsImplementation()
+  const tasksBase = join(getFutureConfigHomeDir(), 'tasks')
+
+  let dirents
+  try {
+    dirents = await fsImpl.readdir(tasksBase)
+  } catch {
+    return result
+  }
+
+  for (const dirent of dirents) {
+    if (!dirent.isDirectory()) continue
+    const taskDir = join(tasksBase, dirent.name)
+    try {
+      let newest = 0
+      let entries
+      try {
+        entries = await fsImpl.readdir(taskDir)
+      } catch {
+        entries = []
+      }
+      for (const entry of entries) {
+        try {
+          const fstat = await fsImpl.stat(join(taskDir, entry.name))
+          if (fstat.mtimeMs > newest) newest = fstat.mtimeMs
+        } catch {
+          // file vanished mid-scan; ignore
+        }
+      }
+      // Empty dir (no files) → fall back to dir mtime.
+      if (newest === 0) {
+        newest = (await fsImpl.stat(taskDir)).mtimeMs
+      }
+      if (newest < cutoffDate.getTime()) {
+        await fsImpl.rm(taskDir, { recursive: true, force: true })
+        result.messages++
+      }
+    } catch {
+      result.errors++
+    }
+  }
+
+  await tryRmdir(tasksBase, fsImpl)
+  return result
+}
+
 const ONE_DAY_MS = 24 * 60 * 60 * 1000
 
 /**
@@ -720,6 +783,7 @@ export async function cleanupOldMessageFilesInBackground(): Promise<void> {
   await cleanupOldShellSnapshots()
   await cleanupOldFileHistoryBackups()
   await cleanupOldSessionEnvDirs()
+  await cleanupOldTaskDirs()
   await cleanupOldDebugLogs()
   await cleanupOldImageCaches()
   await cleanupOldPastes(getCutoffDate())
