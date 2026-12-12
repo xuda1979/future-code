@@ -23,6 +23,10 @@ function getProjectDir(cwd: string): string {
 }
 
 export const CACHE_PATHS = {
+  // Root cache dir holding one subdir per project. Housekeeping must sweep all
+  // of them: a per-project sweep that only visits the current project's dir
+  // (baseLogs) leaves logs in abandoned project dirs unpruned forever.
+  baseCache: () => paths.cache,
   baseLogs: () => join(paths.cache, getProjectDir(getFsImplementation().cwd())),
   errors: () =>
     join(paths.cache, getProjectDir(getFsImplementation().cwd()), 'errors'),

@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 register('./cleanup-subagents-loader.mjs', import.meta.url)
-const { cleanupOldSessionFiles, cleanupOldShellSnapshots } = await import('../../src/utils/cleanup.ts')
+const { cleanupOldSessionFiles, cleanupOldShellSnapshots, cleanupOldMessageFiles } =
+  await import('../../src/utils/cleanup.ts')
 
 const DAY = 24 * 60 * 60 * 1000
 
@@ -105,4 +106,36 @@ test('cleanupOldShellSnapshots prunes old snapshots and keeps fresh ones', async
 
   assert.equal(existsSync(oldSh), false, 'old shell snapshot must be pruned')
   assert.equal(existsSync(freshSh), true, 'fresh shell snapshot must survive')
+})
+
+test('cleanupOldMessageFiles prunes mcp-logs and error logs across ABANDONED project cache dirs', async (t) => {
+  // Regression: the sweep used to visit only CACHE_PATHS.baseLogs() (the
+  // current project's cache dir). One cache subdir is created per distinct cwd
+  // ever used, so logs in abandoned project dirs were never pruned and grew
+  // without bound (observed: 429 stale mcp-log files across several dirs).
+  const { base, cleanup } = setup()
+  t.after(cleanup)
+  const cacheRoot = join(base, 'cache')
+  // Abandoned project the sweep must still reach.
+  const abandoned = join(cacheRoot, '-home-david-oldproject')
+  const mcpDir = join(abandoned, 'mcp-logs-fetch')
+  const errDir = join(abandoned, 'errors')
+  mkdirSync(mcpDir, { recursive: true })
+  mkdirSync(errDir, { recursive: true })
+  // Filenames carry the log timestamp in the sanitized ISO form the parser
+  // expects: T-HH-MM-SS-mmmZ. A 2020 timestamp is well past the 30-day cutoff.
+  const oldLog = join(mcpDir, '2020-01-01T00-00-00-000Z.jsonl')
+  const oldErr = join(errDir, '2020-01-01T00-00-00-000Z.log')
+  writeFileSync(oldLog, 'x')
+  writeFileSync(oldErr, 'x')
+  // Fresh files must survive.
+  const freshTs = new Date().toISOString().replace(/:/g, '-').replace(/\./g, '-')
+  const freshLog = join(mcpDir, `${freshTs}.jsonl`)
+  writeFileSync(freshLog, 'x')
+
+  await cleanupOldMessageFiles()
+
+  assert.equal(existsSync(oldLog), false, 'stale mcp-log in abandoned project pruned')
+  assert.equal(existsSync(oldErr), false, 'stale error log in abandoned project pruned')
+  assert.equal(existsSync(freshLog), true, 'fresh mcp-log survives')
 })

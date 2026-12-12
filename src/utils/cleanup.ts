@@ -93,34 +93,57 @@ async function cleanupOldFilesInDirectory(
 export async function cleanupOldMessageFiles(): Promise<CleanupResult> {
   const fsImpl = getFsImplementation()
   const cutoffDate = getCutoffDate()
-  const errorPath = CACHE_PATHS.errors()
-  const baseCachePath = CACHE_PATHS.baseLogs()
+  let result: CleanupResult = { messages: 0, errors: 0 }
 
-  // Clean up message and error logs
-  let result = await cleanupOldFilesInDirectory(errorPath, cutoffDate, false)
-
-  // Clean up MCP logs
+  // Sweep every per-project cache directory, not only the current project's.
+  // A per-project sweep that only visits the current project leaves error logs
+  // and mcp-logs in *abandoned* project dirs unpruned forever — one cache
+  // subdir is created per distinct cwd ever used, so this grows without bound
+  // (observed: 429 stale mcp-log files across several abandoned project dirs).
+  // Filenames carry the log timestamp, so pruning is date-based and does not
+  // depend on dir mtime.
   try {
-    let dirents
+    let projectDirents
     try {
-      dirents = await fsImpl.readdir(baseCachePath)
+      projectDirents = await fsImpl.readdir(CACHE_PATHS.baseCache())
     } catch {
       return result
     }
 
-    const mcpLogDirs = dirents
-      .filter(
-        dirent => dirent.isDirectory() && dirent.name.startsWith('mcp-logs-'),
-      )
-      .map(dirent => join(baseCachePath, dirent.name))
+    for (const projectDirent of projectDirents) {
+      if (!projectDirent.isDirectory()) continue
+      const projectDir = join(CACHE_PATHS.baseCache(), projectDirent.name)
 
-    for (const mcpLogDir of mcpLogDirs) {
-      // Clean up files in MCP log directory
       result = addCleanupResults(
         result,
-        await cleanupOldFilesInDirectory(mcpLogDir, cutoffDate, true),
+        await cleanupOldFilesInDirectory(
+          join(projectDir, 'errors'),
+          cutoffDate,
+          false,
+        ),
       )
-      await tryRmdir(mcpLogDir, fsImpl)
+
+      let logDirents
+      try {
+        logDirents = await fsImpl.readdir(projectDir)
+      } catch {
+        continue
+      }
+      const mcpLogDirs = logDirents
+        .filter(
+          dirent => dirent.isDirectory() && dirent.name.startsWith('mcp-logs-'),
+        )
+        .map(dirent => join(projectDir, dirent.name))
+
+      for (const mcpLogDir of mcpLogDirs) {
+        result = addCleanupResults(
+          result,
+          await cleanupOldFilesInDirectory(mcpLogDir, cutoffDate, true),
+        )
+        await tryRmdir(mcpLogDir, fsImpl)
+      }
+      await tryRmdir(join(projectDir, 'errors'), fsImpl)
+      await tryRmdir(projectDir, fsImpl)
     }
   } catch (error: unknown) {
     if (error instanceof Error && 'code' in error && error.code !== 'ENOENT') {

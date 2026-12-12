@@ -38,7 +38,9 @@ export async function resolve(specifier, context, nextResolve) {
       export const setFsImplementation = () => {};`,
     './envUtils.js': 'import {join} from "node:path"; export const getFutureConfigHomeDir=()=>process.env.FUTURE_CONFIG_DIR;',
     '../services/analytics/index.js': 'export const logEvent=()=>{};',
-    './cachePaths.js': 'export const CACHE_PATHS={errors:()=>process.env.FUTURE_CONFIG_DIR+"/errors",baseLogs:()=>process.env.FUTURE_CONFIG_DIR+"/logs"};',
+    // baseCache honors FC_CACHE_ROOT so a production-acceptance run can sweep
+    // the live cache root; normal tests leave it unset and use the tmpdir.
+    './cachePaths.js': 'export const CACHE_PATHS={baseCache:()=>process.env.FC_CACHE_ROOT||process.env.FUTURE_CONFIG_DIR+"/cache",errors:()=>process.env.FUTURE_CONFIG_DIR+"/errors",baseLogs:()=>process.env.FUTURE_CONFIG_DIR+"/logs",messages:()=>process.env.FUTURE_CONFIG_DIR+"/messages",mcpLogs:(n)=>process.env.FUTURE_CONFIG_DIR+"/cache/x/mcp-logs-"+n};',
     './debug.js': 'export const logForDebugging=()=>{};',
     './imageStore.js': 'export const cleanupOldImageCaches=async()=>({messages:0,errors:0});',
     './lockfile.js': 'export const lock=async()=>{}; export const unlock=async()=>{};',
