@@ -22,10 +22,21 @@ export interface ShellScriptOptions {
 
 /**
  * Wrap an arbitrary shell command so the daemon reports the command's own exit
- * status: the parts (cd, exports, the `bash -lc '…'` invocation) are joined
+ * status: the parts (cd, exports, the `bash -c '…'` invocation) are joined
  * with `&&`, so the LAST command's status — the one the daemon reports via
  * commandStatus — is the command's, not a wrapper's. Every interpolated value
  * is single-quoted by shquote exactly once.
+ *
+ * NON-LOGIN (`bash -c`, not `bash -lc`): the daemon's interactive xterm shell
+ * is ALREADY a fully-initialized login shell — it inherited the full Ascend
+ * toolkit PATH, `python3` (3.11.13), ASCEND_HOME_PATH and LD_LIBRARY_PATH from
+ * the platform's environment. Re-sourcing /etc/profile + ~/.bash_profile on
+ * every command with `-l` cost 23.4s real / 44s user CPU per call (measured
+ * live on ASI4 2026-12-12: `bash -lc true` = 23.4s vs `bash -c echo` = 2.7s),
+ * a ~10x slowdown on every run_shell/run_code/read_file/write_file fallback.
+ * Inheritance gives the same PATH/vars with none of that startup cost. A
+ * command that genuinely needs a re-sourced login env can still call
+ * `bash -lc …` itself explicitly.
  */
 export function buildShellCommand(command: string, opts: ShellScriptOptions = {}): string {
   const parts: string[] = [];
@@ -36,7 +47,7 @@ export function buildShellCommand(command: string, opts: ShellScriptOptions = {}
       parts.push(`export ${k}=${shquote(v)}`);
     }
   }
-  parts.push(`bash -lc ${shquote(command)}`);
+  parts.push(`bash -c ${shquote(command)}`);
   return parts.join(" && ");
 }
 
