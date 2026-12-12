@@ -60,6 +60,7 @@ gate(process.execPath, ["--experimental-strip-types", "--test", "--test-concurre
   "tests/correctness/provider-retry-policy.test.ts",
   "tests/correctness/routine-decision-policy.test.ts",
   "tests/correctness/file-read-cache.test.ts",
+  "tests/correctness/cleanup-subagents.test.ts",
   "tests/correctness/read-range-coverage.test.ts",
   "tests/correctness/read-dedup-wiring.test.ts",
   "tests/correctness/task-output-memory.test.ts",

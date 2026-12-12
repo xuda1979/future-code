@@ -152,6 +152,51 @@ async function tryRmdir(dirPath: string, fsImpl: FsOperations): Promise<void> {
   }
 }
 
+/**
+ * Prune old files inside a session's subagents/ directory. Subagent transcripts
+ * and their .meta.json sidecars live at
+ *   <project>/<session>/subagents/[<group>/]agent-<id>.{jsonl,meta.json}
+ * and were previously never visited by cleanupOldSessionFiles, so they
+ * accumulated without bound (observed: ~600 files 8-11 days past the 30-day
+ * cutoff). Returns the number of removed files; increments result.errors on
+ * per-file failures.
+ */
+async function cleanupSubagentFiles(
+  sessionDir: string,
+  cutoffDate: Date,
+  fsImpl: FsOperations,
+  result: CleanupResult,
+): Promise<void> {
+  async function unlinkStaleIn(dir: string): Promise<void> {
+    let entries
+    try {
+      entries = await fsImpl.readdir(dir)
+    } catch {
+      return // no such directory
+    }
+    for (const entry of entries) {
+      const entryPath = join(dir, entry.name)
+      if (entry.isFile()) {
+        try {
+          if (await unlinkIfOld(entryPath, cutoffDate, fsImpl)) {
+            result.messages++
+          }
+        } catch {
+          result.errors++
+        }
+      } else if (entry.isDirectory()) {
+        // Optional transcript grouping subdir under subagents/
+        await unlinkStaleIn(entryPath)
+        await tryRmdir(entryPath, fsImpl)
+      }
+    }
+  }
+
+  const subagentsDir = join(sessionDir, 'subagents')
+  await unlinkStaleIn(subagentsDir)
+  await tryRmdir(subagentsDir, fsImpl)
+}
+
 export async function cleanupOldSessionFiles(): Promise<CleanupResult> {
   const cutoffDate = getCutoffDate()
   const result: CleanupResult = { messages: 0, errors: 0 }
@@ -193,8 +238,13 @@ export async function cleanupOldSessionFiles(): Promise<CleanupResult> {
           result.errors++
         }
       } else if (entry.isDirectory()) {
-        // Session directory — clean up tool-results/<toolDir>/* beneath it
+        // Session directory — prune subagents/ transcripts (and their .meta.json
+        // sidecars) plus tool-results/<toolDir>/* beneath it. The subagents sweep
+        // must run regardless of whether a tool-results dir exists: most sessions
+        // have subagent transcripts but no tool-results, and previously the
+        // `continue` below skipped them entirely for that case.
         const sessionDir = join(projectDir, entry.name)
+        await cleanupSubagentFiles(sessionDir, cutoffDate, fsImpl, result)
         const toolResultsDir = join(sessionDir, TOOL_RESULTS_SUBDIR)
         let toolDirs
         try {
