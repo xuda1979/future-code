@@ -56,7 +56,11 @@ const vm = require('vm');
 const MODE = ${JSON.stringify(mode)};
 const REC = process.env.HX_WORKER_REC;
 const rec = (s) => { try { fs.appendFileSync(REC, s + '\\n'); } catch {} };
-let postCount = 0;
+// The kernel id counter is SERVER-side state: it must persist across worker-child
+// restarts (the pool now spawns a fresh child after a hard failure), else the
+// recovery create reuses 'k1' and the two POSTs become indistinguishable.
+const PC = REC + '.pc';
+let postCount = (() => { try { return Number(fs.readFileSync(PC, 'utf8')) || 0; } catch { return 0; } })();
 const fetchStub = async (url, opts) => {
   const method = (opts && opts.method) || 'GET';
   const s = String(url);
@@ -65,6 +69,7 @@ const fetchStub = async (url, opts) => {
   }
   if (s.indexOf('/api/kernels') >= 0 && method === 'POST') {
     postCount += 1;
+    try { fs.writeFileSync(PC, String(postCount)); } catch {}
     const id = 'k' + postCount;
     rec('POST /kernels -> ' + id);
     return { ok: true, json: async () => ({ id }), text: async () => JSON.stringify({ id }) };
@@ -79,11 +84,17 @@ const fetchStub = async (url, opts) => {
   rec(method + ' ' + s.slice(0, 60));
   return { ok: true, json: async () => ({}), text: async () => '' };
 };
-let failWS = MODE === 'ok_after_fail'; // first construction fails, rest open
+// "first WS ever fails, then recovers" must PERSIST across worker-child restarts:
+// the pool now disposes a worker after a hard failure, so the recovery exec runs
+// in a FRESH child whose in-memory state resets. A marker file carries the
+// one-shot failure across that restart so e2 (fresh child) sees it already fired.
+const WSMARK = REC + '.wsfail';
+let failWS = MODE === 'ok_after_fail' && !fs.existsSync(WSMARK);
 const WS = function () {
   this.readyState = 0; this.sent = [];
   if (failWS) {
     failWS = false;
+    try { fs.writeFileSync(WSMARK, '1'); } catch {}
     rec('WS-ERROR');
     setTimeout(() => { if (this.onerror) this.onerror(); }, 0);
   } else {
