@@ -289,8 +289,16 @@ class EnvWorker {
  * but each gets its own dedicated kernel, so a busy cell in one session never
  * blocks another (the whole point of the dedicated-page CDP path).
  */
+/** The surface the pool needs from a worker; EnvWorker is the real impl, tests
+ *  inject a stub to assert breaker/drop policy deterministically (no child). */
+export interface WorkerLike {
+  exec(code: string, timeoutMs: number): Promise<WorkerExecResult>;
+  dispose(dropKernel: boolean): void;
+  shutdown(): void;
+}
+
 export class KernelWorkerPool {
-  private workers = new Map<string, EnvWorker>();
+  private workers = new Map<string, WorkerLike>();
   // Per-env circuit breaker: when the CDP kernel path hard-fails (expired SSO,
   // kernel cap, CDP miss), stop paying its ~5s bootstrap on every call. After
   // a trip, exec() returns immediately with circuit_open so the caller falls
@@ -302,10 +310,16 @@ export class KernelWorkerPool {
   private readonly idleMs: number;
   private readonly cooldownMs: number;
   private readonly maxCooldownMs: number;
+  /** Worker factory — tests inject a stub; production builds a real EnvWorker. */
+  private readonly makeWorker: (spec: EnvSpec) => WorkerLike;
 
-  constructor(opts: { idleMs?: number; cooldownMs?: number; maxCooldownMs?: number } = {}) {
+  constructor(opts: {
+    idleMs?: number; cooldownMs?: number; maxCooldownMs?: number;
+    makeWorker?: (spec: EnvSpec) => WorkerLike;
+  } = {}) {
     const fromEnv = Number(process.env.HX_WORKER_IDLE_MS);
     this.idleMs = opts.idleMs ?? (Number.isFinite(fromEnv) ? fromEnv : 600_000);
+    this.makeWorker = opts.makeWorker ?? ((spec) => new EnvWorker(spec, this.idleMs));
     const cdEnv = Number(process.env.HX_KERNEL_BREAKER_MS);
     this.cooldownMs = opts.cooldownMs ?? (Number.isFinite(cdEnv) ? cdEnv : 90_000);
     const maxEnv = Number(process.env.HX_KERNEL_BREAKER_MAX_MS);
@@ -356,7 +370,7 @@ export class KernelWorkerPool {
     }
     let w = this.workers.get(spec.name);
     if (!w) {
-      w = new EnvWorker(spec, this.idleMs);
+      w = this.makeWorker(spec);
       this.workers.set(spec.name, w);
     }
     let res: WorkerExecResult;
@@ -371,7 +385,18 @@ export class KernelWorkerPool {
     // code ran long — do not trip. Everything else that returns !ok (kernel
     // create failed, ws error, worker_timeout, worker exited) is a hard failure.
     if (res.ok) this.recordSuccess(spec.name);
-    else if (res.err !== "timeout") this.recordFailure(spec.name);
+    else if (res.err !== "timeout") {
+      this.recordFailure(spec.name);
+      // A hard-failed worker (kernel 503, ws closed) holds a dead page/kernel
+      // and a live CDP socket. Left to the idle timer it lingers for the full
+      // idleMs AND is re-armed by every breaker re-probe, so during a sustained
+      // platform outage it survives indefinitely (observed: an ASI1 worker live
+      // 2h50m holding an ESTABLISHED CDP socket, ~24s CPU of repeated failed
+      // bootstraps). Drop it now so the dead page is released; the next
+      // throttled probe re-spawns a fresh page on the breaker cadence, so
+      // recovery latency is unchanged but live dead-page memory is not pinned.
+      this.workers.get(spec.name)?.dispose(true);
+    }
     return res;
   }
 

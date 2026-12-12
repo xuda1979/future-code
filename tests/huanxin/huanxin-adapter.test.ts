@@ -20,6 +20,7 @@ import {
 } from "../../adapters/huanxin/commands.ts";
 import { createHuanxinServer } from "../../adapters/huanxin/mcp-server.ts";
 import { DaemonSupervisor, parseSecretsFile, defaultSupervisorDeps } from "../../adapters/huanxin/supervisor.ts";
+import { KernelWorkerPool } from "../../adapters/huanxin/kernel-worker-client.ts";
 
 // A fake daemon replicating only the loopback surface this adapter depends on.
 function fakeDaemon(): { server: Server; port: () => number; close: () => Promise<void> } {
@@ -1374,4 +1375,56 @@ test("admission: a daemon-shell call that times out arms the latch so the NEXT c
     // No kernel pool: force the daemon-shell path so exec is exercised.
     { kernelPool: null },
   );
+});
+
+// ---------------------------------------------------------------------------
+// KernelWorkerPool: hard failures drop the dead worker immediately (no idle
+// reaper dependency). During a sustained platform outage the breaker re-probes
+// on its cadence and every probe re-arms the idle timer, so a hard-failed
+// worker's dead page + CDP socket would linger for the entire outage (observed
+// live: an ASI1 worker alive 2h50m holding an ESTABLISHED CDP socket). The pool
+// must dispose it on the hard failure instead. Driven with an injected worker
+// stub so no child process is spawned.
+// ---------------------------------------------------------------------------
+test("pool: a hard failure (non-timeout) disposes the dead worker; timeout does not", async () => {
+  let disposed = 0, shutdowns = 0;
+  const results: any[] = [
+    { ok: false, err: "network", error: "kernel create failed: backend unavailable (503)" },
+    { ok: false, err: "timeout" },
+    { ok: true, ms: 5, output: "ok" },
+  ];
+  let i = 0;
+  const makeWorker = () => ({
+    exec: async () => results[i++],
+    dispose: (_d: boolean) => { disposed++; },
+    shutdown: () => { shutdowns++; },
+  });
+  const pool = new KernelWorkerPool({ makeWorker, cooldownMs: 1 });
+
+  // 1st: hard failure -> breaker trips + worker disposed.
+  const r1 = await pool.exec(ENVS.ASI1, "x", 1000);
+  assert.equal(r1.ok, false);
+  assert.equal(disposed, 1, "a hard failure must drop the dead worker immediately");
+
+  // 2nd call is short-circuited by the just-tripped breaker (no worker exec),
+  // proving the dead worker is not re-driven while the breaker is open.
+  const r2 = await pool.exec(ENVS.ASI1, "x", 1000);
+  assert.equal(r2.err, "circuit_open");
+  assert.equal(disposed, 1, "breaker-open calls must not re-dispose");
+
+  // Let the 1ms cooldown lapse, then a probe runs a fresh worker whose result
+  // is a genuine code timeout: healthy kernel, long code -> must NOT dispose.
+  await new Promise((r) => setTimeout(r, 10));
+  const r3 = await pool.exec(ENVS.ASI1, "x", 1000);
+  assert.equal(r3.err, "timeout");
+  assert.equal(disposed, 1, "a code timeout must NOT drop a healthy worker");
+
+  // Next probe succeeds -> breaker clears; still no dispose.
+  await new Promise((r) => setTimeout(r, 10));
+  const r4 = await pool.exec(ENVS.ASI1, "x", 1000);
+  assert.equal(r4.ok, true);
+  assert.equal(disposed, 1, "a success must not dispose the worker");
+
+  pool.shutdownAll();
+  assert.ok(shutdowns >= 1, "shutdownAll must shut down the live worker(s)");
 });
