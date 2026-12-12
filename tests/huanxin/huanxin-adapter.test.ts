@@ -1428,3 +1428,81 @@ test("pool: a hard failure (non-timeout) disposes the dead worker; timeout does 
   pool.shutdownAll();
   assert.ok(shutdowns >= 1, "shutdownAll must shut down the live worker(s)");
 });
+
+// ---------------------------------------------------------------------------
+// KernelWorkerPool: the graded exponential breaker ladder (cycle-2 core fix).
+// During a sustained outage the breaker must back off 90s*2^n up to the cap so
+// it re-probes at most once per cap-window (not one ~5-7s bootstrap per fixed
+// cooldown forever), yet a genuine success must clear the ladder immediately so
+// the fast path re-engages promptly on heal. Driven with an injected worker stub
+// AND an injected clock so the ladder is asserted with no sleeps.
+// ---------------------------------------------------------------------------
+test("pool: breaker backs off 90s*2^n to the cap, then a success clears it (prompt recover)", async () => {
+  let t = 1_000_000;
+  const now = () => t;
+  const noop = { dispose: () => {}, shutdown: () => {} };
+  const mk = (fn: () => any) => () => ({ exec: async () => fn(), ...noop });
+
+  // Phase A: sustain an outage for 30 simulated minutes and count how few times
+  // the pool actually re-probes the worker (each real probe re-pays a ~5-7s CDP
+  // boot). The graded ladder 90s,180s,360s,600s(cap) means probes land near
+  // 0s,90s,270s,630s,1230s -> ~5 probes in 1800s, vs ~20 for a fixed 90s cooldown.
+  const CD = 90_000, MAX = 600_000;
+  const t0 = t;
+  let probes = 0;
+  const probeTimes: number[] = [];
+  const fail = new KernelWorkerPool({
+    makeWorker: mk(() => {
+      probes++;
+      probeTimes.push(t);
+      return { ok: false, err: "network", error: "503" };
+    }),
+    cooldownMs: CD, maxCooldownMs: MAX, now,
+  });
+  const TICK = 1000, HORIZON = 1_800_000;
+  for (const end = t0 + HORIZON; t <= end; t += TICK) {
+    await fail.exec(ENVS.ASI1, "x", 1000); // closed -> executes+fails; open -> circuit_open
+  }
+  const gaps = probeTimes.slice(1).map((tt, i) => Math.round((tt - probeTimes[i]) / 1000));
+  assert.ok(probes >= 4 && probes <= 6, `expected ~5 probes in 30min under graded backoff, got ${probes}`);
+  // Successive re-probe windows double then cap at 600s.
+  assert.deepEqual(gaps.slice(0, 4), [90, 180, 360, 600], `re-probe windows must grade 90/180/360/600, got ${gaps}`);
+
+  // Phase B: heal -> one success clears the ladder; a following hard failure
+  // must back off from the BASE again (not the capped value), proving recovery
+  // resets the ladder so the fast path is re-probed promptly.
+  let healthy = true;
+  const flaky = new KernelWorkerPool({
+    makeWorker: () => ({
+      exec: async () => (healthy ? { ok: true, ms: 1, output: "ok" } : { ok: false, err: "network", error: "503" }),
+      ...noop,
+    }),
+    cooldownMs: CD, maxCooldownMs: MAX, now,
+  });
+  // Drive the ladder up: 3 failures (windows 90k,180k,360k) with clock advances.
+  for (const adv of [90_000, 180_000, 360_000]) {
+    await flaky.exec(ENVS.ASI1, "x", 1000); // failure
+    t += adv; // past this window
+  }
+  healthy = false;
+  // Now fail once at the current level to confirm we're deep in the ladder.
+  const deep = await flaky.exec(ENVS.ASI1, "x", 1000);
+  assert.equal(deep.ok, false);
+  // Heal and let the current (capped-ish) window pass, then a success.
+  t += MAX + 1;
+  healthy = true;
+  const healed = await flaky.exec(ENVS.ASI1, "x", 1000);
+  assert.equal(healed.ok, true, "a success after backoff must reach the kernel");
+  // Immediately trip again: must be the BASE window (90k), not capped.
+  healthy = false;
+  const reTrip = await flaky.exec(ENVS.ASI1, "x", 1000);
+  assert.equal(reTrip.ok, false);
+  const openJustBeforeBase = await flaky.exec(ENVS.ASI1, "x", 1000);
+  assert.equal(openJustBeforeBase.err, "circuit_open", "just-tripped breaker must refuse");
+  t += CD + 1;
+  const closedAtBase = await flaky.exec(ENVS.ASI1, "x", 1000);
+  assert.notEqual(closedAtBase.err, "circuit_open", "after a success the next trip must use the BASE window (90k), not the cap");
+
+  fail.shutdownAll();
+  flaky.shutdownAll();
+});

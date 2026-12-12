@@ -312,14 +312,17 @@ export class KernelWorkerPool {
   private readonly maxCooldownMs: number;
   /** Worker factory — tests inject a stub; production builds a real EnvWorker. */
   private readonly makeWorker: (spec: EnvSpec) => WorkerLike;
+  /** Clock — tests inject a fake now() to drive the backoff ladder without sleeps. */
+  private readonly now: () => number;
 
   constructor(opts: {
     idleMs?: number; cooldownMs?: number; maxCooldownMs?: number;
-    makeWorker?: (spec: EnvSpec) => WorkerLike;
+    makeWorker?: (spec: EnvSpec) => WorkerLike; now?: () => number;
   } = {}) {
     const fromEnv = Number(process.env.HX_WORKER_IDLE_MS);
     this.idleMs = opts.idleMs ?? (Number.isFinite(fromEnv) ? fromEnv : 600_000);
     this.makeWorker = opts.makeWorker ?? ((spec) => new EnvWorker(spec, this.idleMs));
+    this.now = opts.now ?? (() => Date.now());
     const cdEnv = Number(process.env.HX_KERNEL_BREAKER_MS);
     this.cooldownMs = opts.cooldownMs ?? (Number.isFinite(cdEnv) ? cdEnv : 90_000);
     const maxEnv = Number(process.env.HX_KERNEL_BREAKER_MAX_MS);
@@ -341,7 +344,7 @@ export class KernelWorkerPool {
     // platform outage (the live multi-hour kernel 503 on 2026-12-12) then paid
     // a full ~5-7s bootstrap re-probe every fixed cooldown (default 90s)
     // forever. Only a genuine success clears the entry.
-    return Date.now() < b.until;
+    return this.now() < b.until;
   }
 
   private recordFailure(name: string): void {
@@ -356,7 +359,7 @@ export class KernelWorkerPool {
     // the path auto-recovers promptly the moment it heals.
     const exp = Math.min(b.failures - 1, 5); // 2^0..2^5
     const backoff = Math.min(this.cooldownMs * 2 ** exp, this.maxCooldownMs);
-    b.until = Date.now() + backoff;
+    b.until = this.now() + backoff;
     this.breaker.set(name, b);
   }
 
