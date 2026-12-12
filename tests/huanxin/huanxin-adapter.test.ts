@@ -527,6 +527,56 @@ test("dispatch: a down in-daemon kernel is latched so the next run_kernel skips 
   );
 });
 
+test("dispatch: the in-daemon kernel latch EXPIRES and re-engages a recovered kernel (no permanent disable)", async () => {
+  // Recovery-safety guard (the old breaker bug class: a down-latch that never
+  // clears would keep the fast path dead after the backend heals). Set a tiny
+  // window, fail once to arm it, then let it lapse and confirm the NEXT call
+  // re-probes the now-healthy kernel and returns the kernel result, not the shell.
+  const prev = process.env.HX_KERNEL_DAEMON_LATCH_MS;
+  process.env.HX_KERNEL_DAEMON_LATCH_MS = "40";
+  try {
+    let daemonKernelCalls = 0;
+    let kernelHealthy = false;
+    let execCalls = 0;
+    await withServer(
+      () => ({
+        health: async () => healthCanned,
+        exec: async () => {
+          execCalls += 1;
+          return { output: "shell-ok\n", commandStatus: 0, commandOk: true };
+        },
+        kernel: async () => {
+          daemonKernelCalls += 1;
+          if (!kernelHealthy) throw new Error("daemon /kernel returned HTTP 500: kernel create http 503");
+          return { ok: true, envName: "ASI1", ms: 9, output: "from-daemon\n", result: undefined };
+        },
+      }),
+      async (client) => {
+        // Call 1: backend down -> doomed attempt arms the latch, falls to shell.
+        const first: any = await client.callTool({ name: "run_kernel", arguments: { env: "ASI1", code: "print(1)" } });
+        assert.equal(daemonKernelCalls, 1);
+        assert.equal(execCalls, 1);
+        assert.equal(JSON.parse(first.content[0].text).output, "shell-ok\n");
+
+        // Backend heals + window lapses.
+        kernelHealthy = true;
+        await new Promise((r) => setTimeout(r, 80));
+
+        // Call 2: latch expired -> kernel re-probed -> fast-path result wins.
+        const second: any = await client.callTool({ name: "run_kernel", arguments: { env: "ASI1", code: "print(2)" } });
+        assert.equal(daemonKernelCalls, 2); // re-engaged
+        assert.equal(execCalls, 1); // shell NOT used this time
+        const parsed = JSON.parse(second.content[0].text);
+        assert.equal(parsed.transport, "daemon");
+        assert.equal(parsed.output, "from-daemon\n");
+      },
+    );
+  } finally {
+    if (prev === undefined) delete process.env.HX_KERNEL_DAEMON_LATCH_MS;
+    else process.env.HX_KERNEL_DAEMON_LATCH_MS = prev;
+  }
+});
+
 
 test("dispatch: run_shell without a command fails closed before any exec", async () => {
   await withServer(
