@@ -294,17 +294,26 @@ export class KernelWorkerPool {
   // Per-env circuit breaker: when the CDP kernel path hard-fails (expired SSO,
   // kernel cap, CDP miss), stop paying its ~5s bootstrap on every call. After
   // a trip, exec() returns immediately with circuit_open so the caller falls
-  // straight to the daemon shell. Every cooldownMs one probe retries, so the
-  // fast path auto-recovers the moment SSO/the backend is healthy again.
+  // straight to the daemon shell. One probe per (graded: cooldownMs * 2^n, up
+  // to maxCooldownMs) window retries, so the fast path auto-recovers soon after
+  // SSO/the backend heals — without re-paying the bootstrap every fixed tick
+  // through a long outage.
   private breaker = new Map<string, { until: number; failures: number }>();
   private readonly idleMs: number;
   private readonly cooldownMs: number;
+  private readonly maxCooldownMs: number;
 
-  constructor(opts: { idleMs?: number; cooldownMs?: number } = {}) {
+  constructor(opts: { idleMs?: number; cooldownMs?: number; maxCooldownMs?: number } = {}) {
     const fromEnv = Number(process.env.HX_WORKER_IDLE_MS);
     this.idleMs = opts.idleMs ?? (Number.isFinite(fromEnv) ? fromEnv : 600_000);
     const cdEnv = Number(process.env.HX_KERNEL_BREAKER_MS);
     this.cooldownMs = opts.cooldownMs ?? (Number.isFinite(cdEnv) ? cdEnv : 90_000);
+    const maxEnv = Number(process.env.HX_KERNEL_BREAKER_MAX_MS);
+    // Cap the graded backoff so a healed path is re-probed at most once per
+    // cap-window and never delayed longer than that after the backend returns.
+    // 10 min (vs the 90s base) cuts wasted bootstrap re-probes ~6.6x during a
+    // sustained outage while keeping recovery-detection latency bounded.
+    this.maxCooldownMs = opts.maxCooldownMs ?? (Number.isFinite(maxEnv) ? maxEnv : 600_000);
     const cleanup = () => this.shutdownAll();
     process.once("exit", cleanup);
   }
@@ -312,21 +321,28 @@ export class KernelWorkerPool {
   private isOpen(name: string): boolean {
     const b = this.breaker.get(name);
     if (!b) return false;
-    if (Date.now() >= b.until) {
-      this.breaker.delete(name);
-      return false;
-    }
-    return true;
+    // Keep the entry (do NOT delete on expiry): the failure count drives the
+    // graded backoff below, and deleting here reset it to 0 every cooldown so
+    // recordFailure always re-started the ladder from its base — a sustained
+    // platform outage (the live multi-hour kernel 503 on 2026-12-12) then paid
+    // a full ~5-7s bootstrap re-probe every fixed cooldown (default 90s)
+    // forever. Only a genuine success clears the entry.
+    return Date.now() < b.until;
   }
 
   private recordFailure(name: string): void {
     const b = this.breaker.get(name) ?? { until: 0, failures: 0 };
     b.failures++;
-    // Trip on the FIRST hard failure: on these shared envs the kernel path is
-    // persistently broken (SSO wall / kernel cap / 503), so re-probing on every
-    // call wastes ~5s each time. The cooldown re-probe auto-recovers the moment
-    // the path heals, and a soft blip inside one cooldown is cheap to re-test.
-    b.until = Date.now() + this.cooldownMs;
+    // Graded exponential backoff: trip on the FIRST hard failure (the path is
+    // usually persistently broken, so don't waste ~5s per call re-probing),
+    // then double the cooldown each consecutive failure up to a cap, so a
+    // sustained outage costs one cheap probe per cap-window instead of one
+    // bootstrap every fixed cooldown. Any success resets the ladder (see
+    // recordSuccess). The first re-probe still fires after the base cooldown so
+    // the path auto-recovers promptly the moment it heals.
+    const exp = Math.min(b.failures - 1, 5); // 2^0..2^5
+    const backoff = Math.min(this.cooldownMs * 2 ** exp, this.maxCooldownMs);
+    b.until = Date.now() + backoff;
     this.breaker.set(name, b);
   }
 
