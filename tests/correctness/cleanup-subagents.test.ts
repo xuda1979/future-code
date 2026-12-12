@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 register('./cleanup-subagents-loader.mjs', import.meta.url)
-const { cleanupOldSessionFiles } = await import('../../src/utils/cleanup.ts')
+const { cleanupOldSessionFiles, cleanupOldShellSnapshots } = await import('../../src/utils/cleanup.ts')
 
 const DAY = 24 * 60 * 60 * 1000
 
@@ -86,4 +86,23 @@ test('cleanupOldSessionFiles prunes subagent transcripts nested under a grouping
   await cleanupOldSessionFiles()
 
   assert.equal(existsSync(oldJsonl), false, 'grouped subagent transcript pruned')
+})
+
+test('cleanupOldShellSnapshots prunes old snapshots and keeps fresh ones', async (t) => {
+  // Regression: shell-snapshots/*.sh are only unlinked on graceful shutdown.
+  // Sessions that are killed, crash, or are reaped externally leak their
+  // snapshot forever (observed: 29 files >30 days past the default cutoff).
+  const { base, cleanup } = setup()
+  t.after(cleanup)
+  const snapDir = join(base, 'shell-snapshots')
+  const oldSh = join(snapDir, 'snapshot-bash-1000000000000-abc123.sh')
+  const freshSh = join(snapDir, 'snapshot-bash-9999999999999-xyz789.sh')
+  mkdirSync(snapDir, { recursive: true })
+  oldFile(oldSh, 40)
+  freshFile(freshSh)
+
+  await cleanupOldShellSnapshots()
+
+  assert.equal(existsSync(oldSh), false, 'old shell snapshot must be pruned')
+  assert.equal(existsSync(freshSh), true, 'fresh shell snapshot must survive')
 })

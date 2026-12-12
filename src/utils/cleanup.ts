@@ -352,6 +352,22 @@ export function cleanupOldPlanFiles(): Promise<CleanupResult> {
   return cleanupSingleDirectory(plansDir, '.md')
 }
 
+/**
+ * Prune old shell environment snapshots under shell-snapshots/.
+ *
+ * Each session writes snapshot-<shell>-<ts>-<rand>.sh on start and registers
+ * a graceful-shutdown cleanup to unlink it. Sessions that are killed, crash,
+ * or are reaped externally never run that cleanup, so their snapshots leak
+ * forever: observed 29 files >30 days old in the default 30-day window.
+ * Snapshots are consumed only by the session that created them (sourced by
+ * bashProvider), so anything past the retention cutoff is unreferenced. The
+ * 30-day default is far beyond the 7-day session-retention bound.
+ */
+export function cleanupOldShellSnapshots(): Promise<CleanupResult> {
+  const snapshotsDir = join(getFutureConfigHomeDir(), 'shell-snapshots')
+  return cleanupSingleDirectory(snapshotsDir, '.sh')
+}
+
 export async function cleanupOldFileHistoryBackups(): Promise<CleanupResult> {
   const cutoffDate = getCutoffDate()
   const result: CleanupResult = { messages: 0, errors: 0 }
@@ -637,6 +653,7 @@ export async function cleanupOldMessageFilesInBackground(): Promise<void> {
   await cleanupOldMessageFiles()
   await cleanupOldSessionFiles()
   await cleanupOldPlanFiles()
+  await cleanupOldShellSnapshots()
   await cleanupOldFileHistoryBackups()
   await cleanupOldSessionEnvDirs()
   await cleanupOldDebugLogs()
