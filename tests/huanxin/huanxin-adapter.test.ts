@@ -88,8 +88,8 @@ test("command builders quote exactly once and are POSIX-safe", () => {
   assert.throws(() => shquote("a\u0000b"), /NUL/);
   // injection attempt stays inert inside single quotes
   const cmd = buildShellCommand("echo hi; rm -rf /", { cwd: "/tmp/x" });
-  assert.ok(cmd.startsWith("cd '/tmp/x' && bash -lc "));
-  assert.ok(cmd.includes("echo hi; rm -rf /")); // literal, quoted by bash -lc '...'
+  assert.ok(cmd.startsWith("cd '/tmp/x' && bash -c "));
+  assert.ok(cmd.includes("echo hi; rm -rf /")); // literal, quoted by bash -c '...'
   // code is fed over a quoted heredoc => no expansion
   const code = buildCodeCommand("print('$HOME')", "python3");
   assert.ok(code.startsWith("python3 - <<'__FUTURE_CODE_PROGRAM__'"));
@@ -264,7 +264,7 @@ test("dispatch: run_shell wraps the command and reports daemon status", async ()
       const parsed = JSON.parse(res.content[0].text);
       assert.equal(parsed.exitStatus, 0);
       assert.equal(parsed.output, "hello\n");
-      assert.match(calls[0].command, /^cd '\/tmp\/w' && bash -lc /);
+      assert.match(calls[0].command, /^cd '\/tmp\/w' && bash -c /);
       assert.ok(calls[0].command.includes("echo hi"));
       assert.equal(calls[0].waitMs, 120000); // default wait
     },
