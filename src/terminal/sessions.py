@@ -35,6 +35,13 @@ SESSION_RETENTION_SECONDS = 7 * 24 * 3600      # finished sessions kept this lon
 SESSION_MAX_RETAINED = 200                     # hard cap on finished sessions on disk
 SESSION_MIN_RETAINED_SECONDS = 3600            # never let the cap delete very fresh ones
 GC_THROTTLE_SECONDS = 6 * 3600                 # auto-prune at most this often
+# maybe_gc only runs on session *creation*. A deployment that keeps one
+# persistent session alive for days never creates a new session, so dead
+# sessions accumulate without bound (observed: .last-gc >26h stale while two
+# agents ran for a day). The session worker lives for the whole session
+# lifetime, so it is the natural place to keep the sweep alive independently.
+WORKER_REAP_INTERVAL_SECONDS = 15 * 60         # worker-driven prune cadence
+WORKER_REAP_TICK_SECONDS = 60                  # proc.wait poll granularity
 # future-code.sh redirects each ephemeral proxy's stdout/stderr to
 # $TMPDIR/future-code-proxy-<port>.log (one per launch). The proxy emits its
 # diagnostics through HUANXIN_PROXY_DEBUG_LOG instead, so these redirections
@@ -270,6 +277,16 @@ def reap_sessions(now=None):
     return removed
 
 
+def reap_all():
+    """Best-effort full sweep: sessions, sockets, proxy logs. Never raises so it
+    can run from the session worker without endangering the live session."""
+    for reap in (reap_sessions, reap_sockets, reap_proxy_logs):
+        try:
+            reap()
+        except Exception:
+            pass
+
+
 def maybe_gc():
     """Throttled opportunistic reaper invoked on session creation so an
     interactive user never has to run maintenance by hand. Best-effort: any
@@ -282,14 +299,16 @@ def maybe_gc():
     except OSError:
         pass
     try:
-        reap_sessions()
-        reap_sockets()
-        reap_proxy_logs()
+        reap_all()
     finally:
-        try:
-            stamp.touch()
-        except OSError:
-            pass
+        touch_gc_stamp()
+
+
+def touch_gc_stamp():
+    try:
+        (root() / '.last-gc').touch()
+    except OSError:
+        pass
 
 
 def log_writer(path):
@@ -307,6 +326,33 @@ def log_writer(path):
             stream.write(chunk)
     finally:
         stream.close()
+
+
+def wait_and_reap(proc, path):
+    """Block until the child exits while keeping the reaper alive.
+
+    maybe_gc only fires when a new session is created, so a long-lived session
+    (hours to days) leaves dead sessions, sockets and proxy logs accumulating
+    unbounded. Reap on a fixed cadence while we wait. A session that outlives
+    the throttle refreshes the shared .last-gc stamp so creation-time GC and
+    this loop do not double-sweep. Every reap is best-effort and must never
+    disturb or terminate the live session. Returns the child's return code."""
+    stamp = root() / '.last-gc'
+    try:
+        next_reap = stamp.stat().st_mtime + WORKER_REAP_INTERVAL_SECONDS
+    except OSError:
+        next_reap = time.time()
+    while True:
+        try:
+            return proc.wait(timeout=WORKER_REAP_TICK_SECONDS)
+        except subprocess.TimeoutExpired:
+            pass
+        now = time.time()
+        if now < next_reap:
+            continue
+        reap_all()
+        touch_gc_stamp()
+        next_reap = now + WORKER_REAP_INTERVAL_SECONDS
 
 
 def worker(path):
@@ -327,7 +373,7 @@ def worker(path):
         signal.signal(signal.SIGTERM, lambda *_: proc.send_signal(signal.SIGTERM))
         data = json.loads((path / 'status.json').read_text())
         write_json(path / 'status.json', {**data, 'state': 'RUNNING'})
-        code = proc.wait()
+        code = wait_and_reap(proc, path)
         code = code if code >= 0 else 128 - code
         write_json(path / 'status.json', {**data, 'state': 'EXITED',
                    'exitCode': code, 'finishedAt': time.time()})

@@ -468,6 +468,41 @@ class SessionReaper(unittest.TestCase):
             self.assertTrue(old_nonempty.exists(), 'non-empty log must never be removed')
             self.assertTrue(unrelated.exists(), 'unrelated files must never be removed')
 
+    def test_wait_and_reap_runs_while_child_is_alive_and_returns_its_code(self):
+        # maybe_gc only fires on session creation, so a long-lived persistent
+        # session (hours to days) never reaps. wait_and_reap must keep the sweep
+        # alive while the child runs, return the child's exit code promptly once
+        # it exits, and never disturb the live child. Observed in production:
+        # .last-gc >26h stale while two 1-day agents ran.
+        module = self.load()
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            base.chmod(0o700)
+            os.environ['FUTURE_CODE_SESSION_DIR'] = str(base)
+            self.addCleanup(os.environ.pop, 'FUTURE_CODE_SESSION_DIR', None)
+            module.WORKER_REAP_INTERVAL_SECONDS = 0  # reap on every tick
+            module.WORKER_REAP_TICK_SECONDS = 0.05
+            module.SESSION_RETENTION_SECONDS = 0
+            module.SESSION_MIN_RETAINED_SECONDS = 0
+            module.SESSION_MAX_RETAINED = 200
+            now = time.time()
+            dead = self.fake_session(base, 'a' * 16, 'EXITED', now - 100, now)
+            proc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(0.4)'])
+            code = module.wait_and_reap(proc, base)
+            self.assertEqual(code, 0)
+            self.assertFalse(dead.exists(), 'a dead session must be reaped while a child is alive')
+
+    def test_wait_and_reap_returns_failure_exit_code(self):
+        module = self.load()
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            base.chmod(0o700)
+            os.environ['FUTURE_CODE_SESSION_DIR'] = str(base)
+            self.addCleanup(os.environ.pop, 'FUTURE_CODE_SESSION_DIR', None)
+            module.WORKER_REAP_TICK_SECONDS = 0.05
+            proc = subprocess.Popen([sys.executable, '-c', 'import sys; sys.exit(7)'])
+            self.assertEqual(module.wait_and_reap(proc, base), 7)
+
 
 if __name__ == '__main__':
     unittest.main()
