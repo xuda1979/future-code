@@ -692,6 +692,10 @@ test("dispatch: run_kernel falls back to stdin python when both kernel paths thr
       assert.equal(execUsed, true);
       const parsed = JSON.parse(res.content[0].text);
       assert.equal(parsed.output, "fallback-ok\n");
+      // Honest transport signal: a shell fallback must NOT masquerade as a
+      // persistent-kernel success (the caller may assume state persists).
+      assert.equal(parsed.transport, "shell");
+      assert.equal(parsed.kernelPersistent, false);
     },
     { kernelPool: { exec: async () => { throw new Error("worker spawn failed"); } } },
   );

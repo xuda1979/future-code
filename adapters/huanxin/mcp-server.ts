@@ -127,7 +127,9 @@ async function runCapturedInEnv(
   opts: ShellScriptOptions,
   waitMs: number,
   onTimeout?: () => void,
+  extra?: Record<string, unknown>,
 ): Promise<{ content: { type: "text"; text: string }[]; isError?: boolean }> {
+  const x = extra ?? {};
   try {
     const res = await client.exec(buildCapturedCommand(command, opts), waitMs);
     const raw = res.output ?? "";
@@ -138,6 +140,7 @@ async function runCapturedInEnv(
       // No sentinel: cannot prove completeness — never silently claim it.
       return ok({
         env: res.envName,
+        ...x,
         ok: res.ok,
         exitStatus: res.commandStatus,
         commandOk: res.commandOk,
@@ -155,6 +158,7 @@ async function runCapturedInEnv(
       // emit a bogus outputPath.
       return ok({
         env: res.envName,
+        ...x,
         ok: cap.status === 0,
         exitStatus: cap.status,
         durationMs: res.durationMs,
@@ -173,6 +177,7 @@ async function runCapturedInEnv(
     const lost = viewportLost || capped;
     return ok({
       env: res.envName,
+      ...x,
       ok: cap.status === 0,
       exitStatus: cap.status,
       durationMs: res.durationMs,
@@ -663,7 +668,20 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           // kernel backend down fleet-wide this path is the ONLY transport, so
           // the mismatch affected every run_kernel.
           const waitMs = clampWait(timeoutMs);
-          return runCapturedInEnv(client, buildCodeCommand(code, "python3"), {}, waitMs, () => armSaturation(spec));
+          return runCapturedInEnv(
+            client,
+            buildCodeCommand(code, "python3"),
+            {},
+            waitMs,
+            () => armSaturation(spec),
+            // Honest transport signal: the caller asked for a PERSISTENT kernel
+            // (variables survive across calls); this fallback is a ONE-SHOT
+            // stdin subprocess over the shell — same result, but no namespace
+            // persists between calls. Never let a shell fallback masquerade as a
+            // real kernel success (the model would then assume state carried
+            // over and silently break its next call).
+            { transport: "shell", kernelPersistent: false, fallback: "kernel backend unavailable" },
+          );
         }
 
         case "run_shell": {
