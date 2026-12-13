@@ -375,7 +375,12 @@ export function buildCapturedCommand(
 export function parseCapturedOutput(
   output: string,
 ): { status: number; bytes: number; path: string; output: string } | null {
-  const re = new RegExp(`${OUT_SENTINEL}:(-?\\d+):(\\d+):(\\S+)`, "g");
+  // The path is the LAST field and the sentinel is written as its own line
+  // (printf '...:%s:%s:%s\n'). Match to end-of-line, NOT \S+: a capture path
+  // can legitimately contain spaces (e.g. a spaced $TMPDIR). With \S+ the path
+  // was silently cut at the first space, handing the caller a bogus outputPath
+  // to a file that does not exist (no recovery of viewport-truncated output).
+  const re = new RegExp(`${OUT_SENTINEL}:(-?\\d+):(\\d+):([^\\r\\n]+)`, "g");
   let m: RegExpExecArray | null;
   let last: RegExpExecArray | null = null;
   while ((m = re.exec(output)) !== null) last = m;

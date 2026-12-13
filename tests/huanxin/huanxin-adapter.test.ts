@@ -333,6 +333,21 @@ test("commands: buildCapturedCommand caps a >8MiB flood without killing the prod
   assert.equal(parsed!.bytes, 1048576, "file capped at the requested bound");
 });
 
+test("commands: parseCapturedOutput keeps a capture path containing spaces", () => {
+  // A spaced $TMPDIR is legal; the path is the LAST sentinel field written on
+  // its own line. A \S+ capture silently cut it at the first space, handing the
+  // caller an outputPath to a file that does not exist (no recovery).
+  const out =
+    "line1\nline2\n\n__HXOUT__:0:42:/tmp/hx space dir/.hxcap.ab12Cd\n";
+  const parsed = parseCapturedOutput(out);
+  assert.ok(parsed, "sentinel must parse");
+  assert.equal(parsed!.status, 0);
+  assert.equal(parsed!.bytes, 42);
+  assert.equal(parsed!.path, "/tmp/hx space dir/.hxcap.ab12Cd");
+  // The wrapper prints '\n__HXOUT__…', so the body carries that leading newline.
+  assert.equal(parsed!.output, "line1\nline2\n\n");
+});
+
 test("commands: buildCapturedCommand still RUNS the command when mktemp fails (broken /tmp)", () => {
   // The wrapper is the ONLY daemon-shell path fleet-wide, so a broken/full/
   // read-only /tmp must not silently skip the command. Degrade to running it
