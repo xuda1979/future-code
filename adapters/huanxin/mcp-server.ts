@@ -927,14 +927,32 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           }
           const asText = buf.toString("utf8");
           const isText = Buffer.from(asText, "utf8").equals(buf);
-          const clippedText = isText ? clip(asText) : undefined;
+          if (isText) {
+            const clipped = clip(asText);
+            return ok({
+              env: readEnvName,
+              path,
+              bytes: buf.length,
+              encoding: "utf8",
+              content: clipped.text,
+              truncated: buf.length >= maxBytes || clipped.truncated,
+            });
+          }
+          // Binary: base64 inflates ~4/3, so a large read could otherwise return
+          // a payload far past MAX_OUTPUT_BYTES and flood the model context (the
+          // text path is clipped; this one previously was NOT — a 1MB binary
+          // read yielded ~1.37MB of base64). Bound the encoded bytes so the
+          // returned base64 is a valid decodable prefix <= MAX_OUTPUT_BYTES;
+          // `bytes` still reports the true read size and truncated flags the cut.
+          const maxEncBytes = Math.floor(MAX_OUTPUT_BYTES / 4) * 3;
+          const shown = buf.length > maxEncBytes ? buf.subarray(0, maxEncBytes) : buf;
           return ok({
             env: readEnvName,
             path,
             bytes: buf.length,
-            encoding: isText ? "utf8" : "base64",
-            content: clippedText ? clippedText.text : buf.toString("base64"),
-            truncated: buf.length >= maxBytes || Boolean(clippedText?.truncated),
+            encoding: "base64",
+            content: shown.toString("base64"),
+            truncated: buf.length >= maxBytes || shown.length < buf.length,
           });
         }
 

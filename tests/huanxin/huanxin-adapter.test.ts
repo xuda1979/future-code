@@ -1432,6 +1432,45 @@ test("admission: shell saturation still reads files via the kernel fast path", a
   );
 });
 
+test("dispatch: read_file bounds a large BINARY payload to MAX_OUTPUT_BYTES (base64 not unbounded)", async () => {
+  // The text path is clipped, but the binary path used to return the WHOLE
+  // base64, bypassing MAX_OUTPUT_BYTES — a 1MB binary read yielded ~1.37MB of
+  // base64 and flooded the model context. Build a non-UTF8 buffer whose read is
+  // well past the cap; the returned base64 must be a valid decodable prefix and
+  // the whole response must stay bounded.
+  const binary = Buffer.alloc(2 * 1024 * 1024, 0xff); // 2 MiB, invalid UTF-8
+  binary[0] = 0x00; binary[1] = 0xc3; binary[2] = 0x28; // ensure non-text
+  const b64 = binary.toString("base64");
+  await withServer(
+    () => ({
+      health: async () => healthCanned,
+      exec: async () => { throw new Error("kernel should serve this"); },
+    }),
+    async (client) => {
+      const res: any = await client.callTool({
+        name: "read_file",
+        arguments: { env: "ASI1", path: "/root/big.bin", maxBytes: 2 * 1024 * 1024 },
+      });
+      assert.notEqual(res.isError, true);
+      const parsed = JSON.parse(res.content[0].text);
+      assert.equal(parsed.encoding, "base64");
+      assert.equal(parsed.bytes, binary.length); // true read size reported
+      assert.equal(parsed.truncated, true);
+      // Returned base64 decodes cleanly (multiple of 4) and is within the cap.
+      assert.equal(parsed.content.length % 4, 0);
+      const decoded = Buffer.from(parsed.content, "base64");
+      assert.ok(decoded.length <= 256 * 1024, `binary payload must be bounded, got ${decoded.length}`);
+      // It is a true prefix of the file, not garbage.
+      assert.ok(decoded.subarray(0, 3).equals(binary.subarray(0, 3)));
+    },
+    {
+      kernelPool: {
+        exec: async () => ({ ok: true, ms: 200, output: b64, result: "0" }),
+      },
+    },
+  );
+});
+
 test("admission: shell saturation still writes files via the kernel fast path", async () => {
   let daemonUsed = false;
   let sawCode = "";
