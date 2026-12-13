@@ -202,6 +202,36 @@ test("DaemonClient: own budget timeout is a 'timeout' kind, not 'unreachable'", 
   }
 });
 
+test("DaemonClient: socket reset mid-body becomes a typed error, not a raw undici throw", async () => {
+  // The daemon accepts the request and sends headers, then the connection dies
+  // before the body completes. Whether the runtime surfaces that as a fetch()
+  // rejection (bun) or a res.text() rejection (node/undici), the adapter MUST
+  // hand back a typed HuanxinClientError with kind "unreachable" — never a raw
+  // undici error leaking past its contract.
+  const server = createServer((req, res) => {
+    res.writeHead(200, { "content-type": "application/json", "content-length": "1000" });
+    res.write('{"ok":true,"ready":'); // partial body, then kill the socket
+    res.socket?.destroy();
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as { port: number }).port;
+  const client = new DaemonClient({ name: "ASI1", envId: "dl-x", port }, { timeoutMs: 2000 });
+  try {
+    await assert.rejects(
+      () => client.health(),
+      (e: unknown) => {
+        assert.ok(e instanceof HuanxinClientError, `expected HuanxinClientError, got ${e}`);
+        assert.equal((e as HuanxinClientError).kind, "unreachable");
+        assert.match((e as Error).message, /unreachable|dropped the connection mid-response/);
+        return true;
+      },
+    );
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
+
 // ---------------------------------------------------------------------------
 // MCP dispatch layer, driven over InMemoryTransport with a fake daemon client.
 // ---------------------------------------------------------------------------

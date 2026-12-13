@@ -173,7 +173,17 @@ export class DaemonClient {
         `daemon at ${this.base} unreachable (is the resident browser daemon running?): ${msg}`,
       );
     }
-    const text = await res.text();
+    let text: string;
+    try {
+      text = await res.text();
+    } catch (e) {
+      // The daemon accepted the request and sent headers, then the socket
+      // reset/died mid-body. That is a transport failure with NO usable
+      // payload — surface it typed (not a raw undici error) so callers keep
+      // their .kind contract. We already know the daemon was reachable.
+      const msg = e instanceof Error ? e.message : String(e);
+      throw new HuanxinClientError("unreachable", `daemon ${path} dropped the connection mid-response: ${msg}`);
+    }
     if (!res.ok) {
       throw new HuanxinClientError("http", `daemon ${path} returned HTTP ${res.status}: ${text.slice(0, 400)}`, res.status);
     }
