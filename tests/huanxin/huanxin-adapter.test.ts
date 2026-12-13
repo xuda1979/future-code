@@ -13,8 +13,11 @@ import {
   buildShellCommand,
   buildCodeCommand,
   buildReadFileCommand,
+  buildReadFileSizedCommand,
+  buildReadFileChunkCommand,
   buildWriteFileCommand,
   decodeBase64Payload,
+  parseSizedRead,
   shquote,
   dirname,
 } from "../../adapters/huanxin/commands.ts";
@@ -123,6 +126,23 @@ test("decodeBase64Payload: empty ok, whitespace noise stripped, corrupt rejected
     assert.ok(!r.ok, `expected rejection for ${JSON.stringify(bad)}`);
     if (!r.ok) assert.match(r.reason, /malformed base64 payload/);
   }
+});
+
+test("sized-read command/parser: emits body then authoritative size sentinel", () => {
+  const cmd = buildReadFileSizedCommand("/root/f b.txt", 4096);
+  assert.ok(cmd.startsWith("set -o pipefail; __hx_b=$(head -c 4096 '/root/f b.txt' | base64 | tr -d "));
+  assert.ok(cmd.includes("__FCHXSZ__:"));
+  assert.ok(cmd.includes("wc -c < '/root/f b.txt'"));
+  // Parser: body lines concatenate (capture may wrap), sentinel is the tail.
+  const got = parseSizedRead("aGk=\n__FCHXSZ__:2");
+  assert.deepEqual(got, { size: 2, b64: "aGk=" });
+  // wrapped/multiline body: newlines are capture noise, stripped back out
+  const wrapped = parseSizedRead("aG\nk=\n\n__FCHXSZ__:2\n");
+  assert.deepEqual(wrapped, { size: 2, b64: "aGk=" });
+  // small empty file
+  assert.deepEqual(parseSizedRead("\n__FCHXSZ__:0"), { size: 0, b64: "" });
+  // missing sentinel (capture dropped the tail) => null, never a false success
+  assert.equal(parseSizedRead("aGk=\n"), null);
 });
 
 test("DaemonClient: health / exec / error mapping against fake daemon", async () => {
@@ -602,7 +622,9 @@ test("dispatch: read_file returns tiny (<=9 byte) files losslessly", async () =>
       health: async () => healthCanned,
       exec: async (command: string) => {
         calls.push(command);
-        return { output: Buffer.from("hi").toString("base64"), commandStatus: 0, commandOk: true };
+        // Sized-read contract: base64 body then the authoritative size sentinel.
+        const out = `${Buffer.from("hi").toString("base64")}\n__FCHXSZ__:2`;
+        return { output: out, commandStatus: 0, commandOk: true };
       },
     }),
     async (client) => {
@@ -616,8 +638,10 @@ test("dispatch: read_file returns tiny (<=9 byte) files losslessly", async () =>
       assert.equal(parsed.encoding, "utf8");
       assert.equal(parsed.content, "hi");
       assert.equal(parsed.truncated, false);
-      // pipefail sentinel is present so a missing file cannot masquerade as empty
-      assert.match(calls[0], /^set -o pipefail; head -c 262144 '\/root\/tiny'/);
+      // pipefail + size sentinel: a missing file fails the command instead of
+      // masquerading as an empty payload.
+      assert.match(calls[0], /^set -o pipefail; __hx_b=\$\(head -c 262144 '\/root\/tiny'/);
+      assert.ok(calls[0].includes("__FCHXSZ__:"));
     },
   );
 });
@@ -631,7 +655,9 @@ test("dispatch: read_file surfaces nonzero status and corrupt payloads as errors
         if (mode === "missing") {
           return { output: "", commandStatus: 1, commandOk: false };
         }
-        return { output: "not base64!!", commandStatus: 0, commandOk: true };
+        // Sentinel present but the base64 body is garbage AND short vs. size —
+        // the chunked recovery re-read also returns garbage, so it must fail.
+        return { output: "not base64!!\n__FCHXSZ__:9", commandStatus: 0, commandOk: true };
       },
     }),
     async (client) => {
@@ -1249,7 +1275,8 @@ test("read_file falls back to the daemon shell when the kernel path times out", 
   // in-page timeout can carry a PARTIAL base64 stream (a clean prefix decodes
   // as silently truncated content). Both must fall back to the authoritative
   // daemon shell like any other kernel failure.
-  const b64 = Buffer.from("real file content").toString("base64"); // 24 chars
+  const content = "real file content";
+  const b64 = Buffer.from(content).toString("base64"); // 24 chars
   const kernelResults: unknown[] = [
     { ok: false, err: "worker_timeout", error: "kernel worker did not answer within the hardcap" },
     { ok: false, err: "timeout", ms: 30000, output: b64.slice(0, 16) }, // clean partial prefix
@@ -1261,7 +1288,8 @@ test("read_file falls back to the daemon shell when the kernel path times out", 
       health: async () => healthCanned,
       exec: async () => {
         daemonUsed = true;
-        return { output: b64, commandStatus: 0, commandOk: true, envName: "ASI1" };
+        // Sized-read contract: body + authoritative size sentinel.
+        return { output: `${b64}\n__FCHXSZ__:${content.length}`, commandStatus: 0, commandOk: true, envName: "ASI1" };
       },
     }),
     async (client) => {
@@ -1282,6 +1310,84 @@ test("read_file falls back to the daemon shell when the kernel path times out", 
       kernelPool: {
         exec: async () => kernelResults[ki++],
       },
+    },
+  );
+});
+
+test("read_file shell fallback: truncated viewport capture recovers via bounded chunks", async () => {
+  // Live failure: the daemon xterm capture reads only the viewport, so a
+  // single-line multi-KB base64 comes back truncated from the TOP with a
+  // length that is not a multiple of 4 (`malformed base64 payload (4609
+  // chars)`). The sized read carries the authoritative size sentinel, so a
+  // short capture must trigger chunked re-read and REASSEMBLE the exact bytes.
+  const content = Buffer.alloc(7000);
+  for (let i = 0; i < content.length; i++) content[i] = (i * 37) & 0xff;
+  const fullB64 = content.toString("base64"); // ~9336 chars
+  const CHUNK = 3000; // must match the handler's CHUNK
+  const chunkCalls: string[] = [];
+  await withServer(
+    () => ({
+      health: async () => healthCanned,
+      exec: async (command: string) => {
+        if (command.includes("wc -c")) {
+          // Sized read: VIEWPORT-TRUNCATED body (only the tail survives, and it
+          // is misaligned) + the authoritative full-file size sentinel.
+          const truncatedTail = fullB64.slice(fullB64.length - 4571); // odd, %4!=0
+          return { output: `${truncatedTail}\n__FCHXSZ__:${content.length}`, commandStatus: 0, commandOk: true, envName: "ASI1" };
+        }
+        if (command.includes("tail -c +")) {
+          chunkCalls.push(command);
+          // Honor the requested offset/length by re-reading content directly.
+          const m = command.match(/tail -c \+(\d+).*head -c (\d+)/);
+          const off = Number(m![1]) - 1;
+          const len = Number(m![2]);
+          const slice = content.subarray(off, off + len);
+          return { output: slice.toString("base64"), commandStatus: 0, commandOk: true, envName: "ASI1" };
+        }
+        // Empty-file sentinel path (not hit here) would be a bare `wc -c`.
+        return { output: "", commandStatus: 1, commandOk: false };
+      },
+    }),
+    async (client) => {
+      const res: any = await client.callTool({
+        name: "read_file",
+        arguments: { env: "ASI1", path: "/root/big.bin" },
+      });
+      assert.notEqual(res.isError, true, res.content?.[0]?.text);
+      const parsed = JSON.parse(res.content[0].text);
+      assert.equal(parsed.bytes, content.length, "full size, not the truncated capture");
+      // Content is binary => returned as base64; decode and byte-compare.
+      const got = Buffer.from(parsed.content, "base64");
+      assert.ok(got.equals(content), "chunk reassembly must reproduce the exact bytes");
+      // ceil(7000/3000) = 3 chunks + 1 sized read.
+      assert.equal(chunkCalls.length, Math.ceil(content.length / CHUNK));
+    },
+  );
+});
+
+test("read_file shell fallback: small file that fits the viewport stays ONE round-trip", async () => {
+  // No latency tax for the common case: a body that decodes to the sentinel
+  // size is accepted from the first sized read; chunk reads must NOT fire.
+  const content = "hello shell\n"; // 12 bytes
+  const b64 = Buffer.from(content).toString("base64");
+  let execCalls = 0;
+  let chunked = false;
+  await withServer(
+    () => ({
+      health: async () => healthCanned,
+      exec: async (command: string) => {
+        execCalls++;
+        if (command.includes("tail -c +")) { chunked = true; return { output: "", commandStatus: 1, commandOk: false }; }
+        return { output: `${b64}\n__FCHXSZ__:${Buffer.byteLength(content)}`, commandStatus: 0, commandOk: true, envName: "ASI1" };
+      },
+    }),
+    async (client) => {
+      const res: any = await client.callTool({ name: "read_file", arguments: { env: "ASI1", path: "/root/small" } });
+      assert.notEqual(res.isError, true);
+      const parsed = JSON.parse(res.content[0].text);
+      assert.equal(parsed.content, content);
+      assert.equal(execCalls, 1, "small read must be a single round-trip");
+      assert.equal(chunked, false);
     },
   );
 });

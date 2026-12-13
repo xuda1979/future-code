@@ -30,13 +30,16 @@ import { DaemonSupervisor, defaultSupervisorDeps } from "./supervisor.ts";
 import {
   buildCodeCommand,
   buildProgramViaKernelCode,
+  buildReadFileChunkCommand,
   buildReadFileCommand,
+  buildReadFileSizedCommand,
   buildReadFileViaKernelCode,
   buildShellCommand,
   buildShellViaKernelCode,
   buildWriteFileCommand,
   buildWriteFileViaKernelCode,
   decodeBase64Payload,
+  parseSizedRead,
 } from "./commands.ts";
 
 /** Hard caps so a runaway command cannot flood the model context. */
@@ -708,8 +711,18 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           // (~0.35s) instead of the daemon's in-page xterm shell (~27s, and
           // serialized behind a lock a long command can hold). Same base64
           // payload contract, so the decode below is shared with the fallback.
+          // Kernel fast path yields the FULL base64 payload (streamed over the
+          // CDP websocket / in-page IOPub, not the terminal DOM), so it decodes
+          // whole. The daemon-shell fallback below does NOT see the whole
+          // payload: the xterm capture reads only the visible viewport, so a
+          // single-line multi-KB base64 comes back as a TRUNCATED suffix whose
+          // length is not a multiple of 4 (`malformed base64 payload (4609
+          // chars)` — the live failure in two sessions on saturated ASI4). The
+          // shell path therefore reads an authoritative size, then fetches
+          // viewport-safe bounded chunks and verifies the total.
           let readOutput: string | null = null;
           let readEnvName = spec.name;
+          let shellBuf: Buffer | null = null;
           if (kernelPool && !process.env.HX_CODE_FORCE_DAEMON) {
             try {
               const res = await kernelPool.exec(
@@ -746,26 +759,85 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
             if (admitted) return admitted;
             const ready = await ensure(spec);
             if (ready) return ready;
-            let res: Awaited<ReturnType<DaemonLike["exec"]>>;
+            // Shell fallback. ONE round-trip for the common case: a combined
+            // command prints the base64 body then an authoritative size sentinel
+            // (buildReadFileSizedCommand). The xterm capture only sees the
+            // viewport, so a payload that fits is decoded and verified whole;
+            // only when the captured base64 is short vs. the sentinel size do we
+            // re-read in bounded, viewport-safe chunks. This preserves the
+            // single-probe latency for small files (the kernel is currently down
+            // platform-wide, so the shell IS the only transport) while making
+            // ordinary multi-KB reads correct instead of `malformed base64`.
+            const CHUNK = 3000; // → ~4000 b64 chars/chunk, inside the ~4.6 KB window
+            const shellMax = Number(process.env.HX_SHELL_READ_MAX ?? 65536) || 65536;
             try {
-              res = await createClient(spec).exec(buildReadFileCommand(path, maxBytes), waitMs);
+              const client = createClient(spec);
+              const sized = await client.exec(buildReadFileSizedCommand(path, maxBytes), waitMs);
+              if (!sized.commandOk) {
+                return fail(`read failed (status ${sized.commandStatus}): ${clip(sized.output ?? "").text}`);
+              }
+              readEnvName = sized.envName;
+              const parsed = parseSizedRead(sized.output ?? "");
+              if (!parsed) {
+                return fail(
+                  `read failed: size sentinel missing from daemon output for ${JSON.stringify(path)}`,
+                );
+              }
+              const want = Math.min(parsed.size, maxBytes);
+              const first = decodeBase64Payload(parsed.b64);
+              // Fast accept: the captured body decoded AND is exactly the
+              // authoritative size — no truncation.
+              if (first.ok && first.bytes.length === want) {
+                shellBuf = first.bytes;
+              } else if (want === 0) {
+                shellBuf = Buffer.alloc(0);
+              } else {
+                // Truncated/malformed single-shot capture: re-read chunked.
+                if (want > shellMax) {
+                  return fail(
+                    `read of ${JSON.stringify(path)} needs ${want} bytes but the kernel fast path is down and the ` +
+                      `daemon shell is limited to ${shellMax} bytes/call (viewport-safe chunked reads). ` +
+                      `Retry with maxBytes<=${shellMax}, or restore the Jupyter kernel backend.`,
+                  );
+                }
+                const parts: Buffer[] = [];
+                for (let off = 0; off < want; off += CHUNK) {
+                  const len = Math.min(CHUNK, want - off);
+                  const cres = await client.exec(buildReadFileChunkCommand(path, off, len), waitMs);
+                  if (!cres.commandOk) {
+                    return fail(`read failed at offset ${off} (status ${cres.commandStatus}): ${clip(cres.output ?? "").text}`);
+                  }
+                  const dec = decodeBase64Payload(cres.output ?? "");
+                  if (!dec.ok) {
+                    return fail(`${dec.reason} at offset ${off} for ${JSON.stringify(path)}`);
+                  }
+                  if (dec.bytes.length !== len) {
+                    return fail(
+                      `read truncated at offset ${off}: expected ${len} bytes, decoded ${dec.bytes.length} for ${JSON.stringify(path)}`,
+                    );
+                  }
+                  parts.push(dec.bytes);
+                  readEnvName = cres.envName;
+                }
+                shellBuf = Buffer.concat(parts);
+              }
             } catch (e) {
               if (isClientTimeout(e)) armSaturation(spec);
               return fail(errorText(e));
             }
-            if (!res.commandOk) {
-              return fail(`read failed (status ${res.commandStatus}): ${clip(res.output ?? "").text}`);
+          }
+
+          let buf: Buffer;
+          if (shellBuf !== null) {
+            buf = shellBuf;
+          } else {
+            // Kernel-sourced whole payload: a malformed decode is real corruption.
+            const payload = decodeBase64Payload(readOutput ?? "");
+            if (!payload.ok) {
+              return fail(`${payload.reason} for ${JSON.stringify(path)}`);
             }
-            readOutput = res.output ?? "";
-            readEnvName = res.envName;
+            buf = payload.bytes;
           }
-          // pipefail in buildReadFileCommand makes head failures surface above;
-          // anything that survives must be a clean base64 payload or it is corrupt.
-          const payload = decodeBase64Payload(readOutput);
-          if (!payload.ok) {
-            return fail(`${payload.reason} for ${JSON.stringify(path)}`);
-          }
-          const buf = payload.bytes;
           const asText = buf.toString("utf8");
           const isText = Buffer.from(asText, "utf8").equals(buf);
           const clippedText = isText ? clip(asText) : undefined;

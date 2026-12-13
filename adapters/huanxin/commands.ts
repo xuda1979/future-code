@@ -187,6 +187,71 @@ export function buildReadFileCommand(path: string, maxBytes: number): string {
   return `set -o pipefail; head -c ${lim} ${shquote(path)} | base64 | tr -d '\\n'`;
 }
 
+/** Sentinel line carrying the authoritative byte size, emitted AFTER the
+ * base64 body so it survives viewport capture (the tail is always visible;
+ * the head of a long payload scrolls off). */
+const SIZE_SENTINEL = "__FCHXSZ__";
+
+/**
+ * Build a single shell command that emits the base64 of up to `maxBytes` of a
+ * file FOLLOWED by an authoritative size sentinel line:
+ *
+ *   <base64 with newlines stripped>
+ *   __FCHXSZ__:<size>
+ *
+ * The daemon xterm capture only reads the visible viewport (~a few KB), so a
+ * single-line multi-KB base64 can be truncated from the TOP (the live failure:
+ * `malformed base64 payload (4609 chars)`, length not a multiple of 4). Putting
+ * the size at the END means the sentinel always survives; the caller compares
+ * the captured base64 against `ceil(min(size,maxBytes)/3)*4` and, on any
+ * mismatch, re-reads in viewport-safe chunks (buildReadFileChunkCommand).
+ * Small files that fit the viewport still complete in ONE round-trip — no
+ * extra size probe — so the common case keeps its latency.
+ *
+ * `pipefail` + the command substitution `&&` make a missing/unreadable path
+ * fail the whole command (nonzero status) instead of printing a clean-empty
+ * payload that would masquerade as a zero-byte file.
+ */
+export function buildReadFileSizedCommand(path: string, maxBytes: number): string {
+  const lim = Math.max(1, Math.floor(maxBytes));
+  const q = shquote(path);
+  return (
+    `set -o pipefail; __hx_b=$(head -c ${lim} ${q} | base64 | tr -d '\\n') && ` +
+    `printf '%s\\n${SIZE_SENTINEL}:%s\\n' "$__hx_b" "$(wc -c < ${q})"`
+  );
+}
+
+/** Split a buildReadFileSizedCommand result into its size and base64 body.
+ * Returns null when the sentinel is absent (e.g. capture dropped it). */
+export function parseSizedRead(output: string): { size: number; b64: string } | null {
+  const lines = output.split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const m = lines[i].trim().match(new RegExp(`^${SIZE_SENTINEL}:(\\d+)$`));
+    if (m) {
+      const b64 = lines.slice(0, i).join("").replace(/\s+/g, "");
+      return { size: Number(m[1]), b64 };
+    }
+  }
+  return null;
+}
+
+/**
+ * Build a command that base64-encodes ONE byte range [offset, offset+length)
+ * of a file. The shell fallback (daemon xterm) only captures the terminal
+ * viewport (~a few KB), so a single-line multi-KB base64 payload gets its head
+ * scrolled off and returns a truncated suffix (length % 4 != 0 — the observed
+ * live failure). Reading bounded chunks keeps each payload inside the capture
+ * window; each chunk's base64 is a multiple of 4 chars, so it decodes cleanly
+ * and the caller verifies the concatenated length against the authoritative
+ * size.
+ */
+export function buildReadFileChunkCommand(path: string, offset: number, length: number): string {
+  const off = Math.max(0, Math.floor(offset));
+  const len = Math.max(1, Math.floor(length));
+  // `tail -c +N` is 1-based; skip `off` bytes then take `len`.
+  return `set -o pipefail; tail -c +${off + 1} ${shquote(path)} | head -c ${len} | base64 | tr -d '\\n'`;
+}
+
 /** Decode the base64 payload produced by buildReadFileCommand.
  * Whitespace is daemon/terminal capture noise; anything outside the base64
  * alphabet (or a bad length) means the payload is corrupt. An empty payload
