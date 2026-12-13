@@ -284,10 +284,19 @@ const OUT_SENTINEL = "__HXOUT__";
 export const CAPTURE_CAP_BYTES = 8 * 1024 * 1024;
 
 /**
+ * How many trailing bytes of the capture file to push to the xterm. The daemon
+ * viewport captures only its last ~4.6 KB, so 8 KB comfortably fills it while
+ * avoiding pushing a multi-MB file through the browser terminal for content the
+ * viewport discards (measured ~+1.1s speedup ceiling on large output).
+ */
+const TAIL_PUSH_BYTES = 8 * 1024;
+
+/**
  * Build a command that runs `command` with its combined stdout+stderr captured
- * to a temp file, then cats that file and emits a tail sentinel line:
+ * to a temp file, then pushes only the TAIL of that file (TAIL_PUSH_BYTES) and
+ * emits a tail sentinel line:
  *
- *   <captured output, capped at CAPTURE_CAP_BYTES>
+ *   <last TAIL_PUSH_BYTES of captured output, file itself capped at CAPTURE_CAP_BYTES>
  *   __HXOUT__:<exitStatus>:<capturedBytes>:<tempPath>
  *
  * Why: the daemon's in-page xterm capture reads only the visible viewport
@@ -344,7 +353,12 @@ export function buildCapturedCommand(
       `if [ -n "$__hx_o" ] && [ -f "$__hx_o" ]; then ` +
       `{ { ${runCmd}; echo $? > "$__hx_o.st"; } | { head -c ${cap} > "$__hx_o"; cat >/dev/null; }; }; ` +
       `__hx_s=$(cat "$__hx_o.st" 2>/dev/null); rm -f "$__hx_o.st" 2>/dev/null; __hx_n=$(wc -c < "$__hx_o" 2>/dev/null | tr -d ' '); ` +
-      `cat "$__hx_o"; ` +
+      // Push only the TAIL to the xterm: the daemon captures the visible
+      // viewport (last few KB), and read_file recovers the FULL output from
+      // "$__hx_o" via outputPath. cat-ing the whole file pushes needless bytes
+      // through the browser terminal/WebSocket (~+1.1s on multi-MB output,
+      // measured live) for content the viewport then discards.
+      `tail -c ${TAIL_PUSH_BYTES} "$__hx_o"; ` +
       `printf '\\n${OUT_SENTINEL}:%s:%s:%s\\n' "$__hx_s" "$__hx_n" "$__hx_o"; ` +
       `else ` +
       `${runCmd}; __hx_s=$?; ` +
