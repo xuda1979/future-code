@@ -284,10 +284,19 @@ const OUT_SENTINEL = "__HXOUT__";
 export const CAPTURE_CAP_BYTES = 8 * 1024 * 1024;
 
 /**
+ * How many trailing bytes of the capture file to push to the xterm. The daemon
+ * viewport captures only its last ~4.6 KB, so 8 KB comfortably fills it while
+ * avoiding pushing a multi-MB file through the browser terminal for content the
+ * viewport discards (measured ~+1.1s speedup ceiling on large output).
+ */
+const TAIL_PUSH_BYTES = 8 * 1024;
+
+/**
  * Build a command that runs `command` with its combined stdout+stderr captured
- * to a temp file, then cats that file and emits a tail sentinel line:
+ * to a temp file, then pushes only the TAIL of that file (TAIL_PUSH_BYTES) and
+ * emits a tail sentinel line:
  *
- *   <captured output, capped at CAPTURE_CAP_BYTES>
+ *   <last TAIL_PUSH_BYTES of captured output, file itself capped at CAPTURE_CAP_BYTES>
  *   __HXOUT__:<exitStatus>:<capturedBytes>:<tempPath>
  *
  * Why: the daemon's in-page xterm capture reads only the visible viewport
@@ -326,15 +335,35 @@ export function buildCapturedCommand(
   // The trailing `;` separates the detached subshell from the next command
   // (a `&`-launched subshell is not itself a statement terminator).
   const gc = `( find "\${TMPDIR:-/tmp}" -maxdepth 1 -name '.hxcap.*' -mmin +60 -type f -delete >/dev/null 2>&1 </dev/null & );`;
+  // Run the command with combined output; status is captured to a side file.
+  const runCmd = `bash -c ${shquote(command)} 2>&1`;
   // Braces keep the internal `;` sequence from breaking the `&&` gating on
   // cd/export; a cd failure short-circuits the whole capture block.
+  //
+  // DEGRADE GRACEFULLY when mktemp fails (unwritable/full/read-only /tmp): the
+  // command MUST still run — this wrapper is the only daemon-shell path, so a
+  // `/tmp` problem must not skip the command. In that branch we run it directly
+  // and emit a sentinel with path `-`, which the caller maps to
+  // truncated:true/truncatedUnknown (it cannot prove completeness without a
+  // file). Without this, the earlier `mktemp && …` shape silently swallowed
+  // every command on a broken /tmp while reporting exit 0.
   parts.push(
     `{ ${gc} ` +
-      `__hx_o=$(mktemp "\${TMPDIR:-/tmp}/.hxcap.XXXXXX") && ` +
-      `{ bash -c ${shquote(command)} 2>&1; echo $? > "$__hx_o.st"; } | { head -c ${cap} > "$__hx_o"; cat >/dev/null; }; ` +
-      `__hx_s=$(cat "$__hx_o.st" 2>/dev/null); __hx_n=$(wc -c < "$__hx_o" 2>/dev/null | tr -d ' '); ` +
-      `cat "$__hx_o"; ` +
-      `printf '\\n${OUT_SENTINEL}:%s:%s:%s\\n' "$__hx_s" "$__hx_n" "$__hx_o"; }`,
+      `__hx_o=$(mktemp "\${TMPDIR:-/tmp}/.hxcap.XXXXXX" 2>/dev/null); ` +
+      `if [ -n "$__hx_o" ] && [ -f "$__hx_o" ]; then ` +
+      `{ { ${runCmd}; echo $? > "$__hx_o.st"; } | { head -c ${cap} > "$__hx_o"; cat >/dev/null; }; }; ` +
+      `__hx_s=$(cat "$__hx_o.st" 2>/dev/null); rm -f "$__hx_o.st" 2>/dev/null; __hx_n=$(wc -c < "$__hx_o" 2>/dev/null | tr -d ' '); ` +
+      // Push only the TAIL to the xterm: the daemon captures the visible
+      // viewport (last few KB), and read_file recovers the FULL output from
+      // "$__hx_o" via outputPath. cat-ing the whole file pushes needless bytes
+      // through the browser terminal/WebSocket (~+1.1s on multi-MB output,
+      // measured live) for content the viewport then discards.
+      `tail -c ${TAIL_PUSH_BYTES} "$__hx_o"; ` +
+      `printf '\\n${OUT_SENTINEL}:%s:%s:%s\\n' "$__hx_s" "$__hx_n" "$__hx_o"; ` +
+      `else ` +
+      `${runCmd}; __hx_s=$?; ` +
+      `printf '\\n${OUT_SENTINEL}:%s:%s:%s\\n' "$__hx_s" 0 -; ` +
+      `fi; }`,
   );
   return parts.join(" && ");
 }
@@ -346,7 +375,12 @@ export function buildCapturedCommand(
 export function parseCapturedOutput(
   output: string,
 ): { status: number; bytes: number; path: string; output: string } | null {
-  const re = new RegExp(`${OUT_SENTINEL}:(-?\\d+):(\\d+):(\\S+)`, "g");
+  // The path is the LAST field and the sentinel is written as its own line
+  // (printf '...:%s:%s:%s\n'). Match to end-of-line, NOT \S+: a capture path
+  // can legitimately contain spaces (e.g. a spaced $TMPDIR). With \S+ the path
+  // was silently cut at the first space, handing the caller a bogus outputPath
+  // to a file that does not exist (no recovery of viewport-truncated output).
+  const re = new RegExp(`${OUT_SENTINEL}:(-?\\d+):(\\d+):([^\\r\\n]+)`, "g");
   let m: RegExpExecArray | null;
   let last: RegExpExecArray | null = null;
   while ((m = re.exec(output)) !== null) last = m;

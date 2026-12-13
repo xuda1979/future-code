@@ -24,7 +24,7 @@ import {
   shquote,
   dirname,
 } from "../../adapters/huanxin/commands.ts";
-import { createHuanxinServer } from "../../adapters/huanxin/mcp-server.ts";
+import { createHuanxinServer, clip } from "../../adapters/huanxin/mcp-server.ts";
 import { DaemonSupervisor, parseSecretsFile, defaultSupervisorDeps } from "../../adapters/huanxin/supervisor.ts";
 import { KernelWorkerPool } from "../../adapters/huanxin/kernel-worker-client.ts";
 
@@ -331,6 +331,75 @@ test("commands: buildCapturedCommand caps a >8MiB flood without killing the prod
   assert.ok(parsed, "sentinel must be present");
   assert.equal(parsed!.status, 0, "producer drained to EOF, not SIGPIPE-killed");
   assert.equal(parsed!.bytes, 1048576, "file capped at the requested bound");
+});
+
+test("commands: parseCapturedOutput keeps a capture path containing spaces", () => {
+  // A spaced $TMPDIR is legal; the path is the LAST sentinel field written on
+  // its own line. A \S+ capture silently cut it at the first space, handing the
+  // caller an outputPath to a file that does not exist (no recovery).
+  const out =
+    "line1\nline2\n\n__HXOUT__:0:42:/tmp/hx space dir/.hxcap.ab12Cd\n";
+  const parsed = parseCapturedOutput(out);
+  assert.ok(parsed, "sentinel must parse");
+  assert.equal(parsed!.status, 0);
+  assert.equal(parsed!.bytes, 42);
+  assert.equal(parsed!.path, "/tmp/hx space dir/.hxcap.ab12Cd");
+  // The wrapper prints '\n__HXOUT__…', so the body carries that leading newline.
+  assert.equal(parsed!.output, "line1\nline2\n\n");
+});
+
+test("commands: buildCapturedCommand still RUNS the command when mktemp fails (broken /tmp)", () => {
+  // The wrapper is the ONLY daemon-shell path fleet-wide, so a broken/full/
+  // read-only /tmp must not silently skip the command. Degrade to running it
+  // directly, preserving the real exit status and emitting sentinel path "-".
+  const cmd = buildCapturedCommand("echo SHOULD_RUN; exit 5", {});
+  const run = spawnSync("bash", ["-c", cmd], {
+    encoding: "utf8",
+    env: { ...process.env, TMPDIR: "/nonexistent-dir-xyz" },
+  });
+  assert.ok(run.stdout.includes("SHOULD_RUN"), "command must still execute on broken /tmp");
+  const parsed = parseCapturedOutput(run.stdout);
+  assert.ok(parsed, "sentinel must still be emitted");
+  assert.equal(parsed!.status, 5, "real exit status preserved in the degraded path");
+  assert.equal(parsed!.path, "-", "degraded sentinel carries no bogus file path");
+});
+
+test("dispatch: run_shell maps the degraded (mktemp-failed) sentinel to truncatedUnknown, no outputPath", async () => {
+  await withServer(
+    () => ({
+      health: async () => healthCanned,
+      // mktemp failed on the daemon: command ran directly, sentinel path "-".
+      exec: async () => ({ output: "ran-directly\n\n__HXOUT__:0:0:-", commandStatus: 0, commandOk: true }),
+    }),
+    async (client) => {
+      const res: any = await client.callTool({ name: "run_shell", arguments: { env: "ASI1", command: "x" } });
+      const parsed = JSON.parse(res.content[0].text);
+      assert.equal(parsed.exitStatus, 0);
+      assert.equal(parsed.truncated, true);
+      assert.equal(parsed.truncatedUnknown, true);
+      assert.equal(parsed.outputPath, undefined, "no bogus outputPath in the degraded path");
+      assert.ok(parsed.output.startsWith("ran-directly"));
+    },
+  );
+});
+
+test("clip: byte limit never splits a multibyte UTF-8 char (no U+FFFD at the cut)", () => {
+  // "汉" = 3 UTF-8 bytes. Pick a limit that lands INSIDE the 2nd char so a raw
+  // byte slice would emit a replacement char at the boundary.
+  const text = "汉".repeat(10); // 30 bytes
+  const { text: out, truncated } = clip(text, 4); // 4 = 3 + 1 -> mid-char
+  assert.equal(truncated, true);
+  assert.ok(!out.includes("\uFFFD"), "no replacement char at the truncation boundary");
+  // Backed up to the last complete code point: exactly one "汉" survives.
+  assert.ok(out.startsWith("汉\n…[truncated"), `unexpected head: ${JSON.stringify(out.slice(0, 12))}`);
+  assert.ok(out.includes("truncated 27 bytes"), "byte count reflects the backed-up cut");
+});
+
+test("clip: unchanged when text fits (no false truncation)", () => {
+  const text = "hello 汉字 ok";
+  const r = clip(text, 1024);
+  assert.equal(r.truncated, false);
+  assert.equal(r.text, text);
 });
 
 test("dispatch: run_shell flags truncation + outputPath when the viewport drops the head", async () => {

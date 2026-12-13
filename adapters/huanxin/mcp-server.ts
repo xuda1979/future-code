@@ -36,7 +36,6 @@ import {
   buildReadFileCommand,
   buildReadFileSizedCommand,
   buildReadFileViaKernelCode,
-  buildShellCommand,
   buildShellViaKernelCode,
   buildWriteFileCommand,
   buildWriteFileViaKernelCode,
@@ -75,11 +74,17 @@ const KERNEL_SESSION_ID = (() => {
 export type DaemonLike = Pick<DaemonClient, "health" | "exec"> &
   Partial<Pick<DaemonClient, "kernel" | "kernelDrop">>;
 
-function clip(text: string, limit = MAX_OUTPUT_BYTES): { text: string; truncated: boolean } {
+export function clip(text: string, limit = MAX_OUTPUT_BYTES): { text: string; truncated: boolean } {
   const buf = Buffer.from(text, "utf8");
   if (buf.length <= limit) return { text, truncated: false };
+  // A raw byte slice can land mid-UTF-8-sequence, so the tail decode yields a
+  // replacement char (U+FFFD) at the boundary — corrupting the last visible
+  // char of multibyte output. Back the cut up over any continuation bytes
+  // (10xxxxxx) to the start of the last complete code point.
+  let cut = limit;
+  while (cut > 0 && (buf[cut] & 0xc0) === 0x80) cut--;
   return {
-    text: buf.subarray(0, limit).toString("utf8") + `\n…[truncated ${buf.length - limit} bytes]`,
+    text: buf.subarray(0, cut).toString("utf8") + `\n…[truncated ${buf.length - cut} bytes]`,
     truncated: true,
   };
 }
@@ -90,32 +95,6 @@ function ok(obj: unknown): { content: { type: "text"; text: string }[]; isError?
 
 function fail(message: string): { content: { type: "text"; text: string }[]; isError: true } {
   return { content: [{ type: "text", text: message }], isError: true };
-}
-
-/** Run a built command in the env via the daemon, clipping output and surfacing status. */
-async function runInEnv(
-  client: DaemonLike,
-  command: string,
-  waitMs: number,
-  onTimeout?: () => void,
-): Promise<{ content: { type: "text"; text: string }[]; isError?: boolean }> {
-  try {
-    const res = await client.exec(command, waitMs);
-    const clipped = clip(res.output ?? "");
-    return ok({
-      env: res.envName,
-      ok: res.ok,
-      exitStatus: res.commandStatus,
-      commandOk: res.commandOk,
-      durationMs: res.durationMs,
-      truncated: clipped.truncated,
-      output: clipped.text,
-      ...(res.error ? { error: res.error } : {}),
-    });
-  } catch (e) {
-    onTimeout?.(isClientTimeout(e));
-    return fail(errorText(e));
-  }
 }
 
 /** True when the client budget fired against a connection-accepted daemon. */
@@ -162,6 +141,22 @@ async function runCapturedInEnv(
         ok: res.ok,
         exitStatus: res.commandStatus,
         commandOk: res.commandOk,
+        durationMs: res.durationMs,
+        truncated: true,
+        truncatedUnknown: true,
+        output: clipped.text,
+        ...(res.error ? { error: res.error } : {}),
+      });
+    }
+    if (cap.path === "-") {
+      // Degraded path: mktemp failed, so the command ran directly to the
+      // viewport (no capture file). It still ran and its real status is known,
+      // but completeness cannot be proven and there is no file to read — never
+      // emit a bogus outputPath.
+      return ok({
+        env: res.envName,
+        ok: cap.status === 0,
+        exitStatus: cap.status,
         durationMs: res.durationMs,
         truncated: true,
         truncatedUnknown: true,
