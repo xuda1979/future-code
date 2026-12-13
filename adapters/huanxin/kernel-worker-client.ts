@@ -307,6 +307,17 @@ export class KernelWorkerPool {
   // SSO/the backend heals — without re-paying the bootstrap every fixed tick
   // through a long outage.
   private breaker = new Map<string, { until: number; failures: number }>();
+  // Per-env serialization tail: kernel execs for one env run one-at-a-time at
+  // the POOL level (the worker is serial too, but the pool must gate so a
+  // QUEUED caller can re-check the breaker AFTER the one ahead finishes). This
+  // is what stops a cold burst from stacking doomed bootstraps: in a fresh
+  // process the breaker is CLOSED, so N concurrent callers all pass isOpen()
+  // and would each pay ~7s of dead-bootstrap time in turn. With the pool gate,
+  // the FIRST pays it and trips the breaker; every caller queued behind then
+  // re-checks, sees it open, and drops straight to the working daemon shell.
+  // Healthy backends are unaffected: calls still run serially and all succeed
+  // (a success resets the breaker, so the next queued call proceeds).
+  private tail = new Map<string, Promise<void>>();
   private readonly idleMs: number;
   private readonly cooldownMs: number;
   private readonly maxCooldownMs: number;
@@ -371,36 +382,66 @@ export class KernelWorkerPool {
     if (this.isOpen(spec.name)) {
       return { ok: false, error: "circuit_open", err: "circuit_open" };
     }
-    let w = this.workers.get(spec.name);
-    if (!w) {
-      w = this.makeWorker(spec);
-      this.workers.set(spec.name, w);
-    }
-    let res: WorkerExecResult;
+    // Serialize at the POOL level per env, then RE-CHECK the breaker once this
+    // call owns the turn. The worker is itself serial, so a queued caller used
+    // to sit untouched until the one ahead finished — and in a fresh process
+    // (breaker CLOSED) every concurrent caller would then pay its own doomed
+    // bootstrap in turn (~7s each on the fleet-wide 503). Live 2026-12-13: 6
+    // concurrent run_shell to one idle env stacked ~42s and 2 callers hit the
+    // 60s client timeout, while the daemon shell was idle (forced-daemon N=6 =
+    // all 6 ran serially in 19.5s). With the re-check, the FIRST call pays the
+    // bootstrap and trips the breaker; every queued caller then sees it open
+    // and drops straight to the working shell. A healthy backend is unchanged:
+    // the first call succeeds (resetting the breaker) and the next proceeds, so
+    // all still run serially and all succeed.
+    const prev = this.tail.get(spec.name) ?? Promise.resolve();
+    let release!: () => void;
+    const mine = new Promise<void>((r) => (release = r));
+    const chained = prev.then(() => mine);
+    this.tail.set(spec.name, chained);
     try {
-      res = await w.exec(code, timeoutMs);
-    } catch (e) {
-      // Spawn/transport throw = hard failure; caller falls back to shell.
-      this.recordFailure(spec.name);
-      return { ok: false, error: e instanceof Error ? e.message : String(e) };
+      await prev;
+      if (this.isOpen(spec.name)) {
+        return { ok: false, error: "circuit_open", err: "circuit_open" };
+      }
+      let w = this.workers.get(spec.name);
+      if (!w) {
+        w = this.makeWorker(spec);
+        this.workers.set(spec.name, w);
+      }
+      let res: WorkerExecResult;
+      try {
+        res = await w.exec(code, timeoutMs);
+      } catch (e) {
+        // Spawn/transport throw = hard failure; caller falls back to shell.
+        this.recordFailure(spec.name);
+        return { ok: false, error: e instanceof Error ? e.message : String(e) };
+      }
+      // A genuine code timeout (err:'timeout') means the kernel is HEALTHY but
+      // the code ran long — do not trip. Everything else that returns !ok
+      // (kernel create failed, ws error, worker_timeout, worker exited) is a
+      // hard failure.
+      if (res.ok) this.recordSuccess(spec.name);
+      else if (res.err !== "timeout") {
+        this.recordFailure(spec.name);
+        // A hard-failed worker (kernel 503, ws closed) holds a dead page/kernel
+        // and a live CDP socket. Left to the idle timer it lingers for the full
+        // idleMs AND is re-armed by every breaker re-probe, so during a
+        // sustained platform outage it survives indefinitely (observed: an ASI1
+        // worker live 2h50m holding an ESTABLISHED CDP socket, ~24s CPU of
+        // repeated failed bootstraps). Drop it now so the dead page is released;
+        // the next throttled probe re-spawns a fresh page on the breaker
+        // cadence, so recovery latency is unchanged but live dead-page memory
+        // is not pinned.
+        this.workers.get(spec.name)?.dispose(true);
+      }
+      return res;
+    } finally {
+      release();
+      // Drop the tail entry once this was the last waiter, so a long-idle env
+      // does not hold a resolved-promise chain in memory.
+      if (this.tail.get(spec.name) === chained) this.tail.delete(spec.name);
     }
-    // A genuine code timeout (err:'timeout') means the kernel is HEALTHY but the
-    // code ran long — do not trip. Everything else that returns !ok (kernel
-    // create failed, ws error, worker_timeout, worker exited) is a hard failure.
-    if (res.ok) this.recordSuccess(spec.name);
-    else if (res.err !== "timeout") {
-      this.recordFailure(spec.name);
-      // A hard-failed worker (kernel 503, ws closed) holds a dead page/kernel
-      // and a live CDP socket. Left to the idle timer it lingers for the full
-      // idleMs AND is re-armed by every breaker re-probe, so during a sustained
-      // platform outage it survives indefinitely (observed: an ASI1 worker live
-      // 2h50m holding an ESTABLISHED CDP socket, ~24s CPU of repeated failed
-      // bootstraps). Drop it now so the dead page is released; the next
-      // throttled probe re-spawns a fresh page on the breaker cadence, so
-      // recovery latency is unchanged but live dead-page memory is not pinned.
-      this.workers.get(spec.name)?.dispose(true);
-    }
-    return res;
   }
 
   drop(spec: EnvSpec): void {

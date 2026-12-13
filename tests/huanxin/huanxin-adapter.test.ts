@@ -1749,3 +1749,80 @@ test("pool: breaker backs off 90s*2^n to the cap, then a success clears it (prom
   fail.shutdownAll();
   flaky.shutdownAll();
 });
+
+// ---------------------------------------------------------------------------
+// Cold-burst storm guard: a fresh process has its breaker CLOSED, so N
+// concurrent execs to one env all pass isOpen() and would each pay a doomed
+// kernel bootstrap in turn (~7s each on the fleet-wide 503) — piling up until
+// callers hit the client timeout (live 2026-12-13: 6 concurrent run_shell, 2
+// timed out at 60s while the daemon shell was idle). The pool serializes per
+// env and RE-CHECKS the breaker once a call owns the turn: the FIRST pays the
+// bootstrap and trips the breaker, every queued caller then sees it open and
+// fast-fails to the shell. Healthy backends are unaffected (first succeeds,
+// resets, next proceeds serially).
+// ---------------------------------------------------------------------------
+test("pool: a cold burst pays ONE doomed bootstrap then fast-fails the rest (no stack-up)", async () => {
+  let execs = 0;
+  const pool = new KernelWorkerPool({
+    // Each exec takes 50ms and hard-fails (503) — so stack-up would be visible
+    // both in execs (N) and in wall time (~N*50ms).
+    makeWorker: () => ({
+      exec: async () => {
+        execs++;
+        await new Promise((r) => setTimeout(r, 50));
+        return { ok: false, err: "network", error: "kernel create failed: 503" };
+      },
+      dispose: () => {},
+      shutdown: () => {},
+    }),
+    cooldownMs: 60_000, // keep the breaker open across the whole burst
+  });
+  try {
+    const N = 6;
+    const rs = await Promise.all(
+      Array.from({ length: N }, () => pool.exec(ENVS.ASI1, "x", 1000)),
+    );
+    // Exactly ONE real exec (the unfortunate first caller pays the bootstrap);
+    // the other N-1 short-circuit on the now-open breaker.
+    assert.equal(execs, 1, `only the first caller may pay the doomed bootstrap, got ${execs} execs`);
+    const opened = rs.filter((r) => r.err === "circuit_open").length;
+    assert.equal(opened, N - 1, `the queued callers must fast-fail with circuit_open (got ${opened}/${N - 1})`);
+    // None of them hung — all settled promptly.
+  } finally {
+    pool.shutdownAll();
+  }
+});
+
+test("pool: a cold burst on a HEALTHY backend still runs every call serially and all succeed", async () => {
+  let execs = 0;
+  const seen: string[] = [];
+  const pool = new KernelWorkerPool({
+    makeWorker: () => ({
+      exec: async (code: string) => {
+        execs++;
+        seen.push(`start:${code}`);
+        await new Promise((r) => setTimeout(r, 20));
+        seen.push(`finish:${code}`);
+        return { ok: true, ms: 20, output: `ok:${code}` };
+      },
+      dispose: () => {},
+      shutdown: () => {},
+    }),
+    cooldownMs: 60_000,
+  });
+  try {
+    const codes = ["a", "b", "c", "d"];
+    const rs = await Promise.all(codes.map((c) => pool.exec(ENVS.ASI1, c, 1000)));
+    // All succeed; the pool gate must NOT starve a healthy backend.
+    assert.equal(rs.filter((r) => r.ok).length, codes.length, `all healthy calls must succeed: ${JSON.stringify(rs)}`);
+    assert.equal(execs, codes.length, "every healthy call reaches the worker");
+    // Pool-serialized: each start is immediately followed by its own finish
+    // (no interleaving), which is the serialization contract.
+    for (let i = 0; i < seen.length; i += 2) {
+      assert.ok(seen[i].startsWith("start:") && seen[i + 1] === seen[i].replace("start:", "finish:"),
+        `execs must be serial, saw ${seen.join(" | ")}`);
+    }
+  } finally {
+    pool.shutdownAll();
+  }
+});
