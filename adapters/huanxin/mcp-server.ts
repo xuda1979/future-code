@@ -74,11 +74,17 @@ const KERNEL_SESSION_ID = (() => {
 export type DaemonLike = Pick<DaemonClient, "health" | "exec"> &
   Partial<Pick<DaemonClient, "kernel" | "kernelDrop">>;
 
-function clip(text: string, limit = MAX_OUTPUT_BYTES): { text: string; truncated: boolean } {
+export function clip(text: string, limit = MAX_OUTPUT_BYTES): { text: string; truncated: boolean } {
   const buf = Buffer.from(text, "utf8");
   if (buf.length <= limit) return { text, truncated: false };
+  // A raw byte slice can land mid-UTF-8-sequence, so the tail decode yields a
+  // replacement char (U+FFFD) at the boundary — corrupting the last visible
+  // char of multibyte output. Back the cut up over any continuation bytes
+  // (10xxxxxx) to the start of the last complete code point.
+  let cut = limit;
+  while (cut > 0 && (buf[cut] & 0xc0) === 0x80) cut--;
   return {
-    text: buf.subarray(0, limit).toString("utf8") + `\n…[truncated ${buf.length - limit} bytes]`,
+    text: buf.subarray(0, cut).toString("utf8") + `\n…[truncated ${buf.length - cut} bytes]`,
     truncated: true,
   };
 }

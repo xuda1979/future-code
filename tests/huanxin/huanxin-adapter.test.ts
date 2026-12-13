@@ -24,7 +24,7 @@ import {
   shquote,
   dirname,
 } from "../../adapters/huanxin/commands.ts";
-import { createHuanxinServer } from "../../adapters/huanxin/mcp-server.ts";
+import { createHuanxinServer, clip } from "../../adapters/huanxin/mcp-server.ts";
 import { DaemonSupervisor, parseSecretsFile, defaultSupervisorDeps } from "../../adapters/huanxin/supervisor.ts";
 import { KernelWorkerPool } from "../../adapters/huanxin/kernel-worker-client.ts";
 
@@ -381,6 +381,25 @@ test("dispatch: run_shell maps the degraded (mktemp-failed) sentinel to truncate
       assert.ok(parsed.output.startsWith("ran-directly"));
     },
   );
+});
+
+test("clip: byte limit never splits a multibyte UTF-8 char (no U+FFFD at the cut)", () => {
+  // "汉" = 3 UTF-8 bytes. Pick a limit that lands INSIDE the 2nd char so a raw
+  // byte slice would emit a replacement char at the boundary.
+  const text = "汉".repeat(10); // 30 bytes
+  const { text: out, truncated } = clip(text, 4); // 4 = 3 + 1 -> mid-char
+  assert.equal(truncated, true);
+  assert.ok(!out.includes("\uFFFD"), "no replacement char at the truncation boundary");
+  // Backed up to the last complete code point: exactly one "汉" survives.
+  assert.ok(out.startsWith("汉\n…[truncated"), `unexpected head: ${JSON.stringify(out.slice(0, 12))}`);
+  assert.ok(out.includes("truncated 27 bytes"), "byte count reflects the backed-up cut");
+});
+
+test("clip: unchanged when text fits (no false truncation)", () => {
+  const text = "hello 汉字 ok";
+  const r = clip(text, 1024);
+  assert.equal(r.truncated, false);
+  assert.equal(r.text, text);
 });
 
 test("dispatch: run_shell flags truncation + outputPath when the viewport drops the head", async () => {
