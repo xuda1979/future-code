@@ -28,6 +28,7 @@ import { ENVS, ENV_NAMES, requireEnv, type EnvSpec } from "./envs.ts";
 import { KernelWorkerPool } from "./kernel-worker-client.ts";
 import { DaemonSupervisor, defaultSupervisorDeps } from "./supervisor.ts";
 import {
+  buildCapturedCommand,
   buildCodeCommand,
   buildProgramViaKernelCode,
   buildReadFileChunkCommand,
@@ -39,7 +40,9 @@ import {
   buildWriteFileCommand,
   buildWriteFileViaKernelCode,
   decodeBase64Payload,
+  parseCapturedOutput,
   parseSizedRead,
+  type ShellScriptOptions,
 } from "./commands.ts";
 
 /** Hard caps so a runaway command cannot flood the model context. */
@@ -117,6 +120,67 @@ async function runInEnv(
 /** True when the client budget fired against a connection-accepted daemon. */
 function isClientTimeout(e: unknown): boolean {
   return e instanceof HuanxinClientError && e.kind === "timeout";
+}
+
+/**
+ * Run a command in the env via the daemon's in-page xterm shell, but through
+ * the viewport-safe capture wrapper (buildCapturedCommand): combined output is
+ * tee'd to a temp file and a tail sentinel carries the real exit status, total
+ * byte size and temp-file path. The xterm capture only sees the visible
+ * viewport (~4.6 KB TAIL), so without this a long command silently loses its
+ * head while reporting truncated:false (verified live on ASI2 2026-12-13).
+ *
+ * When the sentinel reports more bytes than the captured body we now:
+ *   - mark truncated:true,
+ *   - include outputPath so the caller can read the full output via read_file,
+ *   - surface the command's real exit status (not the wrapper's 0).
+ * A missing sentinel (mktemp failed / capture dropped tail) degrades to the
+ * old behavior but flags truncated:true so the model is never told the output
+ * is complete when we cannot prove it.
+ */
+async function runCapturedInEnv(
+  client: DaemonLike,
+  command: string,
+  opts: ShellScriptOptions,
+  waitMs: number,
+  onTimeout?: () => void,
+): Promise<{ content: { type: "text"; text: string }[]; isError?: boolean }> {
+  try {
+    const res = await client.exec(buildCapturedCommand(command, opts), waitMs);
+    const raw = res.output ?? "";
+    const cap = parseCapturedOutput(raw);
+    const body = cap ? cap.output : raw;
+    const clipped = clip(body);
+    if (!cap) {
+      // No sentinel: cannot prove completeness — never silently claim it.
+      return ok({
+        env: res.envName,
+        ok: res.ok,
+        exitStatus: res.commandStatus,
+        commandOk: res.commandOk,
+        durationMs: res.durationMs,
+        truncated: true,
+        truncatedUnknown: true,
+        output: clipped.text,
+        ...(res.error ? { error: res.error } : {}),
+      });
+    }
+    // Body may itself be viewport-truncated; trust the authoritative byte count.
+    const bodyBytes = Buffer.byteLength(body, "utf8");
+    const lost = cap.bytes > bodyBytes || clipped.truncated;
+    return ok({
+      env: res.envName,
+      ok: cap.status === 0,
+      exitStatus: cap.status,
+      durationMs: res.durationMs,
+      truncated: lost,
+      ...(lost ? { outputPath: cap.path, totalBytes: cap.bytes } : {}),
+      output: clipped.text,
+    });
+  } catch (e) {
+    onTimeout?.(isClientTimeout(e));
+    return fail(errorText(e));
+  }
 }
 
 function errorText(e: unknown): string {
@@ -575,10 +639,11 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           }
 
           // Path 3: stdin python over the shell (slow but always available).
+          // Viewport-safe capture so long kernel output is not silently lost.
           const admitted = await admit(spec);
           if (admitted) return admitted;
           const waitMs = clampWait(undefined);
-          return runInEnv(client, buildCodeCommand(code, "python3"), waitMs, () => armSaturation(spec));
+          return runCapturedInEnv(client, buildCodeCommand(code, "python3"), {}, waitMs, () => armSaturation(spec));
         }
 
         case "run_shell": {
@@ -636,8 +701,9 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           if (admitted) return admitted;
           const ready = await ensure(spec);
           if (ready) return ready;
-          const cmd = buildShellCommand(command, { cwd });
-          return runInEnv(createClient(spec), cmd, timeoutMs, () => armSaturation(spec));
+          // Use the viewport-safe captured path: raw daemon output silently
+          // loses the head of long output (xterm viewport = TAIL only).
+          return runCapturedInEnv(createClient(spec), command, { cwd }, timeoutMs, () => armSaturation(spec));
         }
 
         case "run_code": {
@@ -693,8 +759,9 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           const ready = await ensure(spec);
           if (ready) return ready;
           const prog = buildCodeCommand(code, interp);
-          const cmd = cwd ? buildShellCommand(prog, { cwd }) : prog;
-          return runInEnv(createClient(spec), cmd, waitMs, () => armSaturation(spec));
+          // Viewport-safe capture: raw daemon output loses the head of long
+          // output (xterm viewport = TAIL only) and would report truncated:false.
+          return runCapturedInEnv(createClient(spec), prog, { cwd }, waitMs, () => armSaturation(spec));
         }
 
         case "read_file": {

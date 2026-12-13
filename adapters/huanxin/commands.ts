@@ -270,6 +270,68 @@ export function decodeBase64Payload(
   return { ok: true, bytes: Buffer.from(b64, "base64") };
 }
 
+/** Sentinel line emitted after a captured command's output. Carries the real
+ * exit status, the authoritative total output size, and the temp-file path. */
+const OUT_SENTINEL = "__HXOUT__";
+
+/**
+ * Build a command that runs `command` with its combined stdout+stderr captured
+ * to a temp file, then cats that file and emits a tail sentinel line:
+ *
+ *   <tail of combined output>
+ *   __HXOUT__:<exitStatus>:<totalBytes>:<tempPath>
+ *
+ * Why: the daemon's in-page xterm capture reads only the visible viewport
+ * (~4.6 KB, the TAIL), so a 400-line command silently returns only its last
+ * ~38 lines while the tool reports truncated:false (verified live on ASI2
+ * 2026-12-13). Capturing to a file + emitting a sentinel at the END means the
+ * caller always knows the true output size and where the full output lives, so
+ * it can mark truncated:true and let the model read the rest via read_file
+ * instead of being handed silently-incomplete output.
+ *
+ * The sentinel carries the command's OWN exit status (printf reports 0), so
+ * the caller reads status from the sentinel, not the daemon's commandStatus.
+ */
+export function buildCapturedCommand(command: string, opts: ShellScriptOptions = {}): string {
+  const parts: string[] = [];
+  if (opts.cwd !== undefined) parts.push(`cd ${shquote(opts.cwd)}`);
+  if (opts.env) {
+    for (const [k, v] of Object.entries(opts.env)) {
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) throw new Error(`invalid env var name ${JSON.stringify(k)}`);
+      parts.push(`export ${k}=${shquote(v)}`);
+    }
+  }
+  parts.push(
+    `__hx_o=$(mktemp "\${TMPDIR:-/tmp}/.hxout.XXXXXX") && ` +
+      `bash -c ${shquote(command)} > "$__hx_o" 2>&1; __hx_s=$?; ` +
+      `__hx_n=$(wc -c < "$__hx_o" 2>/dev/null || echo 0); ` +
+      `cat "$__hx_o"; ` +
+      `printf '\\n${OUT_SENTINEL}:%s:%s:%s\\n' "$__hx_s" "$__hx_n" "$__hx_o"`,
+  );
+  return parts.join(" && ");
+}
+
+/** Split a buildCapturedCommand result into its exit status, authoritative
+ * total byte size, temp-file path, and the captured (possibly tail-truncated)
+ * output body. Returns null when the sentinel is absent (e.g. mktemp failed,
+ * or the capture dropped the tail). */
+export function parseCapturedOutput(
+  output: string,
+): { status: number; bytes: number; path: string; output: string } | null {
+  const re = new RegExp(`${OUT_SENTINEL}:(-?\\d+):(\\d+):(\\S+)`, "g");
+  let m: RegExpExecArray | null;
+  let last: RegExpExecArray | null = null;
+  while ((m = re.exec(output)) !== null) last = m;
+  if (last === null) return null;
+  const idx = output.lastIndexOf(last[0]);
+  return {
+    status: Number(last[1]),
+    bytes: Number(last[2]),
+    path: last[3],
+    output: output.slice(0, idx),
+  };
+}
+
 /** Minimal POSIX dirname that works without external binaries. */
 export function dirname(path: string): string {
   const p = path.replace(/\/+$/, "");

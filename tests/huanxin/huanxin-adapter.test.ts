@@ -266,14 +266,15 @@ test("dispatch: list_environments mixes reachable and unreachable rows", async (
   );
 });
 
-test("dispatch: run_shell wraps the command and reports daemon status", async () => {
+test("dispatch: run_shell wraps the command in the viewport-safe capture wrapper", async () => {
   const calls: { command: string; waitMs: number }[] = [];
   await withServer(
     () => ({
       health: async () => healthCanned,
       exec: async (command: string, waitMs: number) => {
         calls.push({ command, waitMs });
-        return { output: "hello\n", commandStatus: 0, commandOk: true };
+        // Sentinel: status 0, 6 bytes total, temp path — small output fits.
+        return { output: "hello\n\n__HXOUT__:0:6:/tmp/.hxout.abc", commandStatus: 0, commandOk: true };
       },
     }),
     async (client) => {
@@ -284,10 +285,41 @@ test("dispatch: run_shell wraps the command and reports daemon status", async ()
       assert.notEqual(res.isError, true);
       const parsed = JSON.parse(res.content[0].text);
       assert.equal(parsed.exitStatus, 0);
-      assert.equal(parsed.output, "hello\n");
-      assert.match(calls[0].command, /^cd '\/tmp\/w' && bash -c /);
+      assert.equal(parsed.truncated, false);
+      assert.ok(parsed.output.startsWith("hello\n"));
+      // New contract: the raw command is wrapped by the capture wrapper that
+      // tee's combined output to a temp file and emits a tail sentinel.
+      assert.match(calls[0].command, /^cd '\/tmp\/w' && __hx_o=\$\(mktemp /);
       assert.ok(calls[0].command.includes("echo hi"));
+      assert.ok(calls[0].command.includes("__HXOUT__:"));
       assert.equal(calls[0].waitMs, 120000); // default wait
+    },
+  );
+});
+
+test("dispatch: run_shell flags truncation + outputPath when the viewport drops the head", async () => {
+  await withServer(
+    () => ({
+      health: async () => healthCanned,
+      exec: async () => {
+        // The xterm capture kept only the tail ("LINE 363..400" ~ 1747 bytes)
+        // but the sentinel reports the TRUE total of 9000 bytes: signal it.
+        return {
+          output: "LINE 363\nLINE 400\n\n__HXOUT__:0:9000:/tmp/.hxout.big",
+          commandStatus: 0,
+          commandOk: true,
+        };
+      },
+    }),
+    async (client) => {
+      const res: any = await client.callTool({
+        name: "run_shell",
+        arguments: { env: "ASI1", command: "seq 1 400" },
+      });
+      const parsed = JSON.parse(res.content[0].text);
+      assert.equal(parsed.truncated, true);
+      assert.equal(parsed.outputPath, "/tmp/.hxout.big");
+      assert.equal(parsed.totalBytes, 9000);
     },
   );
 });
