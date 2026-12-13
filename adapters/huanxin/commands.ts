@@ -332,7 +332,7 @@ export function buildCapturedCommand(
     `{ ${gc} ` +
       `__hx_o=$(mktemp "\${TMPDIR:-/tmp}/.hxcap.XXXXXX") && ` +
       `{ bash -c ${shquote(command)} 2>&1; echo $? > "$__hx_o.st"; } | { head -c ${cap} > "$__hx_o"; cat >/dev/null; }; ` +
-      `__hx_s=$(cat "$__hx_o.st" 2>/dev/null); __hx_n=$(wc -c < "$__hx_o" 2>/dev/null | tr -d ' '); ` +
+      `__hx_s=$(cat "$__hx_o.st" 2>/dev/null); rm -f "$__hx_o.st" 2>/dev/null; __hx_n=$(wc -c < "$__hx_o" 2>/dev/null | tr -d ' '); ` +
       `cat "$__hx_o"; ` +
       `printf '\\n${OUT_SENTINEL}:%s:%s:%s\\n' "$__hx_s" "$__hx_n" "$__hx_o"; }`,
   );
