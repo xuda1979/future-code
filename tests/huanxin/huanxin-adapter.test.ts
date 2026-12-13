@@ -1591,6 +1591,34 @@ test("write_file failure on the kernel path does not claim bytesWritten", async 
   );
 });
 
+test("write_file kernel timeout surfaces kernelError (indeterminate vs. clean fail)", async () => {
+  // A kernel timeout means the cell MAY have partially written before the
+  // in-page timeout — distinct from a clean non-zero failure. The response must
+  // carry kernelError:'timeout' (as run_shell/run_code do) so a caller can tell
+  // an indeterminate write from a definite failure.
+  await withServer(
+    () => ({
+      health: async () => saturatedHealth,
+      exec: async () => { throw new Error("daemon shell must not run while kernel answered"); },
+    }),
+    async (client) => {
+      const res: any = await client.callTool({
+        name: "write_file",
+        arguments: { env: "ASI1", path: "/root/slow/f", content: "data!" },
+      });
+      const parsed = JSON.parse(res.content[0].text);
+      assert.equal(parsed.ok, false);
+      assert.equal(parsed.kernelError, "timeout");
+      assert.equal(parsed.bytesWritten, undefined);
+    },
+    {
+      kernelPool: {
+        exec: async () => ({ ok: false, err: "timeout", ms: 60000, output: "" }),
+      },
+    },
+  );
+});
+
 test("write_file with a missing content argument is a parameter error, not a silent write", async () => {
   let daemonCalls = 0;
   await withServer(

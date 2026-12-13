@@ -1014,6 +1014,11 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
                   ...(wroteOk ? { bytesWritten: Buffer.from(b64, "base64").length } : {}),
                   ok: wroteOk,
                   exitStatus: Number.isFinite(status) ? status : null,
+                  // Surface a kernel timeout (err:'timeout') so a failed write is
+                  // distinguishable from an indeterminate one (the cell may have
+                  // partially landed before the in-page timeout) — mirrors the
+                  // kernelError field run_shell/run_code already emit.
+                  ...(res.err ? { kernelError: res.err } : {}),
                   ...(wroteOk ? {} : { error: clip(res.output ?? "").text }),
                 });
               }
