@@ -518,7 +518,16 @@ function eagerLoadSettings(): void {
 function initializeEntrypoint(isNonInteractive: boolean): void {
   // Skip if already set (e.g., by SDK or other entrypoints)
   if (process.env.FUTURE_CODE_ENTRYPOINT) {
-    return;
+    // A non-interactive child spawned from an interactive CLI session inherits
+    // FUTURE_CODE_ENTRYPOINT=cli through the environment. That stale identity
+    // fails the print-mode standaloneGoal gate (print.ts requires 'sdk-cli'),
+    // so a headless /loop armed no durable goal and died on the first
+    // transient provider error instead of entering bounded recovery.
+    // Re-derive in that one case; every explicit launcher marker (local-agent,
+    // sdk-ts, sdk-py, mcp, future-desktop, github-action) keeps its identity.
+    if (!(process.env.FUTURE_CODE_ENTRYPOINT === 'cli' && isNonInteractive)) {
+      return;
+    }
   }
   const cliArgs = process.argv.slice(2);
 
