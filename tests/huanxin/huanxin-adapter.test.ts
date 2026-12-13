@@ -988,6 +988,49 @@ test("supervisor: spawn succeeds but daemon never comes up => unreachable past d
   assert.equal(r.action, "unreachable");
 });
 
+test("supervisor: reachable-but-booting (ready:false, authDrift:false) => waits to boot, NO login", async () => {
+  const clock = fakeClock();
+  let loggedIn = 0;
+  let probes = 0;
+  const sup = new DaemonSupervisor({
+    deps: {
+      health: async () => {
+        probes++;
+        // First probe sees a booting daemon; a later probe sees it ready.
+        return probes < 3 ? readyHealth({ ready: false, authDriftDetected: false }) : readyHealth();
+      },
+      spawnDaemon: () => { throw new Error("should not spawn"); },
+      login: async () => { loggedIn++; return { ok: true }; },
+      sleep: clock.sleep, now: clock.now,
+    },
+    pollMs: 10, bootDeadlineMs: 60_000,
+  });
+  const r = await sup.ensureReady(ENVS.ASI1);
+  assert.equal(r.ok, true);
+  assert.equal(loggedIn, 0, "a booting daemon must not trigger a login");
+  assert.equal(r.action, "ready");
+});
+
+test("supervisor: boot never completes and never drifts => auth_failed, no login storm", async () => {
+  const clock = fakeClock();
+  let loggedIn = 0;
+  const sup = new DaemonSupervisor({
+    deps: {
+      health: async () => readyHealth({ ready: false, authDriftDetected: false }),
+      spawnDaemon: () => "pid 1",
+      login: async () => { loggedIn++; return { ok: true }; },
+      sleep: clock.sleep, now: clock.now,
+    },
+    maxLoginAttempts: 2, pollMs: 10, bootDeadlineMs: 50,
+  });
+  const r = await sup.ensureReady(ENVS.ASI1);
+  assert.equal(r.ok, false);
+  assert.equal(r.action, "auth_failed");
+  // Boot-wait exhausts the deadline; recoverAuth then legitimately tries login
+  // (bounded), never an unbounded storm.
+  assert.ok(loggedIn <= 2, `login must stay bounded, got ${loggedIn}`);
+});
+
 test("supervisor: auth drift => login clears it (relogged)", async () => {
   const clock = fakeClock();
   let loggedIn = 0;
