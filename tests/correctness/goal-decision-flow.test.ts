@@ -4,7 +4,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripTypeScriptTypes } from 'node:module';
-import { decideAutoGoalContinuation, enableAutoGoal, parkActiveAutoGoal, pauseAutoGoal, readAutoGoal, recordGoalSteering } from '../../src/commands/goal/auto.ts';
+import { decideAutoGoalContinuation, enableAutoGoal, parkActiveAutoGoal, pauseAutoGoal, readAutoGoal, recordGoalSteering, resumeAutoGoalFromInput } from '../../src/commands/goal/auto.ts';
+import { trustedGoalInputs } from '../../src/commands/goal/input.ts';
+import uniqBy from 'lodash-es/uniqBy.js';
 import { hasVisibleAssistantText, shouldRecoverSilentResponse, modelApiFailureReason } from '../../src/utils/responseLiveness.ts';
 import { hasAutonomyQuestionRejection } from '../../src/query/autonomyQuestions.ts';
 import { GoalFailureEvidence } from '../../src/query/goalFailureEvidence.ts';
@@ -563,4 +565,76 @@ test('an operator-paused goal is not revived by a provider-failure turn', () => 
   assert.equal(run.result.reason, 'model_error');
   assert.equal(readAutoGoal(cwd)?.state, 'PAUSED');
   assert.match(readAutoGoal(cwd)!.reason!, /Paused by operator/);
+}));
+
+// Run the print-mode goal-arming block verbatim (print.ts standaloneGoal
+// path). findCommand/getCommandName are extracted from source because
+// src/commands.ts transitively pulls .tsx command modules Node cannot parse.
+const printSource = readFileSync(new URL('../../src/cli/print.ts', import.meta.url), 'utf8');
+const armStart = printSource.indexOf('const goalInputs = trustedGoalInputs(batch)');
+const armEnd = printSource.indexOf("if (readAutoGoal()?.state === 'ACTIVE')", armStart);
+assert.ok(armStart > 0 && armEnd > armStart, 'print.ts goal-arming region not found');
+const armBody = printSource.slice(armStart, armEnd);
+const commandsSource = readFileSync(new URL('../../src/commands.ts', import.meta.url), 'utf8');
+const fcStart = commandsSource.indexOf('export function findCommand(');
+const fcEnd = commandsSource.indexOf('\nexport function hasCommand(', fcStart);
+assert.ok(fcStart > 0 && fcEnd > fcStart);
+const findCommandCode = stripTypeScriptTypes(
+  commandsSource.slice(fcStart, fcEnd).replace('export function', 'function'), { mode: 'strip' });
+const commandTypesSource = readFileSync(new URL('../../src/types/command.ts', import.meta.url), 'utf8');
+const gcnStart = commandTypesSource.indexOf('export function getCommandName(');
+const gcnEnd = commandTypesSource.indexOf('export function isCommandEnabled(', gcnStart);
+assert.ok(gcnStart > 0 && gcnEnd > gcnStart);
+const getCommandNameCode = stripTypeScriptTypes(
+  commandTypesSource.slice(gcnStart, gcnEnd).replace('export function', 'function'), { mode: 'strip' });
+const runArmRegion = new Function(
+  'trustedGoalInputs', 'uniqBy', 'resumeAutoGoalFromInput', 'batch', 'currentCommands', 'appState',
+  findCommandCode + '\n' + getCommandNameCode + '\n' + armBody + '\nreturn { loopMode };') as
+  (batch: unknown, currentCommands: unknown, appState: unknown) => { loopMode?: string };
+const arm = (batch: unknown[], commands: unknown[]) =>
+  runArmRegion(trustedGoalInputs, uniqBy, resumeAutoGoalFromInput, batch, commands, { mcp: { commands: [] } });
+const builtinLoopCommand = { type: 'prompt', name: 'loop', source: 'builtin' };
+const bundledLoopCommand = { type: 'prompt', name: 'loop', source: 'bundled' };
+
+test('print-mode goal arming binds an explicit /loop through the resolved loop command (REPL parity)', () => fixture(async cwd => {
+  const batch = [{ mode: 'prompt', value: '/loop keep watching the fleet for outages' }];
+  const { loopMode } = arm(batch, [builtinLoopCommand]);
+  assert.equal(loopMode, 'builtin');
+  const goal = readAutoGoal(cwd);
+  assert.ok(goal, 'a durable goal must be armed for an explicit headless /loop');
+  assert.equal(goal!.state, 'ACTIVE');
+  assert.equal(goal!.loop?.kind, 'continuous', 'no stop condition binds a continuous loop');
+  assert.match(goal!.goal, /^\/loop keep watching the fleet/);
+}));
+
+test('print-mode goal arming preserves a stop condition as an until loop', () => fixture(async cwd => {
+  const batch = [{ mode: 'prompt', value: '/loop watch the gate stop: all gates pass' }];
+  const { loopMode } = arm(batch, [builtinLoopCommand]);
+  assert.equal(loopMode, 'builtin');
+  const goal = readAutoGoal(cwd);
+  assert.equal(goal?.loop?.kind, 'until');
+  assert.equal(goal?.loop?.stopCondition, 'all gates pass');
+}));
+
+test('print-mode bundled loop commands arm a goal without foreground loop semantics', () => fixture(async cwd => {
+  const batch = [{ mode: 'prompt', value: '/loop 10m check all running sessions' }];
+  const { loopMode } = arm(batch, [bundledLoopCommand]);
+  assert.equal(loopMode, 'bundled');
+  const goal = readAutoGoal(cwd);
+  assert.ok(goal, 'a bundled /loop still arms a durable goal for the headless run');
+  assert.equal(goal!.loop, undefined, 'cron-style bundled loops bind no continuous/until semantics');
+}));
+
+test('print-mode goal arming does not arm /loop when no loop command is registered', () => fixture(async cwd => {
+  const batch = [{ mode: 'prompt', value: '/loop watch the gate' }];
+  const { loopMode } = arm(batch, [{ type: 'prompt', name: 'other', source: 'builtin' }]);
+  assert.equal(loopMode, undefined);
+  assert.equal(readAutoGoal(cwd), null, 'a /loop without a registered loop command must not arm through a non-loop path');
+}));
+
+test('print-mode goal arming resolves undefined loopMode for plain human input', () => fixture(async cwd => {
+  const batch = [{ mode: 'prompt', value: 'Fix the flaky timeout test and verify it' }];
+  const { loopMode } = arm(batch, [builtinLoopCommand]);
+  assert.equal(loopMode, undefined);
+  assert.equal(readAutoGoal(cwd)?.loop?.kind, undefined, 'plain input must not bind loop semantics');
 }));

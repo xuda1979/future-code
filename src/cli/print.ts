@@ -330,7 +330,7 @@ import {
 import { asSessionId } from 'src/types/ids.js'
 import { jsonStringify } from '../utils/slowOperations.js'
 import { skillChangeDetector } from '../utils/skills/skillChangeDetector.js'
-import { getCommands, clearCommandsCache } from '../commands.js'
+import { findCommand, getCommands, clearCommandsCache } from '../commands.js'
 import {
   isBareMode,
   isEnvTruthy,
@@ -2303,8 +2303,19 @@ function runHeadlessStreaming(
               !getInitJsonSchema() && appState.toolPermissionContext.mode !== 'plan'
             if (!standaloneGoal) return executeTurn(false)
             return runWithAutoGoalSession(() => {
-              for (const humanInput of trustedGoalInputs(batch)) {
-                resumeAutoGoalFromInput(humanInput, { mainThread: true })
+              // An explicit /loop must arm a durable goal here exactly as in
+              // the REPL (see REPL.tsx): resumeAutoGoalFromInput only binds
+              // slash-loop inputs when loopMode is resolved from the actual
+              // builtin/bundled loop command. Without it a headless /loop
+              // silently arms nothing and dies on the first API error.
+              const goalInputs = trustedGoalInputs(batch)
+              const selectedLoop = goalInputs.some(value => /^\/loop(?:\s|$)/.test(value.trim()))
+                ? findCommand('loop', uniqBy([...currentCommands, ...appState.mcp.commands], 'name'))
+                : undefined
+              const loopMode = selectedLoop?.type === 'prompt' &&
+                (selectedLoop.source === 'builtin' || selectedLoop.source === 'bundled') ? selectedLoop.source : undefined
+              for (const humanInput of goalInputs) {
+                resumeAutoGoalFromInput(humanInput, { mainThread: true, loopMode })
               }
               if (readAutoGoal()?.state === 'ACTIVE') return runWithoutInteractivePrompts(() => executeTurn(true))
               return executeTurn(true)
