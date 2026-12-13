@@ -645,6 +645,33 @@ test("dispatch: run_kernel falls through cdp -> in-daemon kernel when the worker
   );
 });
 
+test("dispatch: run_kernel shell fallback honors the caller's timeoutMs (not a 120s default)", async () => {
+  // Paths 1/2 bound the kernel exec by timeoutMs (up to 60min). The shell
+  // fallback hardcoded a 120s wait, so with the kernel backend down (this path
+  // is then the ONLY transport) a caller's timeoutMs:600000 was silently killed
+  // ~120s in. The daemon exec wait must reflect the requested timeout.
+  let execWait = -1;
+  await withServer(
+    () => ({
+      health: async () => healthCanned,
+      exec: async (_command: string, waitMs: number) => {
+        execWait = waitMs;
+        return { output: "ok\n", commandStatus: 0, commandOk: true };
+      },
+      kernel: async () => { throw new Error("detail http 403"); },
+    }),
+    async (client) => {
+      const res: any = await client.callTool({
+        name: "run_kernel",
+        arguments: { env: "ASI1", code: "print('x')", timeoutMs: 600000 },
+      });
+      assert.notEqual(res.isError, true);
+      assert.equal(execWait, 600000, "shell fallback must pass the caller's timeoutMs as the daemon wait");
+    },
+    { kernelPool: { exec: async () => { throw new Error("worker spawn failed"); } } },
+  );
+});
+
 test("dispatch: run_kernel falls back to stdin python when both kernel paths throw", async () => {
   let execUsed = false;
   await withServer(

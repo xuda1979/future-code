@@ -656,7 +656,13 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
             const reAdmitted = await admit(spec);
             if (reAdmitted) return reAdmitted;
           }
-          const waitMs = clampWait(undefined);
+          // Honor the caller's timeoutMs on the shell fallback too: paths 1/2
+          // (kernel) already bound the exec by timeoutMs (up to 60min), but the
+          // shell path used to hardcode a 120s wait, silently killing a long
+          // run_kernel computation (e.g. timeoutMs:600000) ~120s in. With the
+          // kernel backend down fleet-wide this path is the ONLY transport, so
+          // the mismatch affected every run_kernel.
+          const waitMs = clampWait(timeoutMs);
           return runCapturedInEnv(client, buildCodeCommand(code, "python3"), {}, waitMs, () => armSaturation(spec));
         }
 
