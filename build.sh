@@ -45,3 +45,12 @@ chmod +x future-code
 echo "==> Done."
 echo "    Binary: $(pwd)/future-code ($(file -b future-code | cut -d, -f1-2))"
 echo "    Verify: ./future-code --version"
+
+# 4. ripgrep (the Grep/Glob tools spawn the system `rg` on plain-bun builds).
+#    Without `rg` on PATH these tools fail for every call at runtime — the
+#    compiled binary embeds no rg applet and vendor/ripgrep ships empty. Warn
+#    here so an rg-less box cannot silently produce a binary with dead search.
+if ! command -v rg >/dev/null 2>&1; then
+  echo "==> warning: 'rg' (ripgrep) not found on PATH — the Grep and Glob tools will fail at runtime." >&2
+  echo "    Install it (e.g. 'apt-get install ripgrep' or drop a static rg into ~/.local/bin)." >&2
+fi
