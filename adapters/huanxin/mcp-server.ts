@@ -1007,7 +1007,11 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
                 return ok({
                   env: spec.name,
                   path,
-                  bytesWritten: Buffer.from(b64, "base64").length,
+                  // Report bytesWritten ONLY on a real success — on failure the
+                  // write may have produced nothing/partial output, so echoing
+                  // the intended length would imply N bytes landed when they did
+                  // not (silent mislead; this adapter's honesty contract).
+                  ...(wroteOk ? { bytesWritten: Buffer.from(b64, "base64").length } : {}),
                   ok: wroteOk,
                   exitStatus: Number.isFinite(status) ? status : null,
                   ...(wroteOk ? {} : { error: clip(res.output ?? "").text }),
@@ -1037,7 +1041,10 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           return ok({
             env: res.envName,
             path,
-            bytesWritten: Buffer.from(b64, "base64").length,
+            // Same honesty contract as the kernel path: only claim bytesWritten
+            // when the write actually succeeded. On failure the file may be
+            // absent/partial, so the intended length would be a false claim.
+            ...(res.commandOk ? { bytesWritten: Buffer.from(b64, "base64").length } : {}),
             ok: res.commandOk,
             exitStatus: res.commandStatus,
             ...(res.commandOk ? {} : { error: clip(res.output ?? "").text }),
