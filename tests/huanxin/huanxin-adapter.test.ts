@@ -202,6 +202,36 @@ test("DaemonClient: own budget timeout is a 'timeout' kind, not 'unreachable'", 
   }
 });
 
+test("DaemonClient: socket reset mid-body becomes a typed error, not a raw undici throw", async () => {
+  // The daemon accepts the request and sends headers, then the connection dies
+  // before the body completes. Whether the runtime surfaces that as a fetch()
+  // rejection (bun) or a res.text() rejection (node/undici), the adapter MUST
+  // hand back a typed HuanxinClientError with kind "unreachable" — never a raw
+  // undici error leaking past its contract.
+  const server = createServer((req, res) => {
+    res.writeHead(200, { "content-type": "application/json", "content-length": "1000" });
+    res.write('{"ok":true,"ready":'); // partial body, then kill the socket
+    res.socket?.destroy();
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  const port = (server.address() as { port: number }).port;
+  const client = new DaemonClient({ name: "ASI1", envId: "dl-x", port }, { timeoutMs: 2000 });
+  try {
+    await assert.rejects(
+      () => client.health(),
+      (e: unknown) => {
+        assert.ok(e instanceof HuanxinClientError, `expected HuanxinClientError, got ${e}`);
+        assert.equal((e as HuanxinClientError).kind, "unreachable");
+        assert.match((e as Error).message, /unreachable|dropped the connection mid-response/);
+        return true;
+      },
+    );
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise<void>((r) => server.close(() => r()));
+  }
+});
+
 // ---------------------------------------------------------------------------
 // MCP dispatch layer, driven over InMemoryTransport with a fake daemon client.
 // ---------------------------------------------------------------------------
@@ -615,6 +645,33 @@ test("dispatch: run_kernel falls through cdp -> in-daemon kernel when the worker
   );
 });
 
+test("dispatch: run_kernel shell fallback honors the caller's timeoutMs (not a 120s default)", async () => {
+  // Paths 1/2 bound the kernel exec by timeoutMs (up to 60min). The shell
+  // fallback hardcoded a 120s wait, so with the kernel backend down (this path
+  // is then the ONLY transport) a caller's timeoutMs:600000 was silently killed
+  // ~120s in. The daemon exec wait must reflect the requested timeout.
+  let execWait = -1;
+  await withServer(
+    () => ({
+      health: async () => healthCanned,
+      exec: async (_command: string, waitMs: number) => {
+        execWait = waitMs;
+        return { output: "ok\n", commandStatus: 0, commandOk: true };
+      },
+      kernel: async () => { throw new Error("detail http 403"); },
+    }),
+    async (client) => {
+      const res: any = await client.callTool({
+        name: "run_kernel",
+        arguments: { env: "ASI1", code: "print('x')", timeoutMs: 600000 },
+      });
+      assert.notEqual(res.isError, true);
+      assert.equal(execWait, 600000, "shell fallback must pass the caller's timeoutMs as the daemon wait");
+    },
+    { kernelPool: { exec: async () => { throw new Error("worker spawn failed"); } } },
+  );
+});
+
 test("dispatch: run_kernel falls back to stdin python when both kernel paths throw", async () => {
   let execUsed = false;
   await withServer(
@@ -681,6 +738,43 @@ test("dispatch: a down in-daemon kernel is latched so the next run_kernel skips 
       assert.equal(daemonKernelCalls, 1);
       assert.equal(execCalls, 2);
       assert.equal(JSON.parse(second.content[0].text).output, "shell-ok\n");
+    },
+  );
+});
+
+test("dispatch: a latched-down kernel path does NOT re-probe /health before the shell exec (no redundant admit)", async () => {
+  // run_kernel admits (one /health round-trip) at the top, then used to admit
+  // AGAIN just before the shell fallback. When path 2 is skipped (kernel
+  // latched down) nothing arms the saturation latch in between, so the second
+  // /health probe is pure latency. The shell fallback must run with ONE probe
+  // (the top admit), not two. Fleet-wide kernel-down + latched is the common
+  // steady state, so this extra round-trip was paid on every run_kernel.
+  const healthCalls: number[] = [];
+  let daemonKernelCalls = 0;
+  await withServer(
+    () => ({
+      health: async () => { healthCalls.push(1); return healthCanned; },
+      exec: async () => ({ output: "shell-ok\n", commandStatus: 0, commandOk: true }),
+      kernel: async () => {
+        daemonKernelCalls += 1;
+        throw new Error("daemon /kernel returned HTTP 500: kernel create http 503");
+      },
+    }),
+    async (client) => {
+      // Call 1: kernel throws (arms the down-latch), shell runs. Probe count is
+      // whatever the first call needs; we measure the SECOND (latched) call.
+      await client.callTool({ name: "run_kernel", arguments: { env: "ASI1", code: "print(1)" } });
+      assert.equal(daemonKernelCalls, 1);
+
+      const before = healthCalls.length;
+      const second: any = await client.callTool({ name: "run_kernel", arguments: { env: "ASI1", code: "print(2)" } });
+      assert.notEqual(second.isError, true);
+      assert.equal(JSON.parse(second.content[0].text).output, "shell-ok\n");
+      // Path 2 was skipped (latched) so the kernel was not re-invoked…
+      assert.equal(daemonKernelCalls, 1);
+      // …and the shell fallback ran with exactly ONE /health probe (the top
+      // admit), NOT a redundant second one.
+      assert.equal(healthCalls.length - before, 1, "latched kernel path must not double-probe /health");
     },
   );
 });
@@ -986,6 +1080,49 @@ test("supervisor: spawn succeeds but daemon never comes up => unreachable past d
   const r = await sup.ensureReady(ENVS.ASI1);
   assert.equal(r.ok, false);
   assert.equal(r.action, "unreachable");
+});
+
+test("supervisor: reachable-but-booting (ready:false, authDrift:false) => waits to boot, NO login", async () => {
+  const clock = fakeClock();
+  let loggedIn = 0;
+  let probes = 0;
+  const sup = new DaemonSupervisor({
+    deps: {
+      health: async () => {
+        probes++;
+        // First probe sees a booting daemon; a later probe sees it ready.
+        return probes < 3 ? readyHealth({ ready: false, authDriftDetected: false }) : readyHealth();
+      },
+      spawnDaemon: () => { throw new Error("should not spawn"); },
+      login: async () => { loggedIn++; return { ok: true }; },
+      sleep: clock.sleep, now: clock.now,
+    },
+    pollMs: 10, bootDeadlineMs: 60_000,
+  });
+  const r = await sup.ensureReady(ENVS.ASI1);
+  assert.equal(r.ok, true);
+  assert.equal(loggedIn, 0, "a booting daemon must not trigger a login");
+  assert.equal(r.action, "ready");
+});
+
+test("supervisor: boot never completes and never drifts => auth_failed, no login storm", async () => {
+  const clock = fakeClock();
+  let loggedIn = 0;
+  const sup = new DaemonSupervisor({
+    deps: {
+      health: async () => readyHealth({ ready: false, authDriftDetected: false }),
+      spawnDaemon: () => "pid 1",
+      login: async () => { loggedIn++; return { ok: true }; },
+      sleep: clock.sleep, now: clock.now,
+    },
+    maxLoginAttempts: 2, pollMs: 10, bootDeadlineMs: 50,
+  });
+  const r = await sup.ensureReady(ENVS.ASI1);
+  assert.equal(r.ok, false);
+  assert.equal(r.action, "auth_failed");
+  // Boot-wait exhausts the deadline; recoverAuth then legitimately tries login
+  // (bounded), never an unbounded storm.
+  assert.ok(loggedIn <= 2, `login must stay bounded, got ${loggedIn}`);
 });
 
 test("supervisor: auth drift => login clears it (relogged)", async () => {
@@ -1748,4 +1885,81 @@ test("pool: breaker backs off 90s*2^n to the cap, then a success clears it (prom
 
   fail.shutdownAll();
   flaky.shutdownAll();
+});
+
+// ---------------------------------------------------------------------------
+// Cold-burst storm guard: a fresh process has its breaker CLOSED, so N
+// concurrent execs to one env all pass isOpen() and would each pay a doomed
+// kernel bootstrap in turn (~7s each on the fleet-wide 503) — piling up until
+// callers hit the client timeout (live 2026-12-13: 6 concurrent run_shell, 2
+// timed out at 60s while the daemon shell was idle). The pool serializes per
+// env and RE-CHECKS the breaker once a call owns the turn: the FIRST pays the
+// bootstrap and trips the breaker, every queued caller then sees it open and
+// fast-fails to the shell. Healthy backends are unaffected (first succeeds,
+// resets, next proceeds serially).
+// ---------------------------------------------------------------------------
+test("pool: a cold burst pays ONE doomed bootstrap then fast-fails the rest (no stack-up)", async () => {
+  let execs = 0;
+  const pool = new KernelWorkerPool({
+    // Each exec takes 50ms and hard-fails (503) — so stack-up would be visible
+    // both in execs (N) and in wall time (~N*50ms).
+    makeWorker: () => ({
+      exec: async () => {
+        execs++;
+        await new Promise((r) => setTimeout(r, 50));
+        return { ok: false, err: "network", error: "kernel create failed: 503" };
+      },
+      dispose: () => {},
+      shutdown: () => {},
+    }),
+    cooldownMs: 60_000, // keep the breaker open across the whole burst
+  });
+  try {
+    const N = 6;
+    const rs = await Promise.all(
+      Array.from({ length: N }, () => pool.exec(ENVS.ASI1, "x", 1000)),
+    );
+    // Exactly ONE real exec (the unfortunate first caller pays the bootstrap);
+    // the other N-1 short-circuit on the now-open breaker.
+    assert.equal(execs, 1, `only the first caller may pay the doomed bootstrap, got ${execs} execs`);
+    const opened = rs.filter((r) => r.err === "circuit_open").length;
+    assert.equal(opened, N - 1, `the queued callers must fast-fail with circuit_open (got ${opened}/${N - 1})`);
+    // None of them hung — all settled promptly.
+  } finally {
+    pool.shutdownAll();
+  }
+});
+
+test("pool: a cold burst on a HEALTHY backend still runs every call serially and all succeed", async () => {
+  let execs = 0;
+  const seen: string[] = [];
+  const pool = new KernelWorkerPool({
+    makeWorker: () => ({
+      exec: async (code: string) => {
+        execs++;
+        seen.push(`start:${code}`);
+        await new Promise((r) => setTimeout(r, 20));
+        seen.push(`finish:${code}`);
+        return { ok: true, ms: 20, output: `ok:${code}` };
+      },
+      dispose: () => {},
+      shutdown: () => {},
+    }),
+    cooldownMs: 60_000,
+  });
+  try {
+    const codes = ["a", "b", "c", "d"];
+    const rs = await Promise.all(codes.map((c) => pool.exec(ENVS.ASI1, c, 1000)));
+    // All succeed; the pool gate must NOT starve a healthy backend.
+    assert.equal(rs.filter((r) => r.ok).length, codes.length, `all healthy calls must succeed: ${JSON.stringify(rs)}`);
+    assert.equal(execs, codes.length, "every healthy call reaches the worker");
+    // Pool-serialized: each start is immediately followed by its own finish
+    // (no interleaving), which is the serialization contract.
+    for (let i = 0; i < seen.length; i += 2) {
+      assert.ok(seen[i].startsWith("start:") && seen[i + 1] === seen[i].replace("start:", "finish:"),
+        `execs must be serial, saw ${seen.join(" | ")}`);
+    }
+  } finally {
+    pool.shutdownAll();
+  }
 });

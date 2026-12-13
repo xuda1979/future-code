@@ -608,6 +608,7 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           // shell is healthy, so re-probing it every call only adds ~0.8s of
           // dead time before the shell fallback. Skip while latched; auto-
           // re-probe once the window elapses so recovery is automatic.
+          let kernelTimedOut = false;
           if (typeof client.kernel === "function" && Date.now() >= (kernelDownUntil.get(spec.name) ?? 0)) {
             try {
               let res: Awaited<ReturnType<DaemonLike["kernel"]>>;
@@ -616,6 +617,7 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
               } catch (e) {
                 if (isClientTimeout(e)) {
                   armSaturation(spec);
+                  kernelTimedOut = true;
                 } else {
                   // Transport/http error (e.g. backend 500) — the kernel path is
                   // down, not merely busy. Arm the latch so the next calls skip
@@ -644,9 +646,23 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
 
           // Path 3: stdin python over the shell (slow but always available).
           // Viewport-safe capture so long kernel output is not silently lost.
-          const admitted = await admit(spec);
-          if (admitted) return admitted;
-          const waitMs = clampWait(undefined);
+          // Re-admit ONLY when path 2 timed out mid-flight: that armed the
+          // saturation latch (the in-daemon kernel shares the shell lock), so a
+          // shell exec would strand behind the same jam. When path 2 was skipped
+          // (latched down) or failed on transport, nothing armed saturation
+          // since the first admit at the top of this case, so re-probing /health
+          // here is a redundant round-trip.
+          if (kernelTimedOut) {
+            const reAdmitted = await admit(spec);
+            if (reAdmitted) return reAdmitted;
+          }
+          // Honor the caller's timeoutMs on the shell fallback too: paths 1/2
+          // (kernel) already bound the exec by timeoutMs (up to 60min), but the
+          // shell path used to hardcode a 120s wait, silently killing a long
+          // run_kernel computation (e.g. timeoutMs:600000) ~120s in. With the
+          // kernel backend down fleet-wide this path is the ONLY transport, so
+          // the mismatch affected every run_kernel.
+          const waitMs = clampWait(timeoutMs);
           return runCapturedInEnv(client, buildCodeCommand(code, "python3"), {}, waitMs, () => armSaturation(spec));
         }
 

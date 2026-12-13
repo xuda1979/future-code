@@ -179,6 +179,19 @@ export class DaemonSupervisor {
       }
     }
 
+    // A reachable-but-booting daemon (ready:false, authDriftDetected:false) is
+    // not an auth problem. Wait for it to finish booting before touching login,
+    // otherwise a spurious login (which can spawn a 180s browser) fires during
+    // a normal cold boot. Only auth drift should short-circuit to recoverAuth.
+    if (h && !h.ready && !h.authDriftDetected) {
+      const bootDeadline = started + this.bootDeadlineMs;
+      while (this.deps.now() < bootDeadline) {
+        await this.deps.sleep(this.pollMs);
+        h = await this.probe(spec);
+        if (!h || h.ready || h.authDriftDetected) break; // settled or drifted
+      }
+    }
+
     const { h: after, relogged } = await this.recoverAuth(spec, h);
     h = after;
     const waitedMs = this.deps.now() - started;
