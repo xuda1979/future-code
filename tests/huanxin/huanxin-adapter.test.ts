@@ -17,6 +17,8 @@ import {
   buildReadFileSizedCommand,
   buildReadFileChunkCommand,
   buildWriteFileCommand,
+  buildShellViaKernelCode,
+  buildProgramViaKernelCode,
   CAPTURE_CAP_BYTES,
   decodeBase64Payload,
   parseCapturedOutput,
@@ -1659,6 +1661,53 @@ test("buildCodeCommand heredoc delimiter cannot appear in user program text", ()
     assert.equal(r.status, 3, `tail must execute as python, not shell (stderr: ${r.stderr})`);
     assert.match(r.stdout, /setup[\s\S]*tail/, "both halves must run inside python");
   }
+});
+
+// Run kernel-builder source the way a Jupyter kernel would: execute every
+// statement except a trailing bare expression, then evaluate that expression to
+// get the execute_result (the status the worker reads as res.result). Returns
+// null when there is no trailing expression (the old bug's failure shape).
+function runCellExecuteResult(src: string): { result: unknown; stderr: string } {
+  const py = [
+    "import ast, sys, io, contextlib",
+    "src = sys.stdin.read()",
+    "tree = ast.parse(src)",
+    "body = tree.body",
+    "last = body[-1] if body and isinstance(body[-1], ast.Expr) else None",
+    "exec_body = body[:-1] if last is not None else body",
+    "g = {}",
+    // The kernel sends a cell's own stdout/stderr on a STREAM channel separate
+    // from the execute_result. Capture them here so only the result is printed.
+    "buf = io.StringIO()",
+    "with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):",
+    "    exec(compile(ast.Module(body=exec_body, type_ignores=[]), '<cell>', 'exec'), g)",
+    "    res = eval(compile(ast.Expression(last.value), '<cell>', 'eval'), g) if last is not None else None",
+    "sys.stdout.write(repr(res))",
+  ].join("\n");
+  const r = spawnSync("python3", ["-c", py], { input: src, encoding: "utf8", timeout: 15_000 });
+  return { result: r.status === 0 ? r.stdout : `ERTEST:${r.stderr}`, stderr: r.stderr };
+}
+
+test("buildShellViaKernelCode is exception-safe: a bad cwd yields a non-zero status, never silent success", () => {
+  if (process.platform === "win32") return;
+  // The OLD builder ended with `_r.returncode`; subprocess.run RAISES on a bad
+  // cwd before `_r` exists, so the cell errored, the trailing expression never
+  // evaluated, and the worker read no result → status:null → ok:true for a
+  // command that never ran. The fixed builder must always end with a bare status
+  // expression: nonzero (1) + an ERROR line on the exception path.
+  const { result } = runCellExecuteResult(buildShellViaKernelCode("echo hi", "/nonexistent/dir/xyz"));
+  assert.equal(result, "1", `bad cwd must yield execute_result status 1 (silent success was the bug), got ${String(result)}`);
+  // Good cwd still reports the real exit status (0).
+  const ok = runCellExecuteResult(buildShellViaKernelCode("echo hi", undefined));
+  assert.equal(ok.result, "0", `a normal command must still yield status 0, got ${String(ok.result)}`);
+});
+
+test("buildProgramViaKernelCode is exception-safe: a bad cwd yields a non-zero status, never silent success", () => {
+  if (process.platform === "win32") return;
+  const { result } = runCellExecuteResult(buildProgramViaKernelCode("print(1)", "python3", "/nonexistent/dir/xyz"));
+  assert.equal(result, "1", `bad cwd must yield execute_result status 1, got ${String(result)}`);
+  const ok = runCellExecuteResult(buildProgramViaKernelCode("print(1)", "python3", undefined));
+  assert.equal(ok.result, "0", `a normal program must still yield status 0, got ${String(ok.result)}`);
 });
 
 test("read_file falls back to the daemon shell when the kernel path times out", async () => {

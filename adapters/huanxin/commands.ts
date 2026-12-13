@@ -86,14 +86,27 @@ export function buildShellViaKernelCode(command: string, cwd?: string): string {
   if (typeof command !== "string") throw new Error("command must be a string");
   const cwdLit = cwd !== undefined ? JSON.stringify(cwd) : "None";
   const cmdLit = JSON.stringify(command);
+  // Exception-safe: subprocess.run RAISES on a bad cwd (FileNotFoundError/
+  // PermissionError) BEFORE `_r` exists, so the old code's final `_r.returncode`
+  // never evaluated — the cell errored, the worker still resolved ok:true (idle)
+  // with no result, and the caller saw status:null → ok:true for a command that
+  // NEVER RAN (silent false success). Wrap in try/except and ALWAYS end with the
+  // bare `_rc` expression so the kernel execute_result is a real status: nonzero
+  // + an ERROR line on the exception path, `_r.returncode` otherwise.
   return [
     "import subprocess as _sp, sys as _sys",
-    `_r = _sp.run(${cmdLit}, shell=True, capture_output=True, text=True, cwd=${cwdLit})`,
-    "_sys.stdout.write(_r.stdout)",
-    "_sys.stderr.write(_r.stderr)",
+    "_rc = 1",
+    "try:",
+    `    _r = _sp.run(${cmdLit}, shell=True, capture_output=True, text=True, cwd=${cwdLit})`,
+    "except Exception as _e:",
+    "    _sys.stderr.write('ERROR: ' + str(_e) + '\\n')",
+    "else:",
+    "    _sys.stdout.write(_r.stdout)",
+    "    _sys.stderr.write(_r.stderr)",
+    "    _rc = _r.returncode",
     "_sys.stdout.flush()",
     "_sys.stderr.flush()",
-    "_r.returncode",
+    "_rc",
   ].join("\n");
 }
 
@@ -117,14 +130,24 @@ export function buildProgramViaKernelCode(
   const bin = interpreter === "node" ? "node" : interpreter === "bash" ? "bash" : "python3";
   const cwdLit = cwd !== undefined ? JSON.stringify(cwd) : "None";
   const codeLit = JSON.stringify(code);
+  // Exception-safe like buildShellViaKernelCode: a bad cwd makes subprocess.run
+  // raise before `_p` exists, so the old final `_p.returncode` never evaluated
+  // and the caller got status:null → ok:true for a program that never ran.
+  // Always end with the bare `_rc` status expression.
   return [
     "import subprocess as _sp, sys as _sys",
-    `_p = _sp.run(${JSON.stringify(bin)}, input=${codeLit}, shell=False, capture_output=True, text=True, cwd=${cwdLit})`,
-    "_sys.stdout.write(_p.stdout)",
-    "_sys.stderr.write(_p.stderr)",
+    "_rc = 1",
+    "try:",
+    `    _p = _sp.run(${JSON.stringify(bin)}, input=${codeLit}, shell=False, capture_output=True, text=True, cwd=${cwdLit})`,
+    "except Exception as _e:",
+    "    _sys.stderr.write('ERROR: ' + str(_e) + '\\n')",
+    "else:",
+    "    _sys.stdout.write(_p.stdout)",
+    "    _sys.stderr.write(_p.stderr)",
+    "    _rc = _p.returncode",
     "_sys.stdout.flush()",
     "_sys.stderr.flush()",
-    "_p.returncode",
+    "_rc",
   ].join("\n");
 }
 
