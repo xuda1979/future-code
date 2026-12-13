@@ -554,7 +554,10 @@ test("anti-refusal language is in getSimpleIntroSection, not only in getSimpleDo
 // and -p runs returned EMPTY output with exit 0 (silent failure).
 // These tests pin the contract so any regression fails loudly.
 
-test("REGRESSION: every builtin prompt command returns ContentBlockParam[] (not a string)", async () => {
+test("REGRESSION: every builtin prompt command returns ContentBlockParam[] (not a string)", async () => goalDirectory(async () => {
+  // goal with args arms a durable goal via process.cwd() (auto.ts); without
+  // the fixture chdir every gate run wrote test goals into the live
+  // checkout's .future-code/goal-autonomy.json (observed rev churn).
   const cmds = [goal, loop, retry, save, load, watch, learn];
   for (const cmd of cmds) {
     const cases = ["", "some arg", "arg with stop: condition"];
@@ -580,12 +583,13 @@ test("REGRESSION: every builtin prompt command returns ContentBlockParam[] (not 
       }
     }
   }
-});
+}));
 
-test("REGRESSION: prompt result blocks are filterable/map-able exactly like the framework uses them", async () => {
+test("REGRESSION: prompt result blocks are filterable/map-able exactly like the framework uses them", async () => goalDirectory(async () => {
   // Simulates the exact framework consumption pattern from
   // getMessagesForPromptSlashCommand:
   //   result.filter(b => b.type === 'text').map(b => b.text).join(' ')
+  // Same pollution guard as above: /goal arms through process.cwd().
   const cmds = [goal, loop, retry, save, load, watch, learn];
   for (const cmd of cmds) {
     const result = (await cmd.getPromptForCommand("test arg")) as unknown;
@@ -602,7 +606,7 @@ test("REGRESSION: prompt result blocks are filterable/map-able exactly like the 
     const spread = ["x", ...blocks];
     assert.equal(spread.length, 1 + blocks.length, `${cmd.name}: spread of blocks must not explode a string into characters`);
   }
-});
+}));
 
 test("REGRESSION: loop stop-condition parsing still works with array return", async () => {
   const blocks = await promptBlocks(loop, "fix failing tests stop: all tests pass");
