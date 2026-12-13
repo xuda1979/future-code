@@ -36,7 +36,6 @@ import {
   buildReadFileCommand,
   buildReadFileSizedCommand,
   buildReadFileViaKernelCode,
-  buildShellCommand,
   buildShellViaKernelCode,
   buildWriteFileCommand,
   buildWriteFileViaKernelCode,
@@ -90,32 +89,6 @@ function ok(obj: unknown): { content: { type: "text"; text: string }[]; isError?
 
 function fail(message: string): { content: { type: "text"; text: string }[]; isError: true } {
   return { content: [{ type: "text", text: message }], isError: true };
-}
-
-/** Run a built command in the env via the daemon, clipping output and surfacing status. */
-async function runInEnv(
-  client: DaemonLike,
-  command: string,
-  waitMs: number,
-  onTimeout?: () => void,
-): Promise<{ content: { type: "text"; text: string }[]; isError?: boolean }> {
-  try {
-    const res = await client.exec(command, waitMs);
-    const clipped = clip(res.output ?? "");
-    return ok({
-      env: res.envName,
-      ok: res.ok,
-      exitStatus: res.commandStatus,
-      commandOk: res.commandOk,
-      durationMs: res.durationMs,
-      truncated: clipped.truncated,
-      output: clipped.text,
-      ...(res.error ? { error: res.error } : {}),
-    });
-  } catch (e) {
-    onTimeout?.(isClientTimeout(e));
-    return fail(errorText(e));
-  }
 }
 
 /** True when the client budget fired against a connection-accepted daemon. */
