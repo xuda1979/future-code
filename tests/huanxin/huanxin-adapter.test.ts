@@ -1544,6 +1544,53 @@ test("write_file with empty content creates an empty file on the daemon shell", 
   );
 });
 
+test("write_file failure does not claim bytesWritten (honesty contract)", async () => {
+  // A failed write (non-zero exit) may have produced nothing or a partial file,
+  // so echoing the intended length as `bytesWritten` would falsely imply N bytes
+  // landed. It must be OMITTED on failure (shell path).
+  await withServer(
+    () => ({
+      health: async () => healthCanned,
+      exec: async () => ({ output: "base64: invalid input", commandStatus: 1, commandOk: false, envName: "ASI1" }),
+    }),
+    async (client) => {
+      const res: any = await client.callTool({
+        name: "write_file",
+        arguments: { env: "ASI1", path: "/root/ro/f", content: "data!" },
+      });
+      assert.notEqual(res.isError, true, "a command failure is a tool result, not a transport error");
+      const parsed = JSON.parse(res.content[0].text);
+      assert.equal(parsed.ok, false);
+      assert.equal(parsed.bytesWritten, undefined, "no bytesWritten claim on a failed write");
+      assert.ok(parsed.error !== undefined);
+    },
+    { kernelPool: null },
+  );
+});
+
+test("write_file failure on the kernel path does not claim bytesWritten", async () => {
+  await withServer(
+    () => ({
+      health: async () => saturatedHealth,
+      exec: async () => { throw new Error("daemon shell must not run while kernel answered"); },
+    }),
+    async (client) => {
+      const res: any = await client.callTool({
+        name: "write_file",
+        arguments: { env: "ASI1", path: "/root/ro/f", content: "data!" },
+      });
+      const parsed = JSON.parse(res.content[0].text);
+      assert.equal(parsed.ok, false);
+      assert.equal(parsed.bytesWritten, undefined, "no bytesWritten claim on a failed kernel write");
+    },
+    {
+      kernelPool: {
+        exec: async () => ({ ok: true, ms: 200, output: "OSError: read-only", result: "1" }),
+      },
+    },
+  );
+});
+
 test("write_file with a missing content argument is a parameter error, not a silent write", async () => {
   let daemonCalls = 0;
   await withServer(
