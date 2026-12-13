@@ -10,13 +10,16 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { DaemonClient, HuanxinClientError } from "../../adapters/huanxin/client.ts";
 import { ENVS, requireEnv, isEnvName, ENV_NAMES } from "../../adapters/huanxin/envs.ts";
 import {
+  buildCapturedCommand,
   buildShellCommand,
   buildCodeCommand,
   buildReadFileCommand,
   buildReadFileSizedCommand,
   buildReadFileChunkCommand,
   buildWriteFileCommand,
+  CAPTURE_CAP_BYTES,
   decodeBase64Payload,
+  parseCapturedOutput,
   parseSizedRead,
   shquote,
   dirname,
@@ -274,7 +277,7 @@ test("dispatch: run_shell wraps the command in the viewport-safe capture wrapper
       exec: async (command: string, waitMs: number) => {
         calls.push({ command, waitMs });
         // Sentinel: status 0, 6 bytes total, temp path — small output fits.
-        return { output: "hello\n\n__HXOUT__:0:6:/tmp/.hxout.abc", commandStatus: 0, commandOk: true };
+        return { output: "hello\n\n__HXOUT__:0:6:/tmp/.hxcap.abc", commandStatus: 0, commandOk: true };
       },
     }),
     async (client) => {
@@ -289,12 +292,45 @@ test("dispatch: run_shell wraps the command in the viewport-safe capture wrapper
       assert.ok(parsed.output.startsWith("hello\n"));
       // New contract: the raw command is wrapped by the capture wrapper that
       // tee's combined output to a temp file and emits a tail sentinel.
-      assert.match(calls[0].command, /^cd '\/tmp\/w' && __hx_o=\$\(mktemp /);
+      assert.match(calls[0].command, /^cd '\/tmp\/w' && \{ .*__hx_o=\$\(mktemp /);
       assert.ok(calls[0].command.includes("echo hi"));
       assert.ok(calls[0].command.includes("__HXOUT__:"));
       assert.equal(calls[0].waitMs, 120000); // default wait
     },
   );
+});
+
+test("commands: buildCapturedCommand emits VALID shell that runs + preserves status/head", () => {
+  // Guard the class of bug a substring assertion misses: the generated wrapper
+  // must actually parse and run. `bash -n` catches a syntax error (e.g. a
+  // missing statement separator after the detached GC subshell) that a
+  // startsWith/includes check sails right past.
+  const cmd = buildCapturedCommand("seq 1 400", { cwd: "/tmp" });
+  const check = spawnSync("bash", ["-n"], { input: cmd, encoding: "utf8" });
+  assert.equal(check.status, 0, `bash -n failed: ${check.stderr}`);
+
+  const run = spawnSync("bash", ["-c", cmd], { encoding: "utf8" });
+  const parsed = parseCapturedOutput(run.stdout);
+  assert.ok(parsed, "sentinel must be present in captured output");
+  assert.equal(parsed!.status, 0);
+  // 400 lines fit under the 8 MiB cap, so the file holds the FULL output with
+  // the head preserved (first line "1"); size is exact, not capped.
+  assert.equal(parsed!.output.split("\n")[0], "1");
+  assert.ok(parsed!.output.trimEnd().endsWith("400"));
+  assert.equal(parsed!.bytes, 1492, "authoritative size = real seq 1 400 byte count");
+  assert.ok(parsed!.bytes < CAPTURE_CAP_BYTES);
+});
+
+test("commands: buildCapturedCommand caps a >8MiB flood without killing the producer", () => {
+  // A runaway producer must not fill the shared training-disk /tmp. The stream
+  // is capped at CAPTURE_CAP_BYTES (head kept) while the rest drains to EOF, so
+  // the producer completes (status 0) rather than dying on SIGPIPE.
+  const cmd = buildCapturedCommand("head -c 12582912 /dev/zero | tr '\\0' x", {}, 1048576);
+  const run = spawnSync("bash", ["-c", cmd], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
+  const parsed = parseCapturedOutput(run.stdout);
+  assert.ok(parsed, "sentinel must be present");
+  assert.equal(parsed!.status, 0, "producer drained to EOF, not SIGPIPE-killed");
+  assert.equal(parsed!.bytes, 1048576, "file capped at the requested bound");
 });
 
 test("dispatch: run_shell flags truncation + outputPath when the viewport drops the head", async () => {

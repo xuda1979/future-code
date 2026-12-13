@@ -271,15 +271,24 @@ export function decodeBase64Payload(
 }
 
 /** Sentinel line emitted after a captured command's output. Carries the real
- * exit status, the authoritative total output size, and the temp-file path. */
+ * exit status, the captured (possibly capped) byte size, and the temp-file path. */
 const OUT_SENTINEL = "__HXOUT__";
+
+/**
+ * Upper bound on bytes written to the capture temp file per call. Bounds a
+ * runaway producer (`cat /dev/zero`, `yes`) that, on the shared training disk's
+ * /tmp, could otherwise fill the filesystem and kill long-running jobs. Real
+ * command output virtually always fits, so read_file recovers it in full; only
+ * a >8 MiB flood is capped (and honestly flagged `capped`).
+ */
+export const CAPTURE_CAP_BYTES = 8 * 1024 * 1024;
 
 /**
  * Build a command that runs `command` with its combined stdout+stderr captured
  * to a temp file, then cats that file and emits a tail sentinel line:
  *
- *   <tail of combined output>
- *   __HXOUT__:<exitStatus>:<totalBytes>:<tempPath>
+ *   <captured output, capped at CAPTURE_CAP_BYTES>
+ *   __HXOUT__:<exitStatus>:<capturedBytes>:<tempPath>
  *
  * Why: the daemon's in-page xterm capture reads only the visible viewport
  * (~4.6 KB, the TAIL), so a 400-line command silently returns only its last
@@ -289,10 +298,21 @@ const OUT_SENTINEL = "__HXOUT__";
  * it can mark truncated:true and let the model read the rest via read_file
  * instead of being handed silently-incomplete output.
  *
- * The sentinel carries the command's OWN exit status (printf reports 0), so
- * the caller reads status from the sentinel, not the daemon's commandStatus.
+ * Bounded + status-preserving: the produced stream flows through
+ * `head -c CAP` (keeps the FIRST CAP bytes on disk) into `cat >/dev/null`
+ * (drains the REST to EOF), so a runaway producer is NEVER killed by SIGPIPE
+ * mid-run (a training command must not die because its log is large). The
+ * producer's own exit status is captured to a side file BEFORE the pipeline
+ * swallows it, so the sentinel reports the real status, not the wrapper's 0.
+ * Stale captures (>1h) are GC'd opportunistically via a detached, fd-redirected
+ * find that never blocks or holds the shell.
  */
-export function buildCapturedCommand(command: string, opts: ShellScriptOptions = {}): string {
+export function buildCapturedCommand(
+  command: string,
+  opts: ShellScriptOptions = {},
+  capBytes = CAPTURE_CAP_BYTES,
+): string {
+  const cap = Math.max(1024, Math.floor(capBytes));
   const parts: string[] = [];
   if (opts.cwd !== undefined) parts.push(`cd ${shquote(opts.cwd)}`);
   if (opts.env) {
@@ -301,12 +321,20 @@ export function buildCapturedCommand(command: string, opts: ShellScriptOptions =
       parts.push(`export ${k}=${shquote(v)}`);
     }
   }
+  // Detached GC: double-forked subshell, all fds redirected, so it never holds
+  // the daemon shell open nor blocks the capture pipeline.
+  // The trailing `;` separates the detached subshell from the next command
+  // (a `&`-launched subshell is not itself a statement terminator).
+  const gc = `( find "\${TMPDIR:-/tmp}" -maxdepth 1 -name '.hxcap.*' -mmin +60 -type f -delete >/dev/null 2>&1 </dev/null & );`;
+  // Braces keep the internal `;` sequence from breaking the `&&` gating on
+  // cd/export; a cd failure short-circuits the whole capture block.
   parts.push(
-    `__hx_o=$(mktemp "\${TMPDIR:-/tmp}/.hxout.XXXXXX") && ` +
-      `bash -c ${shquote(command)} > "$__hx_o" 2>&1; __hx_s=$?; ` +
-      `__hx_n=$(wc -c < "$__hx_o" 2>/dev/null || echo 0); ` +
+    `{ ${gc} ` +
+      `__hx_o=$(mktemp "\${TMPDIR:-/tmp}/.hxcap.XXXXXX") && ` +
+      `{ bash -c ${shquote(command)} 2>&1; echo $? > "$__hx_o.st"; } | { head -c ${cap} > "$__hx_o"; cat >/dev/null; }; ` +
+      `__hx_s=$(cat "$__hx_o.st" 2>/dev/null); __hx_n=$(wc -c < "$__hx_o" 2>/dev/null | tr -d ' '); ` +
       `cat "$__hx_o"; ` +
-      `printf '\\n${OUT_SENTINEL}:%s:%s:%s\\n' "$__hx_s" "$__hx_n" "$__hx_o"`,
+      `printf '\\n${OUT_SENTINEL}:%s:%s:%s\\n' "$__hx_s" "$__hx_n" "$__hx_o"; }`,
   );
   return parts.join(" && ");
 }

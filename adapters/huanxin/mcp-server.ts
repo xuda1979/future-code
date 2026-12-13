@@ -30,6 +30,7 @@ import { DaemonSupervisor, defaultSupervisorDeps } from "./supervisor.ts";
 import {
   buildCapturedCommand,
   buildCodeCommand,
+  CAPTURE_CAP_BYTES,
   buildProgramViaKernelCode,
   buildReadFileChunkCommand,
   buildReadFileCommand,
@@ -125,18 +126,21 @@ function isClientTimeout(e: unknown): boolean {
 /**
  * Run a command in the env via the daemon's in-page xterm shell, but through
  * the viewport-safe capture wrapper (buildCapturedCommand): combined output is
- * tee'd to a temp file and a tail sentinel carries the real exit status, total
- * byte size and temp-file path. The xterm capture only sees the visible
- * viewport (~4.6 KB TAIL), so without this a long command silently loses its
- * head while reporting truncated:false (verified live on ASI2 2026-12-13).
+ * captured to a temp file (head-preserving, capped at CAPTURE_CAP_BYTES) and a
+ * tail sentinel carries the real exit status, captured byte size and temp-file
+ * path. The xterm capture only sees the visible viewport (~4.6 KB TAIL), so
+ * without this a long command silently loses its head while reporting
+ * truncated:false (verified live on ASI2 2026-12-13).
  *
- * When the sentinel reports more bytes than the captured body we now:
- *   - mark truncated:true,
- *   - include outputPath so the caller can read the full output via read_file,
- *   - surface the command's real exit status (not the wrapper's 0).
- * A missing sentinel (mktemp failed / capture dropped tail) degrades to the
- * old behavior but flags truncated:true so the model is never told the output
- * is complete when we cannot prove it.
+ * Semantics with the capped, head-preserving file:
+ *   - The file holds the FIRST `bytes` bytes of output (capped at the bound).
+ *   - `truncated:true` when the daemon viewport dropped part of the file — then
+ *     `outputPath` + `totalBytes` let the caller read the rest via read_file.
+ *   - `capped:true` when the file itself hit the bound (output flooded past
+ *     CAPTURE_CAP_BYTES); `outputPath` is still where that prefix lives.
+ * A missing sentinel (mktemp failed / capture dropped tail) degrades but flags
+ * truncated:true so the model is never told the output is complete when we
+ * cannot prove it.
  */
 async function runCapturedInEnv(
   client: DaemonLike,
@@ -165,16 +169,21 @@ async function runCapturedInEnv(
         ...(res.error ? { error: res.error } : {}),
       });
     }
-    // Body may itself be viewport-truncated; trust the authoritative byte count.
+    // The file holds `cap.bytes` bytes; the viewport capture may have handed us
+    // fewer (tail-only). Either the viewport clipped a complete file, or the
+    // file itself hit the bound — both mean the inline `output` is incomplete.
     const bodyBytes = Buffer.byteLength(body, "utf8");
-    const lost = cap.bytes > bodyBytes || clipped.truncated;
+    const capped = cap.bytes >= CAPTURE_CAP_BYTES;
+    const viewportLost = bodyBytes < cap.bytes || clipped.truncated;
+    const lost = viewportLost || capped;
     return ok({
       env: res.envName,
       ok: cap.status === 0,
       exitStatus: cap.status,
       durationMs: res.durationMs,
       truncated: lost,
-      ...(lost ? { outputPath: cap.path, totalBytes: cap.bytes } : {}),
+      ...(capped ? { capped: true } : {}),
+      ...(lost ? { outputPath: cap.path, totalBytes: cap.bytes } : { outputPath: cap.path }),
       output: clipped.text,
     });
   } catch (e) {
