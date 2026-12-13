@@ -715,6 +715,43 @@ test("dispatch: a down in-daemon kernel is latched so the next run_kernel skips 
   );
 });
 
+test("dispatch: a latched-down kernel path does NOT re-probe /health before the shell exec (no redundant admit)", async () => {
+  // run_kernel admits (one /health round-trip) at the top, then used to admit
+  // AGAIN just before the shell fallback. When path 2 is skipped (kernel
+  // latched down) nothing arms the saturation latch in between, so the second
+  // /health probe is pure latency. The shell fallback must run with ONE probe
+  // (the top admit), not two. Fleet-wide kernel-down + latched is the common
+  // steady state, so this extra round-trip was paid on every run_kernel.
+  const healthCalls: number[] = [];
+  let daemonKernelCalls = 0;
+  await withServer(
+    () => ({
+      health: async () => { healthCalls.push(1); return healthCanned; },
+      exec: async () => ({ output: "shell-ok\n", commandStatus: 0, commandOk: true }),
+      kernel: async () => {
+        daemonKernelCalls += 1;
+        throw new Error("daemon /kernel returned HTTP 500: kernel create http 503");
+      },
+    }),
+    async (client) => {
+      // Call 1: kernel throws (arms the down-latch), shell runs. Probe count is
+      // whatever the first call needs; we measure the SECOND (latched) call.
+      await client.callTool({ name: "run_kernel", arguments: { env: "ASI1", code: "print(1)" } });
+      assert.equal(daemonKernelCalls, 1);
+
+      const before = healthCalls.length;
+      const second: any = await client.callTool({ name: "run_kernel", arguments: { env: "ASI1", code: "print(2)" } });
+      assert.notEqual(second.isError, true);
+      assert.equal(JSON.parse(second.content[0].text).output, "shell-ok\n");
+      // Path 2 was skipped (latched) so the kernel was not re-invoked…
+      assert.equal(daemonKernelCalls, 1);
+      // …and the shell fallback ran with exactly ONE /health probe (the top
+      // admit), NOT a redundant second one.
+      assert.equal(healthCalls.length - before, 1, "latched kernel path must not double-probe /health");
+    },
+  );
+});
+
 test("dispatch: the in-daemon kernel latch EXPIRES and re-engages a recovered kernel (no permanent disable)", async () => {
   // Recovery-safety guard (the old breaker bug class: a down-latch that never
   // clears would keep the fast path dead after the backend heals). Set a tiny
