@@ -142,6 +142,22 @@ async function runCapturedInEnv(
         ...(res.error ? { error: res.error } : {}),
       });
     }
+    if (cap.path === "-") {
+      // Degraded path: mktemp failed, so the command ran directly to the
+      // viewport (no capture file). It still ran and its real status is known,
+      // but completeness cannot be proven and there is no file to read — never
+      // emit a bogus outputPath.
+      return ok({
+        env: res.envName,
+        ok: cap.status === 0,
+        exitStatus: cap.status,
+        durationMs: res.durationMs,
+        truncated: true,
+        truncatedUnknown: true,
+        output: clipped.text,
+        ...(res.error ? { error: res.error } : {}),
+      });
+    }
     // The file holds `cap.bytes` bytes; the viewport capture may have handed us
     // fewer (tail-only). Either the viewport clipped a complete file, or the
     // file itself hit the bound — both mean the inline `output` is incomplete.

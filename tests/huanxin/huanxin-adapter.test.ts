@@ -333,6 +333,41 @@ test("commands: buildCapturedCommand caps a >8MiB flood without killing the prod
   assert.equal(parsed!.bytes, 1048576, "file capped at the requested bound");
 });
 
+test("commands: buildCapturedCommand still RUNS the command when mktemp fails (broken /tmp)", () => {
+  // The wrapper is the ONLY daemon-shell path fleet-wide, so a broken/full/
+  // read-only /tmp must not silently skip the command. Degrade to running it
+  // directly, preserving the real exit status and emitting sentinel path "-".
+  const cmd = buildCapturedCommand("echo SHOULD_RUN; exit 5", {});
+  const run = spawnSync("bash", ["-c", cmd], {
+    encoding: "utf8",
+    env: { ...process.env, TMPDIR: "/nonexistent-dir-xyz" },
+  });
+  assert.ok(run.stdout.includes("SHOULD_RUN"), "command must still execute on broken /tmp");
+  const parsed = parseCapturedOutput(run.stdout);
+  assert.ok(parsed, "sentinel must still be emitted");
+  assert.equal(parsed!.status, 5, "real exit status preserved in the degraded path");
+  assert.equal(parsed!.path, "-", "degraded sentinel carries no bogus file path");
+});
+
+test("dispatch: run_shell maps the degraded (mktemp-failed) sentinel to truncatedUnknown, no outputPath", async () => {
+  await withServer(
+    () => ({
+      health: async () => healthCanned,
+      // mktemp failed on the daemon: command ran directly, sentinel path "-".
+      exec: async () => ({ output: "ran-directly\n\n__HXOUT__:0:0:-", commandStatus: 0, commandOk: true }),
+    }),
+    async (client) => {
+      const res: any = await client.callTool({ name: "run_shell", arguments: { env: "ASI1", command: "x" } });
+      const parsed = JSON.parse(res.content[0].text);
+      assert.equal(parsed.exitStatus, 0);
+      assert.equal(parsed.truncated, true);
+      assert.equal(parsed.truncatedUnknown, true);
+      assert.equal(parsed.outputPath, undefined, "no bogus outputPath in the degraded path");
+      assert.ok(parsed.output.startsWith("ran-directly"));
+    },
+  );
+});
+
 test("dispatch: run_shell flags truncation + outputPath when the viewport drops the head", async () => {
   await withServer(
     () => ({

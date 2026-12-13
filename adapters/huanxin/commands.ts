@@ -326,15 +326,30 @@ export function buildCapturedCommand(
   // The trailing `;` separates the detached subshell from the next command
   // (a `&`-launched subshell is not itself a statement terminator).
   const gc = `( find "\${TMPDIR:-/tmp}" -maxdepth 1 -name '.hxcap.*' -mmin +60 -type f -delete >/dev/null 2>&1 </dev/null & );`;
+  // Run the command with combined output; status is captured to a side file.
+  const runCmd = `bash -c ${shquote(command)} 2>&1`;
   // Braces keep the internal `;` sequence from breaking the `&&` gating on
   // cd/export; a cd failure short-circuits the whole capture block.
+  //
+  // DEGRADE GRACEFULLY when mktemp fails (unwritable/full/read-only /tmp): the
+  // command MUST still run — this wrapper is the only daemon-shell path, so a
+  // `/tmp` problem must not skip the command. In that branch we run it directly
+  // and emit a sentinel with path `-`, which the caller maps to
+  // truncated:true/truncatedUnknown (it cannot prove completeness without a
+  // file). Without this, the earlier `mktemp && …` shape silently swallowed
+  // every command on a broken /tmp while reporting exit 0.
   parts.push(
     `{ ${gc} ` +
-      `__hx_o=$(mktemp "\${TMPDIR:-/tmp}/.hxcap.XXXXXX") && ` +
-      `{ bash -c ${shquote(command)} 2>&1; echo $? > "$__hx_o.st"; } | { head -c ${cap} > "$__hx_o"; cat >/dev/null; }; ` +
+      `__hx_o=$(mktemp "\${TMPDIR:-/tmp}/.hxcap.XXXXXX" 2>/dev/null); ` +
+      `if [ -n "$__hx_o" ] && [ -f "$__hx_o" ]; then ` +
+      `{ { ${runCmd}; echo $? > "$__hx_o.st"; } | { head -c ${cap} > "$__hx_o"; cat >/dev/null; }; }; ` +
       `__hx_s=$(cat "$__hx_o.st" 2>/dev/null); rm -f "$__hx_o.st" 2>/dev/null; __hx_n=$(wc -c < "$__hx_o" 2>/dev/null | tr -d ' '); ` +
       `cat "$__hx_o"; ` +
-      `printf '\\n${OUT_SENTINEL}:%s:%s:%s\\n' "$__hx_s" "$__hx_n" "$__hx_o"; }`,
+      `printf '\\n${OUT_SENTINEL}:%s:%s:%s\\n' "$__hx_s" "$__hx_n" "$__hx_o"; ` +
+      `else ` +
+      `${runCmd}; __hx_s=$?; ` +
+      `printf '\\n${OUT_SENTINEL}:%s:%s:%s\\n' "$__hx_s" 0 -; ` +
+      `fi; }`,
   );
   return parts.join(" && ");
 }
