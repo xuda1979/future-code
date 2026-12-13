@@ -4,7 +4,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripTypeScriptTypes } from 'node:module';
-import { decideAutoGoalContinuation, enableAutoGoal, pauseAutoGoal, readAutoGoal, recordGoalSteering } from '../../src/commands/goal/auto.ts';
+import { decideAutoGoalContinuation, enableAutoGoal, parkActiveAutoGoal, pauseAutoGoal, readAutoGoal, recordGoalSteering } from '../../src/commands/goal/auto.ts';
+import { hasVisibleAssistantText, shouldRecoverSilentResponse, modelApiFailureReason } from '../../src/utils/responseLiveness.ts';
 import { hasAutonomyQuestionRejection } from '../../src/query/autonomyQuestions.ts';
 import { GoalFailureEvidence } from '../../src/query/goalFailureEvidence.ts';
 import { AUTONOMY_QUESTION_REDIRECT_MARKER } from '../../src/harness/autonomyPolicy.ts';
@@ -440,4 +441,126 @@ test('an old in-flight failure cannot authenticate a later objective or steering
   assert.equal(run.result.reason, 'test-observed-continuation');
   assert.deepEqual(evidence.forGoal(readAutoGoal(cwd)), []);
   assert.equal(readAutoGoal(cwd)?.state, 'ACTIVE');
+}));
+
+// Execute the production API-error terminal + durable-goal decision region
+// verbatim: from the noUsableResponse computation through the goal-continuation
+// decision. This is the region that decides whether a transient provider error
+// terminally parks a continuous /loop goal. Observed live (2026-12-13): a
+// single API 400 quota error permanently paused an autonomous loop, which then
+// emitted "Paused per host directive … Say the word to resume" and sat idle.
+const apiRegionStart = source.indexOf('      const noUsableResponse = activeGoal &&');
+const apiRegionEnd = source.indexOf('\n    }\n\n    let shouldPreventContinuation', apiRegionStart);
+assert.ok(apiRegionStart > 0 && apiRegionEnd > apiRegionStart);
+const apiBody = source.slice(apiRegionStart, apiRegionEnd);
+const apiCompiled = stripTypeScriptTypes([
+  'async function* executeApiErrorRegion(ctx: any) {',
+  'const {activeGoal,goalOutputLimit,lastMessage,hasVisibleAssistantText,assistantMessages,messagesForQuery,',
+  ' shouldRecoverSilentResponse,toolUseBlocks,silentResponseRecoveryCount,logEvent,queryChainIdForAnalytics,',
+  ' queryTracking,createUserMessage,createAssistantAPIErrorMessage,toolUseContext,tracking,',
+  ' hasAttemptedReactiveCompact,turnCount,executeStopFailureHooks,modelApiFailureReason,parkGoal,',
+  ' createSystemMessage,handleStopHooks,systemPrompt,userContext,systemContext,querySource,stopHookActive,',
+  ' goalYieldsToQueue,hasMainThreadQueuedCommand,getCommandQueueSnapshot,mainGoalThread,readAutoGoal,maxTurns,',
+  ' autoGoalPolicy,decideAutoGoalContinuation,activity,maxOutputTokensRecoveryCount,maxOutputTokensOverride,',
+  ' pendingToolUseSummary,fallbackModel,currentModel,stripSignatureBlocks,permissionMode,',
+  ' unattendedContinuationForHandoff,feature,budgetTracker,getCurrentTurnTokenBudget,getTurnOutputTokens,',
+  ' checkTokenBudget,incrementBudgetContinuationCount,logForDebugging,goalFailureEvidence} = ctx;',
+  'let {goalToolActivity,autonomyRecoveryModelChanged,unattendedHandoffCorrections} = ctx, goalRecoveryDelay = 0;',
+  'let state;',
+  'for (let iteration=0; iteration<1; iteration++) {',
+  apiBody,
+  '}',
+  'return {reason:"test-observed-continuation",state,goalRecoveryDelay};',
+  '}',
+].join('\n'), { mode: 'strip' });
+const executeApiErrorRegion = new Function(apiCompiled + '\nreturn executeApiErrorRegion;')();
+
+async function flowApi(extra: Record<string, unknown> = {}) {
+  const parkCalls: string[] = [];
+  let stopFailureHookCalls = 0;
+  const apiError: any = { type: 'assistant', isApiErrorMessage: true, message: { content: [
+    { type: 'text', text: 'API Error: 400 {"error":{"message":"请求参数错误/额度耗尽"}}' },
+  ] } };
+  const ctx: Record<string, unknown> = {
+    mainGoalThread: true, maxTurns: undefined, autoGoalPolicy: 'stable host policy',
+    activeGoal: true, goalOutputLimit: false, lastMessage: apiError,
+    assistantMessages: [apiError], messagesForQuery: [{ type: 'user', message: { content: 'human loop request' } }],
+    hasVisibleAssistantText, shouldRecoverSilentResponse: () => false, toolUseBlocks: [],
+    silentResponseRecoveryCount: 0, logEvent: () => {}, queryChainIdForAnalytics: 'test-chain',
+    queryTracking: { depth: 1 },
+    createUserMessage: (value: any) => ({ type: 'user', ...value, message: { content: value.content } }),
+    createAssistantAPIErrorMessage: (value: any) => ({ type: 'assistant', isApiErrorMessage: true, ...value }),
+    toolUseContext: { options: { mainLoopModel: 'primary-model' } }, tracking: undefined,
+    hasAttemptedReactiveCompact: false, turnCount: 1,
+    executeStopFailureHooks: () => { stopFailureHookCalls++; },
+    modelApiFailureReason,
+    parkGoal: (reason: string) => { parkCalls.push(reason); return parkActiveAutoGoal(reason); },
+    createSystemMessage: (content: string) => ({ type: 'system', content }),
+    handleStopHooks: () => { throw new Error('stop hooks must be skipped on an API-error goal turn'); },
+    systemPrompt: [], userContext: {}, systemContext: {}, querySource: 'repl_main_thread',
+    stopHookActive: undefined, goalYieldsToQueue: true,
+    hasMainThreadQueuedCommand: () => false, getCommandQueueSnapshot: () => [],
+    readAutoGoal, decideAutoGoalContinuation, activity: () => {},
+    maxOutputTokensRecoveryCount: 0, maxOutputTokensOverride: undefined, pendingToolUseSummary: undefined,
+    fallbackModel: undefined, currentModel: 'primary-model', stripSignatureBlocks,
+    permissionMode: 'default', unattendedContinuationForHandoff,
+    feature: (name: string) => name !== 'TOKEN_BUDGET', budgetTracker: {},
+    getCurrentTurnTokenBudget: () => 100, getTurnOutputTokens: () => 1,
+    checkTokenBudget: () => { throw new Error('optional budget must not run for a goal continuation'); },
+    incrementBudgetContinuationCount: () => {}, logForDebugging: () => {},
+    goalFailureEvidence: new GoalFailureEvidence(),
+    goalToolActivity: false, autonomyRecoveryModelChanged: false, unattendedHandoffCorrections: 0,
+    ...extra,
+  };
+  const generator = executeApiErrorRegion(ctx), emitted: any[] = [];
+  for (;;) {
+    const item = await generator.next();
+    if (item.done) return { result: item.value, emitted, parkCalls, stopFailureHookCalls };
+    emitted.push(item.value);
+  }
+}
+
+test('a transient provider error on an active loop goal continues with bounded recovery instead of parking', () => fixture(async cwd => {
+  enableAutoGoal('/loop keep monitoring the RSI branch for bugs and slowness', cwd);
+  const run = await flowApi();
+  assert.equal(run.result.reason, 'test-observed-continuation');
+  assert.deepEqual(run.parkCalls, [], 'a transient API error must not terminally park an active loop goal');
+  assert.equal(run.stopFailureHookCalls, 1, 'failure hooks still observe the provider error');
+  assert.equal(readAutoGoal(cwd)?.state, 'ACTIVE');
+  assert.equal(readAutoGoal(cwd)?.totalContinuations, 1);
+  const instruction = run.result.state.messages.at(-1).content;
+  assert.match(instruction, /Host-driven autonomous goal continuation 1/);
+  assert.match(instruction, /no usable result/);
+  assert.match(instruction, /End-turn is not completion/);
+}));
+
+test('repeated transient provider failures back off without ever parking the loop goal', () => fixture(async cwd => {
+  enableAutoGoal('/loop keep monitoring the RSI branch for bugs and slowness', cwd);
+  const delays: number[] = [];
+  for (let i = 0; i < 5; i++) {
+    const run = await flowApi();
+    assert.equal(run.result.reason, 'test-observed-continuation');
+    assert.deepEqual(run.parkCalls, []);
+    assert.equal(readAutoGoal(cwd)?.state, 'ACTIVE');
+    delays.push(run.result.goalRecoveryDelay);
+  }
+  assert.deepEqual(delays, [0, 0, 0, 1000, 2000]);
+  assert.equal(readAutoGoal(cwd)?.totalContinuations, 5);
+}));
+
+test('without an active goal a provider failure still ends the turn with the model_error receipt', () => fixture(async cwd => {
+  const run = await flowApi({ activeGoal: false });
+  assert.equal(run.result.reason, 'model_error');
+  assert.deepEqual(run.parkCalls, ['Model API failure after automatic recovery: ' +
+    'API Error: 400 {"error":{"message":"请求参数错误/额度耗尽"}}']);
+  assert.equal(readAutoGoal(cwd), null);
+}));
+
+test('an operator-paused goal is not revived by a provider-failure turn', () => fixture(async cwd => {
+  enableAutoGoal('/loop keep monitoring the RSI branch for bugs and slowness', cwd);
+  pauseAutoGoal(cwd, 'Paused by operator');
+  const run = await flowApi({ activeGoal: false });
+  assert.equal(run.result.reason, 'model_error');
+  assert.equal(readAutoGoal(cwd)?.state, 'PAUSED');
+  assert.match(readAutoGoal(cwd)!.reason!, /Paused by operator/);
 }));

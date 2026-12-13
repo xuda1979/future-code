@@ -1633,8 +1633,10 @@ async function* queryLoop(
         if (!goalOutputLimit) yield lastMessage
       }
 
+      // A yielded API error is a no-usable-response turn for an active goal:
+      // stop hooks are skipped and the bounded goal recovery sees the failure.
       const noUsableResponse = activeGoal && (goalOutputLimit ||
-        !lastMessage?.isApiErrorMessage && !hasVisibleAssistantText(assistantMessages))
+        lastMessage?.isApiErrorMessage === true || !hasVisibleAssistantText(assistantMessages))
       if (!activeGoal && shouldRecoverSilentResponse(
         messagesForQuery,
         assistantMessages,
@@ -1683,12 +1685,20 @@ async function* queryLoop(
       // prompt-too-long, auth failure, etc.). The model never produced a
       // real response — hooks evaluating it create a death spiral:
       // error → hook blocking → retry → error → …
+      // An ACTIVE durable goal must not terminally park here: a transient
+      // provider error would permanently pause a continuous loop (observed
+      // as "Paused per host directive / say the word to resume"). The turn
+      // falls through to the bounded goal-continuation decision instead
+      // (retries → backoff → fallback model); stop hooks stay skipped
+      // because noUsableResponse covers this error turn.
       if (lastMessage?.isApiErrorMessage && !goalOutputLimit) {
         void executeStopFailureHooks(lastMessage, toolUseContext)
-        const reason = modelApiFailureReason(lastMessage)
-        const blocked = parkGoal(reason)
-        if (blocked) yield createSystemMessage('Autonomous goal blocked: ' + blocked, 'warning')
-        return { reason: 'model_error', error: new Error(reason) }
+        if (!activeGoal) {
+          const reason = modelApiFailureReason(lastMessage)
+          const blocked = parkGoal(reason)
+          if (blocked) yield createSystemMessage('Autonomous goal blocked: ' + blocked, 'warning')
+          return { reason: 'model_error', error: new Error(reason) }
+        }
       }
 
       activity({ kind: 'phase', phase: 'stop-hooks' })
