@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import { request } from "node:http";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -405,6 +405,56 @@ test("commands: buildCapturedCommand still RUNS the command when mktemp fails (b
   assert.ok(parsed, "sentinel must still be emitted");
   assert.equal(parsed!.status, 5, "real exit status preserved in the degraded path");
   assert.equal(parsed!.path, "-", "degraded sentinel carries no bogus file path");
+});
+
+test("commands: buildCapturedCommand returns promptly on a detached bg-launch (no pipe-EOF hang)", async () => {
+  // Regression: the wrapper is the ONLY daemon-shell path, whose shell is a
+  // SINGLE global mutex. A command that leaves a detached background child —
+  // `cd X && nohup job & disown` (the training-launch pattern) — backgrounds
+  // the whole `cd … && job` list, so that subshell inherits fd1=pipe and holds
+  // the write-end for the JOB's whole lifetime. The old blocking pipeline
+  // `{ …; } | { head -c CAP > f; cat; }` then never saw EOF, kept the serial
+  // shell busy until the job exited (hours), and every later call timed out at
+  // waitMs+30s. The wrapper must instead signal completion via the foreground
+  // command's status side-file, so the shell frees immediately (observed live:
+  // 40s+ hang -> ~250ms) while the straggler drains detached. The eager
+  // consumer must still capture the foreground output BEFORE the straggler
+  // exits (plain `head` block-buffered to an empty file here — proven on the
+  // real GNU-coreutils daemon, hence the perl/stdbuf eager reader).
+  const cmd = buildCapturedCommand(
+    "cd /tmp && nohup sleep 30 >/dev/null 2>&1 & disown; echo LAUNCHED_OK",
+  );
+  const check = spawnSync("bash", ["-n"], { input: cmd, encoding: "utf8" });
+  assert.equal(check.status, 0, `bash -n failed: ${check.stderr}`);
+
+  const t0 = Date.now();
+  const run = await new Promise<{ stdout: string; elapsed: number; timedOut: boolean }>((resolve) => {
+    const p = spawn("bash", ["-c", cmd]);
+    let stdout = "";
+    p.stdout.on("data", (d) => (stdout += d));
+    p.stderr.on("data", (d) => (stdout += d));
+    // The straggler (sleep 30) must NOT gate this: if the wrapper hangs, this
+    // 8s guard fires and the test fails loudly. Cleanup kills the straggler.
+    const guard = setTimeout(() => {
+      p.kill("SIGKILL");
+      resolve({ stdout, elapsed: Date.now() - t0, timedOut: true });
+    }, 8000);
+    p.on("close", () => {
+      clearTimeout(guard);
+      resolve({ stdout, elapsed: Date.now() - t0, timedOut: false });
+    });
+  });
+  spawnSync("pkill", ["-f", "sleep 30"], { encoding: "utf8" });
+
+  assert.equal(run.timedOut, false, "wrapper must not block on the detached straggler");
+  assert.ok(run.elapsed < 5000, `must free promptly, took ${run.elapsed}ms (old bug: >40000ms)`);
+  const parsed = parseCapturedOutput(run.stdout);
+  assert.ok(parsed, "sentinel must be present even with a live straggler");
+  assert.equal(parsed!.status, 0, "foreground exit status preserved");
+  assert.ok(
+    parsed!.output.includes("LAUNCHED_OK"),
+    `foreground output captured eagerly (not empty while straggler holds the pipe): ${JSON.stringify(parsed!.output)}`,
+  );
 });
 
 test("dispatch: run_shell maps the degraded (mktemp-failed) sentinel to truncatedUnknown, no outputPath", async () => {
