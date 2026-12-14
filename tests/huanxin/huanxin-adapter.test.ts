@@ -74,12 +74,13 @@ function fakeDaemon(): { server: Server; port: () => number; close: () => Promis
   };
 }
 
-test("env registry: ASI1/2/3/4 exposed, ids/ports match the daemon table", () => {
-  assert.deepEqual([...ENV_NAMES].sort(), ["ASI1", "ASI2", "ASI3", "ASI4"]);
+test("env registry: ASI1/2/3/4/5 exposed, ids/ports match the daemon table", () => {
+  assert.deepEqual([...ENV_NAMES].sort(), ["ASI1", "ASI2", "ASI3", "ASI4", "ASI5"]);
   assert.equal(ENVS.ASI1.port, 20646);
   assert.equal(ENVS.ASI2.port, 19004);
   assert.equal(ENVS.ASI3.port, 20653);
   assert.equal(ENVS.ASI4.port, 20654);
+  assert.equal(ENVS.ASI5.port, 20655);
   assert.ok(isEnvName("ASI2"));
   assert.ok(isEnvName("ASI4"));
   assert.ok(!isEnvName("AI"));
@@ -99,10 +100,20 @@ test("command builders quote exactly once and are POSIX-safe", () => {
   const cmd = buildShellCommand("echo hi; rm -rf /", { cwd: "/tmp/x" });
   assert.ok(cmd.startsWith("cd '/tmp/x' && bash -c "));
   assert.ok(cmd.includes("echo hi; rm -rf /")); // literal, quoted by bash -c '...'
-  // code is fed over a quoted heredoc => no expansion
+  // code is delivered as a SINGLE-LINE base64 blob decoded into a temp file —
+  // never a multi-line heredoc. A heredoc typed over the in-page xterm can lose
+  // its closing delimiter and leave the interactive shell parked at a `>`
+  // continuation prompt forever (the ASI3 permanent-jam class). A single line
+  // has no continuation state, so it can never wedge the shell.
   const code = buildCodeCommand("print('$HOME')", "python3");
-  assert.ok(code.startsWith("python3 - <<'__FUTURE_CODE_PROGRAM__'"));
-  assert.ok(code.trimEnd().endsWith("__FUTURE_CODE_PROGRAM__"));
+  assert.equal((code.match(/\n/g) || []).length, 0, "must be one physical line");
+  assert.ok(code.includes("| base64 -d > "));
+  assert.ok(code.includes(`python3 "$__fc_tmp"`));
+  assert.ok(code.includes("( exit ${__fc_rc:-1} )"));
+  // the program body survives round-trip through base64 (no shell expansion)
+  const m = code.match(/printf %s '([A-Za-z0-9+/=]+)'/);
+  assert.ok(m, "base64 payload present");
+  assert.equal(Buffer.from(m![1], "base64").toString("utf8"), "print('$HOME')");
   // write uses base64 decode to a quoted path
   const w = buildWriteFileCommand("/root/a b/c.txt", "aGk=");
   assert.ok(w.includes("| base64 -d > '/root/a b/c.txt'"));
@@ -286,7 +297,7 @@ test("dispatch: list_environments mixes reachable and unreachable rows", async (
       const res: any = await client.callTool({ name: "list_environments", arguments: {} });
       assert.notEqual(res.isError, true);
       const parsed = JSON.parse(res.content[0].text);
-      assert.equal(parsed.environments.length, 4);
+      assert.equal(parsed.environments.length, 5);
       const asi1 = parsed.environments.find((r: any) => r.name === "ASI1");
       assert.equal(asi1.reachable, true);
       assert.equal(asi1.ready, true);
@@ -1642,19 +1653,24 @@ test("write_file with a missing content argument is a parameter error, not a sil
   );
 });
 
-test("buildCodeCommand heredoc delimiter cannot appear in user program text", () => {
-  // A program containing the literal delimiter line terminates the heredoc
-  // early: the shell feeds python only the prefix and executes the tail as
-  // the WRONG language (shell instead of python/node). The builder must pick
-  // a delimiter the program cannot emit. The hostile program is valid python
-  // throughout (it defines the name first) so the only failure mode is the
-  // heredoc break itself.
+test("buildCodeCommand: hostile program text cannot break out of the single-line payload", () => {
+  // The old heredoc form let a program containing the literal delimiter line
+  // terminate early: the shell fed python only the prefix and ran the tail as
+  // the WRONG language. The builder is now a single-line base64 blob, so the
+  // program body is opaque — no delimiter can appear in, or be emitted from,
+  // it, and there is no continuation state to break out of. The hostile
+  // program below is valid python throughout (it defines the name first) so
+  // the only failure mode would be an encoding break.
   const hostile =
-    '__FUTURE_CODE_PROGRAM__ = 1\nprint("setup")\n__FUTURE_CODE_PROGRAM__\nprint("tail")\nraise SystemExit(3)';
+    "__FUTURE_CODE_PROGRAM__ = 1\nprint('setup')\n__FUTURE_CODE_PROGRAM__\nprint('tail')\nraise SystemExit(3)";
   const cmd = buildCodeCommand(hostile, "python3");
-  const delim = cmd.match(/^(\w+) - <<'([^']+)'/m)?.[2] ?? "";
-  assert.ok(delim.length > 0, "heredoc delimiter must be detectable");
-  assert.ok(!hostile.includes(delim), `delimiter ${JSON.stringify(delim)} must not appear in the program body`);
+  // Single physical line, no heredoc continuation markers of any kind.
+  assert.equal((cmd.match(/\n/g) || []).length, 0, "must be one physical line");
+  assert.ok(!cmd.includes("<<'"), "must not use a heredoc");
+  // The decoded payload is byte-identical to the (literal-delimiter) program.
+  const m = cmd.match(/printf %s '([A-Za-z0-9+/=]+)'/);
+  assert.ok(m, "base64 payload present");
+  assert.equal(Buffer.from(m![1], "base64").toString("utf8"), hostile);
   // Round-trip through a real POSIX shell: python must see the whole program.
   if (process.platform !== "win32") {
     const r = spawnSync("bash", ["-c", cmd], { encoding: "utf8", timeout: 15_000 });

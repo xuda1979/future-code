@@ -223,7 +223,11 @@ const TOOLS = [
   {
     name: "run_shell",
     description:
-      "Run a shell command in the environment's interactive shell and return output + exit status.",
+      "Run a shell command in the environment's interactive shell and return output + exit status. " +
+      "Background processes MUST redirect stdout+stderr, e.g. `cmd >log 2>&1 &` or `cmd >/dev/null 2>&1 &`: " +
+      "an unredirected `cmd &` keeps the output-capture pipe open after the command returns, so this call " +
+      "(and the single-threaded env shell) blocks until that background process exits — potentially for hours " +
+      "for a long-running job. Launch long jobs detached-and-redirected the same way (`nohup cmd >log 2>&1 &`).",
     inputSchema: {
       type: "object",
       properties: {

@@ -52,20 +52,39 @@ export function buildShellCommand(command: string, opts: ShellScriptOptions = {}
 }
 
 /**
- * Build a command that runs `code` with the given interpreter over stdin,
- * so the code never has to be shell-quoted or written to a temp file.
+ * Build a command that runs `code` with the given interpreter.
  * Supported: python3, node, bash.
+ *
+ * C-107xx (2026-12-14, ASI3 permanent-jam root fix): the payload is delivered
+ * as a SINGLE-LINE base64 blob decoded into a temp file, NOT a multi-line
+ * heredoc. The old `${bin} - <<'DELIM'\n…\nDELIM` form wedged the Huanxin
+ * train-dev shell permanently: over the in-page xterm transport a command is
+ * typed as literal lines, so any lost/split/clipped closing-delimiter line
+ * left the interactive shell sitting at a `>` heredoc-continuation prompt
+ * waiting on stdin forever. Every later command then queued behind it
+ * (pendingRequestCount pinned at cap, lastCommandCompletedAt=null), the
+ * container PTY went idle, the platform dropped the websocket (已断开), and a
+ * local daemon restart just re-attached to the same broken server-side PTY.
+ * A single line has no continuation state, so it can never wedge the shell;
+ * the code is base64 (no shell expansion, no quoting pitfalls), and the exit
+ * status is the interpreter's. A subshell `( exit $rc )` returns that status
+ * WITHOUT terminating the interactive shell if this ever runs at a live
+ * prompt. Cleanup is best-effort and never alters the reported status.
  */
 export function buildCodeCommand(code: string, interpreter: "python3" | "node" | "bash"): string {
   if (typeof code !== "string" || code.length === 0) throw new Error("code is empty");
   const bin = interpreter === "python3" ? "python3" : interpreter === "node" ? "node" : "bash";
-  // Heredoc quoted delimiter => no shell expansion inside the program body.
-  // The delimiter must be a line the program cannot contain: a fixed one lets
-  // a program that embeds the literal terminate the heredoc early and run the
-  // remaining lines as the WRONG language (shell instead of python/node).
-  let delim = "__FUTURE_CODE_PROGRAM__";
-  while (code.includes(delim)) delim += "_";
-  return `${bin} - <<'${delim}'\n${code}\n${delim}`;
+  // base64 keeps the whole program on one physical line. GNU and BSD/macOS
+  // base64 both accept `-d`; the box (Ascend Linux) has GNU coreutils.
+  const b64 = Buffer.from(code, "utf8").toString("base64");
+  const tmp = `"${"${TMPDIR:-/tmp}"}/__fc_prog.$$.${Date.now().toString(36)}"`;
+  return [
+    `__fc_tmp=${tmp}`,
+    `printf %s ${shquote(b64)} | base64 -d > "$__fc_tmp"`,
+    `{ ${bin} "$__fc_tmp"; __fc_rc=$?; }`,
+    `rm -f "$__fc_tmp" 2>/dev/null`,
+    `( exit \${__fc_rc:-1} )`,
+  ].join(" && ");
 }
 
 /**
