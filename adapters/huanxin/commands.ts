@@ -389,11 +389,47 @@ export function buildCapturedCommand(
   // truncated:true/truncatedUnknown (it cannot prove completeness without a
   // file). Without this, the earlier `mktemp && …` shape silently swallowed
   // every command on a broken /tmp while reporting exit 0.
+  // Consumer that reads stdin and writes AT MOST `cap` bytes to stdout, then we
+  // drain the rest to EOF. It MUST flush each chunk eagerly (not block-buffer):
+  // when the producer leaves a detached straggler holding the pipe write-end,
+  // EOF never arrives, so a block-buffered `head` would hold the foreground
+  // bytes in its stdio buffer and we'd read back an empty capture (proven live:
+  // plain `head -c` returns 0 bytes until the straggler exits, while eager
+  // consumers return the foreground bytes immediately). `perl sysread/syswrite`
+  // is unbuffered and cap-exact on BOTH the Linux daemon (GNU coreutils 8.32)
+  // and the macOS host; `stdbuf -o0 head` is the eager fallback where stdbuf
+  // exists; plain `head` is the last resort (correct only without a straggler).
+  const reader = `binmode(STDIN);binmode(STDOUT);$|=1;my $c=${cap};my $n=0;while((my $r=sysread(STDIN,my $b,65536))>0){my $w=$b;if($n+length($w)>$c){$w=substr($w,0,$c-$n)}$n+=length($w);syswrite(STDOUT,$w);last if $n>=$c}`;
   parts.push(
     `{ ${gc} ` +
       `__hx_o=$(mktemp "\${TMPDIR:-/tmp}/.hxcap.XXXXXX" 2>/dev/null); ` +
       `if [ -n "$__hx_o" ] && [ -f "$__hx_o" ]; then ` +
-      `{ { ${runCmd}; echo $? > "$__hx_o.st"; } | { head -c ${cap} > "$__hx_o"; cat >/dev/null; }; }; ` +
+      // Choose the eager, cap-respecting consumer (see `reader` rationale).
+      `__hx_cap() { head -c ${cap}; }; ` +
+      `if command -v perl >/dev/null 2>&1; then __hx_cap() { perl -e ${shquote(reader)} 2>/dev/null; }; ` +
+      `elif command -v stdbuf >/dev/null 2>&1; then __hx_cap() { stdbuf -o0 head -c ${cap}; }; fi; ` +
+      // Run the producer→capper pipeline DETACHED off the tty and signal
+      // completion via the status side-file, NOT via pipe EOF. Rationale: a
+      // command that leaves a detached background child (`cd X && job & disown`
+      // — the training-launch pattern) backgrounds the whole `cd … && job`
+      // LIST, so that subshell inherits fd1=pipe and holds the write-end for the
+      // job's lifetime; the pipeline then never sees EOF and the OLD blocking
+      // form kept the daemon's SINGLE serial shell `busy` until the job exited
+      // (hours → every later call starves and times out at waitMs+30s). The
+      // producer writes `$__hx_o.st` the instant the FOREGROUND command exits,
+      // so we free the shell then; the straggler keeps draining harmlessly into
+      // the detached (eager-flushing) pipeline and is GC'd. The eager consumer
+      // already flushed the foreground bytes to disk by the time `.st` appears.
+      `( { { ${runCmd}; echo $? > "$__hx_o.st"; } | { __hx_cap > "$__hx_o"; cat >/dev/null; }; } >/dev/null 2>&1 </dev/null & ); ` +
+      // Wait for the FOREGROUND command to finish. Long foreground commands
+      // legitimately keep the shell busy here (same as waiting on them
+      // directly); `echo $?` always writes `.st` when the command exits (even
+      // on a non-zero status), and the daemon's own waitMs is the outer bound.
+      `__hx_i=0; while [ ! -f "$__hx_o.st" ] && [ $__hx_i -lt 60000 ]; do sleep 0.05; __hx_i=$(( __hx_i + 1 )); done; ` +
+      // Short settle + size-stability poll guards the final write without ever
+      // breaking on the first sample (which could race ahead of the capper's
+      // first write and read 0).
+      `sleep 0.1; __hx_p=0; __hx_a=x; while [ $__hx_p -lt 20 ]; do __hx_b=$(wc -c < "$__hx_o" 2>/dev/null | tr -d ' '); if [ "$__hx_a" = "$__hx_b" ]; then break; fi; __hx_a=$__hx_b; __hx_p=$(( __hx_p + 1 )); sleep 0.05; done; ` +
       `__hx_s=$(cat "$__hx_o.st" 2>/dev/null); rm -f "$__hx_o.st" 2>/dev/null; __hx_n=$(wc -c < "$__hx_o" 2>/dev/null | tr -d ' '); ` +
       // Push only the TAIL to the xterm: the daemon captures the visible
       // viewport (last few KB), and read_file recovers the FULL output from
