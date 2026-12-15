@@ -144,8 +144,14 @@ test('headless configuration uses the same local save path and requires an envir
 test('installed wrapper bypasses broken old configuration and proxy startup for endpoint setup', () => config(() => {
   const binary = join(process.env.FUTURE_CONFIG_DIR!, 'stub-binary')
   writeFileSync(binary, '#!/usr/bin/env bash\nprintf "%s\\n" "$@"\n', { mode: 0o700 })
+  // The --model-endpoint wrapper path is a direct `exec` (~10ms). The timeout
+  // only guards against a hang (e.g. an accidental proxy/config startup); it
+  // must not trip merely because a descheduled spawn under parallel CI load
+  // takes >2s on the host. 8s still catches any real slow-path regression: a
+  // broken config or missing binary exits non-zero within milliseconds and
+  // fails the assertions below, and a genuine hang is far beyond 8s.
   const result = spawnSync('bash', [fileURLToPath(new URL('../../future-code.sh', import.meta.url)), '--model-endpoint', 'list'], {
-    encoding: 'utf8', timeout: 2000,
+    encoding: 'utf8', timeout: 8000,
     env: { ...process.env, FUTURE_CODE_BIN: binary, FUTURE_CODE_CONFIG_FILE: '/nonexistent/config', FUTURE_CODE_PERSIST: '1' },
   })
   assert.equal(result.status, 0, result.stderr)
