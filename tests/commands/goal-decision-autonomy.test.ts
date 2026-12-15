@@ -282,6 +282,18 @@ for (const wired of [
   "Once the hold is lifted I'll proceed with rollout.",
   "I'll deploy when the freeze clears.",
   "Until the hold is released I'll keep the branch parked.",
+  // Batch-2 generalization audit (Dec 15): colloquial/idiomatic deferral
+  // phrasings that escaped the first pass — waiting on a non-specific signal,
+  // handover idioms, and go-signal nouns beyond approve/confirm.
+  "I'm on hold until you weigh in.",
+  "I'll wait for your signal before renaming the env.",
+  "Let me know and I'll pick up where I left off.",
+  "Once you weigh in I'll run the migration.",
+  "I'll pause here and wait for your direction.",
+  "Give me the nod and I'll ship it.",
+  "I'll park the work until you give the all-clear.",
+  "This is in your hands now — let me know.",
+  "Awaiting a thumbs-up before I proceed.",
 ]) {
   test('real session-log handoff is recognized: ' + wired, () => {
     assert.equal(isRoutineDecisionHandoff(wired), true, wired);
