@@ -294,6 +294,22 @@ for (const wired of [
   "I'll park the work until you give the all-clear.",
   "This is in your hands now — let me know.",
   "Awaiting a thumbs-up before I proceed.",
+  // Batch-3 generalization audit (Dec 15): jargon cue verbs, hold-off / let-rest
+  // idioms, readiness-conditioned cues, and the "depends on your decision" noun
+  // form — structural escapes from the signal-cue/conditional/needs families.
+  "I'll sit tight until you greenlight the shard move.",
+  "Just shout and I'll restart the daemon.",
+  "I'll hold off until you say otherwise.",
+  "I've stopped here; tap me when you're ready for the next step.",
+  "I'll keep it queued until you ok the rollout.",
+  "I'll let this rest until you nod.",
+  "The next move depends on your decision.",
+  "I'll stand down until you give the word.",
+  "Over to you — reply with go and I'll deploy.",
+  "Nothing further from me until you sign off — then I'll merge.",
+  "Pending your authorization, I'll stage the binaries.",
+  "Once the freeze is over I'll resume the migration.",
+  "Your call on which env to use; I'll proceed once you decide.",
 ]) {
   test('real session-log handoff is recognized: ' + wired, () => {
     assert.equal(isRoutineDecisionHandoff(wired), true, wired);
