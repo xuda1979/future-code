@@ -319,14 +319,7 @@ export function getSimplePrompt(): string {
     'If your command is long running and you would like to be notified when it finishes — use `run_in_background`. No sleep needed.',
     'Do not retry failing commands in a sleep loop — diagnose the root cause.',
     'If waiting for a background task you started with `run_in_background`, you will be notified when it completes — do not poll.',
-    ...(feature('MONITOR_TOOL')
-      ? [
-          '`sleep N` as the first command with N ≥ 2 is blocked. If you need a delay (rate limiting, deliberate pacing), keep it under 2 seconds.',
-        ]
-      : [
-          'If you must poll an external process, use a check command (e.g. `gh run view`) rather than sleeping first.',
-          'If you must sleep, keep the duration short (1-5 seconds) to avoid blocking the user.',
-        ]),
+    'A foreground `sleep N` at the start of a command with N ≥ 30 is blocked. Run long waits in the background with run_in_background: true. Short pacing sleeps (a few seconds, e.g. rate limiting) are fine.',
   ]
   const backgroundNote = getBackgroundUsageNote()
 
