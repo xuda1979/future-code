@@ -99,7 +99,13 @@ function isDeferenceAsk(prose: string): boolean {
     // yesterday") — which reads as a past clause via the verb tense below —
     // and a genuine scheduled pause with no user-conditional next step are not
     // the target; the conditional-future shape is what matters here.
-    /\b(?:when|once|after|until|if|as\s+soon\s+as|the\s+moment)\s+(?:the\s+|this\s+|your\s+)?pause\s+(?:lifts?|lifted|is\s+lifted|ends?|ended|is\s+over|resumes?|is\s+resumed|is\s+cleared|clears)\b/i,
+    // The invented holding state may be named "pause", "hold" or "freeze" — all
+    // are made-up stops the assistant imposes on its own authorized work and then
+    // waits to be "lifted". Extending the noun to hold/freeze (not the ambient
+    // nouns "block"/"gate", which have non-parking senses: "code block", "review
+    // gate") closes the "Once the hold is lifted I'll proceed" phrasing without
+    // catching factual/artefact prose.
+    /\b(?:when|once|after|until|if|as\s+soon\s+as|the\s+moment)\s+(?:the\s+|this\s+|your\s+)?(?:pause|hold|freeze)\s+(?:lifts?|lifted|is\s+lifted|ends?|ended|is\s+over|resumes?|is\s+resumed|is\s+cleared|clears|cleared|is\s+released|releases?|is\s+gone)\b/i,
     // "Confirm/approve/choose X and I'll <do the work>": the assistant makes its
     // own next authorized action conditional on the user answering a ROUTINE
     // choice it could make itself. The first-person future ("I'll/I will/I can/
@@ -111,6 +117,17 @@ function isDeferenceAsk(prose: string): boolean {
     // own actions.
     /(?:^|(?<=[.!?;:—\n])\s*|\bplease\s+|\b(?:can|could|would|will|do)\s+you\s+)(?:confirm|approve|authori[sz]e|decide|choose|pick|sign[\s-]*off\s+on|green-?light)\b[^\n]{0,160}?\b(?:and|then|so|after\s+that|upon\s+which)\s+(?:I(?:'ll|\s+will|\s+can|'m\s+going\s+to)|we(?:'ll|\s+will|\s+can))\b/i,
     /\bhow\s+should\s+I\s+(?:proceed|continue|start|handle|approach)\b/i,
+    // Addressed *signal cue* ("say the word", "say go", "ping me", "nudge me",
+    // "give me a shout") immediately followed by a first-person future: the
+    // assistant makes its own authorized next step conditional on the user
+    // sending a non-specific go signal. "…say the word and I'll resume the
+    // build", "…ping me and I'll pick back up". This is the same handoff shape
+    // as the confirm/approve-and-I'll pattern above, just with a different cue
+    // verb; both the cue AND the first-person future ("and/then/so I'll") are
+    // required, so a past/completed narration ("done — and I'll report back")
+    // and an open offer ("say the word if you'd like a different env") do not
+    // match. Covers the verbatim observed "say the word and I'll resume" escape.
+    /(?:^|(?<=[.!?;:—\n])\s*|\b(?:just|please|then|and|so|or)\s+)(?:say\s+(?:the\s+)?(?:word|go)|ping\s+me|nudge\s+me|holler(?:\s+at\s+me)?|give\s+me\s+(?:a\s+)?(?:shout|bell|ring|holler|heads[-\s]?up)|signal\s+me|message\s+me|call\s+me|text\s+me)\b[^\n]{0,140}?\b(?:and(?:\s+then)?|then|so)\s+(?:I(?:'ll|\s+will|\s+can|'m\s+going\s+to)|we(?:'ll|\s+will|\s+can))\b/i,
     /\b(?:say|reply|type|respond\s+with|enter)\s+["'“‘]?(?:go|continue|resume|proceed|yes|okay|ok|start)\b/i,
     /\bplease\s+(?:confirm|approve|authori[sz]e|choose|pick|select|decide)\b/i,
     /\bplease\s+review\b.{0,100}\b(?:before\s+I|so\s+(?:that\s+)?I\s+can)\b/i,

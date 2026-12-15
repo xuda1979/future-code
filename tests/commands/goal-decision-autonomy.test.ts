@@ -271,6 +271,17 @@ for (const wired of [
   // with the assistant's own next authorized action made conditional on it.
   "Please confirm the target environment and I'll deploy the fix.",
   "Can you confirm which model to use and I'll kick off the run?",
+  // Signal-cue + first-person-future (same handoff shape, different cue verb):
+  // the assistant parks its own authorized next step on a non-specific go-signal.
+  // Observed escaping in the Dec 15 generalization audit.
+  "I'll hold here — say the word and I'll resume the build.",
+  "I've stopped; ping me and I'll pick back up.",
+  "Nudge me and I'll continue the rollout.",
+  // Invented-hold noun beyond "pause": the made-up holding state may be named
+  // "hold"/"freeze" and waited on to be lifted.
+  "Once the hold is lifted I'll proceed with rollout.",
+  "I'll deploy when the freeze clears.",
+  "Until the hold is released I'll keep the branch parked.",
 ]) {
   test('real session-log handoff is recognized: ' + wired, () => {
     assert.equal(isRoutineDecisionHandoff(wired), true, wired);
@@ -324,6 +335,13 @@ for (const declarative of [
   'Please reply with your order number and I will look up the record.',
   'Reply with the failing test output so I can diagnose the regression.',
   'Reply with which files you changed, and I will review the diff.',
+  // Signal-cue negative controls: the cue verb must address the user ("ping me"),
+  // not an object ("ping the daemon"), and a completed/past narration is not a
+  // live park. These keep the new signal-cue pattern from over-matching.
+  'I pinged the daemon and I am now reading the logs.',
+  'I will ping the build server and then I will check the artifact.',
+  'Done — the build is verified and I will report at the next milestone.',
+  'I signaled the scheduler and it will retry the task on its own.',
 ]) {
   test('declarative decision mention is not a handoff: ' + declarative, () => {
     assert.equal(isRoutineDecisionHandoff(declarative), false, declarative);
