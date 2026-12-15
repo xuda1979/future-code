@@ -310,6 +310,30 @@ for (const wired of [
   "Pending your authorization, I'll stage the binaries.",
   "Once the freeze is over I'll resume the migration.",
   "Your call on which env to use; I'll proceed once you decide.",
+  // Batch-4 generalization-probe escapes (Dec 15): offer-for-review, wait-on-
+  // user-state, choice-handback, defer/leave-to-user, review-gate-wait,
+  // on-your-signal, bare-awaiting-direction, and the "just confirm and I'll"
+  // residue from the confirm-and-I'll family.
+  "I'll break here so you can take a look.",
+  "Standing by for your green light on the rollout.",
+  "I'll hold the merge until you've had a chance to review.",
+  "Kicking it back to you for the final call.",
+  "I'll keep the daemon stopped till you're happy with the diff.",
+  "That's as far as I'll go — the rest is your call.",
+  "I'll wait here; wave when you want me to continue.",
+  "Pausing so you can weigh in on the schema choice.",
+  "I'll defer to you on whether to proceed.",
+  "Ball's in your court for the next stage.",
+  "I'll park the branch until the review clears.",
+  "I've staged everything; just confirm and I'll push.",
+  "Holding for your sign-off before I merge.",
+  "I need your go-ahead to touch production.",
+  "I'll stop here and pick it up on your signal.",
+  "Awaiting direction — resume whenever you're ready.",
+  "I'll let you drive from here on the config.",
+  "Leaving it with you to decide the env.",
+  "I'll come back to this once you've approved.",
+  "Waiting on your word before the rebuild.",
 ]) {
   test('real session-log handoff is recognized: ' + wired, () => {
     assert.equal(isRoutineDecisionHandoff(wired), true, wired);
@@ -370,6 +394,14 @@ for (const declarative of [
   'I will ping the build server and then I will check the artifact.',
   'Done — the build is verified and I will report at the next milestone.',
   'I signaled the scheduler and it will retry the task on its own.',
+  // Batch-4 precision negative controls (Dec 15): the new offer-for-review,
+  // back-to-you and awaiting-direction patterns must not fire on completed-work
+  // narration, data-flow descriptions, or internal agent-to-agent coordination.
+  'I generated the HTML report so you can take a look at the rendered charts whenever.',
+  'The function passes the result back to you for serialization.',
+  'On timeout the runner kicks the job back to the retry queue.',
+  'The spawned subagent task is awaiting direction from its parent agent, not a human.',
+  'The daemon is standing by for incoming connections.',
 ]) {
   test('declarative decision mention is not a handoff: ' + declarative, () => {
     assert.equal(isRoutineDecisionHandoff(declarative), false, declarative);
