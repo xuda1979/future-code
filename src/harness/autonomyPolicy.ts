@@ -89,6 +89,27 @@ function isDeferenceAsk(prose: string): boolean {
     // so a third-party subject ("they want me to…") and a declarative ("the
     // plan says to want me to…") do not match.
     /(?:^|[.!?;:]\s+|\b(?:so|ok|okay|now|then|and|alright|right)[,\s]+)(?:want|like)\s+me\s+to\s+\w[^.!?\n]{0,160}\?/i,
+    // Invented-pause wait: the assistant stops until a "pause" (that it made up)
+    // lifts — "I'll build + bounce when the pause lifts", "once the pause is
+    // lifted I'll deploy", "until the pause clears". The pause is not a real
+    // external prerequisite; it is the assistant deferring its own authorized
+    // next step to a nonexistent operator action. Observed live verbatim
+    // ("…and I'll build + bounce when the pause lifts."). Requires a
+    // lift/resume/clear verb, so a factual mention ("the rollout pause lifted
+    // yesterday") — which reads as a past clause via the verb tense below —
+    // and a genuine scheduled pause with no user-conditional next step are not
+    // the target; the conditional-future shape is what matters here.
+    /\b(?:when|once|after|until|if|as\s+soon\s+as|the\s+moment)\s+(?:the\s+|this\s+|your\s+)?pause\s+(?:lifts?|lifted|is\s+lifted|ends?|ended|is\s+over|resumes?|is\s+resumed|is\s+cleared|clears)\b/i,
+    // "Confirm/approve/choose X and I'll <do the work>": the assistant makes its
+    // own next authorized action conditional on the user answering a ROUTINE
+    // choice it could make itself. The first-person future ("I'll/I will/I can/
+    // I'm going to") after an addressed imperative is the tell that a turn is
+    // being handed off. First-person self-planning ("I'll confirm the build and
+    // I'll push") is excluded because the confirm/decide verb must be an
+    // imperative addressed to the user (sentence start, "please", or a
+    // "can/could/would/will/do you" question), not the assistant narrating its
+    // own actions.
+    /(?:^|(?<=[.!?;:—\n])\s*|\bplease\s+|\b(?:can|could|would|will|do)\s+you\s+)(?:confirm|approve|authori[sz]e|decide|choose|pick|sign[\s-]*off\s+on|green-?light)\b[^\n]{0,160}?\b(?:and|then|so|after\s+that|upon\s+which)\s+(?:I(?:'ll|\s+will|\s+can|'m\s+going\s+to)|we(?:'ll|\s+will|\s+can))\b/i,
     /\bhow\s+should\s+I\s+(?:proceed|continue|start|handle|approach)\b/i,
     /\b(?:say|reply|type|respond\s+with|enter)\s+["'“‘]?(?:go|continue|resume|proceed|yes|okay|ok|start)\b/i,
     /\bplease\s+(?:confirm|approve|authori[sz]e|choose|pick|select|decide)\b/i,

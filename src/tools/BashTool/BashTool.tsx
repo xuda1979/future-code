@@ -518,7 +518,7 @@ export const BashTool = buildTool({
           : "";
         return {
           result: false,
-          message: `Blocked: ${sleepPattern}. Blocking the foreground on a long wait idles the session. Run the wait in the background with run_in_background: true — you'll be notified when it completes and the foreground stays responsive. ${monitor}If you genuinely need a short delay (rate limiting, deliberate pacing), keep it under 2 seconds.`,
+          message: `Blocked: ${sleepPattern}. Blocking the foreground on a long wait idles the session. Run the wait in the background with run_in_background: true — you'll be notified when it completes and the foreground stays responsive. ${monitor}If you genuinely need a short delay (rate limiting, deliberate pacing), keep it under 30 seconds.`,
           errorCode: 10
         };
       }
