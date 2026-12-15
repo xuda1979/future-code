@@ -125,7 +125,7 @@ function isDeferenceAsk(prose: string): boolean {
     // imperative addressed to the user (sentence start, "please", or a
     // "can/could/would/will/do you" question), not the assistant narrating its
     // own actions.
-    /(?:^|(?<=[.!?;:—\n])\s*|\bplease\s+|\b(?:can|could|would|will|do)\s+you\s+)(?:confirm|approve|authori[sz]e|decide|choose|pick|sign[\s-]*off\s+on|green-?light)\b[^\n]{0,160}?\b(?:and|then|so|after\s+that|upon\s+which)\s+(?:I(?:'ll|\s+will|\s+can|'m\s+going\s+to)|we(?:'ll|\s+will|\s+can))\b/i,
+    /(?:^|(?<=[.!?;:—\n])\s*|\b(?:just|please)\s+|\b(?:can|could|would|will|do)\s+you\s+)(?:confirm|approve|authori[sz]e|decide|choose|pick|sign[\s-]*off\s+on|green-?light)\b[^\n]{0,160}?\b(?:and|then|so|after\s+that|upon\s+which)\s+(?:I(?:'ll|\s+will|\s+can|'m\s+going\s+to)|we(?:'ll|\s+will|\s+can))\b/i,
     /\bhow\s+should\s+I\s+(?:proceed|continue|start|handle|approach)\b/i,
     // Addressed *signal cue* ("say the word", "say go", "ping me", "nudge me",
     // "give me a shout") immediately followed by a first-person future: the
@@ -143,6 +143,31 @@ function isDeferenceAsk(prose: string): boolean {
     // for the next step", "knock when you want me to continue", "holler once
     // you're back". Cue verb + when/once/if + you're ready/want/back/up-for.
     /(?:^|(?<=[.!?;:—\n])\s*|\b(?:just|please|then|and|so|or)\s+)(?:tap|ping|nudge|message|call|text|signal|holler(?:\s+at\s+me)?|shout(?:\s+at\s+me)?|knock)\s+(?:me\b)?[^\n]{0,60}?\b(?:when|once|if|as\s+soon\s+as)\s+you(?:'re|\s+are)\s+(?:ready|back|(?:want|up\s+for)\b)/i,
+    // Fresh generalization-probe escapes (Dec 15). The assistant parks its own
+    // authorized next step in several further shapes, each carrying an
+    // unambiguous live-deferral marker (so ordinary narration is not matched):
+    //   (a) offers the user a look/decision — "so you can take a look / review /
+    //       weigh in / decide / take it from here";
+    //   (b) waits on the user's state — "until you're happy/ready/satisfied with",
+    //       "until you've had a chance to review", "once you've approved";
+    //   (c) hands the choice back — "kicking it back to you for the call";
+    //   (d) defers/leaves it to the user — "defer to you", "let you drive",
+    //       "leaving it with you to decide";
+    //   (e) waits for the review gate itself — "until the review clears/passes";
+    //   (f) picks work back up on a go-signal — "on your signal/nod/say-so";
+    //   (g) a bare "awaiting direction/input/guidance" (no determiner).
+    /\bso\s+(?:that\s+)?you\s+can\s+(?:take\s+(?:a\s+)?look|review|inspect|examine|weigh\s+in|decide|choose|pick|call\s+it|drive|steer|take\s+(?:it\s+)?(?:from\s+here|over|the\s+(?:reins|wheel|lead)))\b/i,
+    /\b(?:until|till|'til)\s+you(?:'re|\s+are|\s+get)?\s+(?:happy|satisfied|comfortable|content|good\s+with|ok(?:ay)?\s+with)\b/i,
+    /\b(?:until|till|'til|before|after)\s+you(?:'ve|\s+have)?\s+had\s+(?:a\s+|the\s+)?chance\s+to\s+(?:review|look|check|inspect|see|verify|weigh\s+in|decide)\b/i,
+    /\b(?:once|after|when|until|if)\s+you(?:'ve|\s+have)\s+(?:approved|confirmed|authori[sz]ed|signed\s+off|reviewed|weighed\s+in|decided|green-?lit|ok'?d)\b/i,
+    /\b(?:kick(?:ing)?|hand(?:ing)?|throw(?:ing)?|pass(?:ing)?|bounce|bouncing|send(?:ing)?)\s+(?:it\s+|this\s+|that\s+)?back\s+to\s+you\b/i,
+    /\bback\s+to\s+you\s+(?:for|on)\b/i,
+    /\bdefer(?:s|ring)?\s+to\s+you\b/i,
+    /\blet\s+you\s+(?:drive|steer|decide|call|choose|pick|take\s+(?:it\s+)?(?:over|from\s+here|the\s+(?:reins|wheel|lead)))\b/i,
+    /\b(?:leav(?:e|ing)|put(?:ting)?)\s+(?:it|this|that)\s+(?:with|to)\s+you\b/i,
+    /\b(?:until|till|'til|when|once|after)\s+the\s+(?:review|pull\s+request|merge)\s+(?:clears?|passes?|goes\s+through|comes\s+back|is\s+(?:approved|merged|through|green|done))\b/i,
+    /\bon\s+your\s+(?:signal|nod|cue|say-so|mark|holler|shout)\b/i,
+    /(?:await(?:s|ed|ing)?|wait(?:s|ed|ing)?|pending|standing\s+by|hold(?:s|ing)?)\s+(?:for\s+)?(?:direction|signal|input|guidance|instructions?|further\s+(?:instruction|direction))\b/i,
     /\b(?:say|reply|type|respond\s+with|enter)\s+["'“‘]?(?:go|continue|resume|proceed|yes|okay|ok|start)\b/i,
     /\bplease\s+(?:confirm|approve|authori[sz]e|choose|pick|select|decide)\b/i,
     /\bplease\s+review\b.{0,100}\b(?:before\s+I|so\s+(?:that\s+)?I\s+can)\b/i,
