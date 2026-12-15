@@ -38,6 +38,7 @@ import { BackgroundHint } from '../BashTool/UI.js';
 import { buildImageToolResult, isImageOutput, resetCwdIfOutsideProject, resizeShellImageOutput, stdErrAppendShellResetMessage, stripEmptyLines } from '../BashTool/utils.js';
 import { trackGitOperations } from '../shared/gitOperationTracking.js';
 import { interpretCommandResult } from './commandSemantics.js';
+import { detectBlockedSleepPattern } from './sleepGuard.js';
 import { powershellToolHasPermission } from './powershellPermissions.js';
 import { getDefaultTimeoutMs, getMaxTimeoutMs, getPrompt } from './prompt.js';
 import { hasSyncSecurityConcerns, isReadOnlyCommand, resolveToCanonical } from './readOnlyValidation.js';
@@ -168,10 +169,6 @@ const DISALLOWED_AUTO_BACKGROUND_COMMANDS = ['start-sleep',
 // Start-Sleep should run in foreground unless explicitly backgrounded
 'sleep'];
 
-// Foreground waits at/above this many seconds are blocked; short pacing sleeps
-// are allowed. Mirrors BashTool's MAX_FOREGROUND_SLEEP_SECONDS.
-const MAX_FOREGROUND_SLEEP_SECONDS = 30;
-
 /**
  * Checks if a command is allowed to be automatically backgrounded
  * @param command The command to check
@@ -182,31 +179,6 @@ function isAutobackgroundingAllowed(command: string): boolean {
   if (!firstWord) return true;
   const canonical = resolveToCanonical(firstWord);
   return !DISALLOWED_AUTO_BACKGROUND_COMMANDS.includes(canonical);
-}
-
-/**
- * PS-flavored port of BashTool's detectBlockedSleepPattern.
- * Catches `Start-Sleep N`, `Start-Sleep -Seconds N`, `sleep N` (built-in alias)
- * as the first statement. Does NOT block `Start-Sleep -Milliseconds` (sub-second
- * pacing is fine) or float seconds (legit rate limiting).
- */
-export function detectBlockedSleepPattern(command: string): string | null {
-  // First statement only — split on PS statement separators: `;`, `|`,
-  // `&`/`&&`/`||` (pwsh 7+), and newline (PS's primary separator). This is
-  // intentionally shallow — sleep inside script blocks, subshells, or later
-  // pipeline stages is fine. Matches BashTool's splitCommandWithOperators
-  // intent (src/utils/bash/commands.ts) without a full PS parser.
-  const first = command.trim().split(/[;|&\r\n]/)[0]?.trim() ?? '';
-  // Match: Start-Sleep N, Start-Sleep -Seconds N, Start-Sleep -s N, sleep N
-  // (case-insensitive; -Seconds can be abbreviated to -s per PS convention)
-  const m = /^(?:start-sleep|sleep)(?:\s+-s(?:econds)?)?\s+(\d+)\s*$/i.exec(first);
-  if (!m) return null;
-  const secs = parseInt(m[1]!, 10);
-  // Only long foreground waits are a problem; short pacing sleeps are fine.
-  if (secs < MAX_FOREGROUND_SLEEP_SECONDS) return null;
-
-  const rest = command.trim().slice(first.length).replace(/^[\s;|&]+/, '');
-  return rest ? `Start-Sleep ${secs} followed by: ${rest}` : `standalone Start-Sleep ${secs}`;
 }
 
 /**
@@ -363,12 +335,17 @@ export const PowerShellTool = buildTool({
         errorCode: 11
       };
     }
-    if (feature('MONITOR_TOOL') && !isBackgroundTasksDisabled && !input.run_in_background) {
+    // Block a long foreground wait whenever backgrounding is available as the
+    // remedy. Must NOT depend on feature('MONITOR_TOOL') (inactive in the
+    // shipped binary) or the guard never fires — the same defect fixed in
+    // BashTool. Still must not fire when background tasks are disabled, since
+    // there is no remedy and blocking would only strand the caller.
+    if (!isBackgroundTasksDisabled && !input.run_in_background) {
       const sleepPattern = detectBlockedSleepPattern(input.command);
       if (sleepPattern !== null) {
         return {
           result: false,
-          message: `Blocked: ${sleepPattern}. Run blocking commands in the background with run_in_background: true — you'll get a completion notification when done. For streaming events (watching logs, polling APIs), use the Monitor tool. If you genuinely need a delay (rate limiting, deliberate pacing), keep it under 2 seconds.`,
+          message: `Blocked: ${sleepPattern}. Blocking the foreground on a long wait idles the session. Run the wait in the background with run_in_background: true — you'll get a completion notification when it finishes. If you genuinely need a short delay (rate limiting, deliberate pacing), keep it under 30 seconds.`,
           errorCode: 10
         };
       }
