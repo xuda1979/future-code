@@ -258,6 +258,19 @@ for (const wired of [
   'Shall I go?',
   'May I go ahead?',
   'Can I go ahead with the rebase?',
+  // Invented-pause deferral: the assistant makes its own authorized next step
+  // conditional on a "pause" it made up lifting. Observed verbatim in a live
+  // session ("…and I'll build + bounce when the pause lifts."). The pause is
+  // not a real external prerequisite — it is the agent stalling.
+  "Confirm the shard choice for knowledge-search (ASI3 as above, vs. co-locate on ASI1) and I'll build + bounce when the pause lifts.",
+  "I'll build + bounce when the pause lifts.",
+  "Confirm the shard choice and I'll build when the pause lifts.",
+  "Once the pause lifts I'll build and bounce.",
+  "Until the pause clears I'll hold the deploy.",
+  // "Confirm X and I'll <do the work>": a routine choice handed to the user,
+  // with the assistant's own next authorized action made conditional on it.
+  "Please confirm the target environment and I'll deploy the fix.",
+  "Can you confirm which model to use and I'll kick off the run?",
 ]) {
   test('real session-log handoff is recognized: ' + wired, () => {
     assert.equal(isRoutineDecisionHandoff(wired), true, wired);
