@@ -168,6 +168,10 @@ const DISALLOWED_AUTO_BACKGROUND_COMMANDS = ['start-sleep',
 // Start-Sleep should run in foreground unless explicitly backgrounded
 'sleep'];
 
+// Foreground waits at/above this many seconds are blocked; short pacing sleeps
+// are allowed. Mirrors BashTool's MAX_FOREGROUND_SLEEP_SECONDS.
+const MAX_FOREGROUND_SLEEP_SECONDS = 30;
+
 /**
  * Checks if a command is allowed to be automatically backgrounded
  * @param command The command to check
@@ -198,7 +202,8 @@ export function detectBlockedSleepPattern(command: string): string | null {
   const m = /^(?:start-sleep|sleep)(?:\s+-s(?:econds)?)?\s+(\d+)\s*$/i.exec(first);
   if (!m) return null;
   const secs = parseInt(m[1]!, 10);
-  if (secs < 2) return null; // sub-2s sleeps are fine (rate limiting, pacing)
+  // Only long foreground waits are a problem; short pacing sleeps are fine.
+  if (secs < MAX_FOREGROUND_SLEEP_SECONDS) return null;
 
   const rest = command.trim().slice(first.length).replace(/^[\s;|&]+/, '');
   return rest ? `Start-Sleep ${secs} followed by: ${rest}` : `standalone Start-Sleep ${secs}`;

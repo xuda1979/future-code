@@ -47,6 +47,7 @@ import { getDefaultTimeoutMs, getMaxTimeoutMs, getSimplePrompt } from './prompt.
 import { checkReadOnlyConstraints } from './readOnlyValidation.js';
 import { parseSedEditCommand } from './sedEditParser.js';
 import { shouldUseSandbox } from './shouldUseSandbox.js';
+import { detectBlockedSleepPattern } from './sleepGuard.js';
 import { BASH_TOOL_NAME } from './toolName.js';
 import { BackgroundHint, renderToolResultMessage, renderToolUseErrorMessage, renderToolUseMessage, renderToolUseProgressMessage, renderToolUseQueuedMessage } from './UI.js';
 import { buildImageToolResult, isImageOutput, resetCwdIfOutsideProject, resizeShellImageOutput, stdErrAppendShellResetMessage, stripEmptyLines } from './utils.js';
@@ -316,28 +317,6 @@ function isAutobackgroundingAllowed(command: string): boolean {
 }
 
 /**
- * Detect standalone or leading `sleep N` patterns that should use Monitor
- * instead. Catches `sleep 5`, `sleep 5 && check`, `sleep 5; check` — but
- * not sleep inside pipelines, subshells, or scripts (those are fine).
- */
-export function detectBlockedSleepPattern(command: string): string | null {
-  const parts = splitCommand_DEPRECATED(command);
-  if (parts.length === 0) return null;
-  const first = parts[0]?.trim() ?? '';
-  // Bare `sleep N` or `sleep N.N` as the first subcommand.
-  // Float durations (sleep 0.5) are allowed — those are legit pacing, not polls.
-  const m = /^sleep\s+(\d+)\s*$/.exec(first);
-  if (!m) return null;
-  const secs = parseInt(m[1]!, 10);
-  if (secs < 2) return null; // sub-2s sleeps are fine (rate limiting, pacing)
-
-  // `sleep N` alone → "what are you waiting for?"
-  // `sleep N && check` → "use Monitor { command: check }"
-  const rest = parts.slice(1).join(' ').trim();
-  return rest ? `sleep ${secs} followed by: ${rest}` : `standalone sleep ${secs}`;
-}
-
-/**
  * Checks if a command contains tools that shouldn't run in sandbox
  * This includes:
  * - Dynamic config-based disabled commands and substrings (tengu_sandbox_disabled_commands)
@@ -523,12 +502,23 @@ export const BashTool = buildTool({
     return `Running ${desc}`;
   },
   async validateInput(input: BashToolInput): Promise<ValidationResult> {
-    if (feature('MONITOR_TOOL') && !isBackgroundTasksDisabled && !input.run_in_background) {
+    // Block a long foreground `sleep N` when backgrounding is available as a
+    // remedy. Previously this guard ran only under feature('MONITOR_TOOL'),
+    // which is inactive in the shipped binary, so `sleep 900` ran to completion
+    // and idled an unattended loop session ~15 minutes at a stretch (observed:
+    // ~40 such waits, ~10h idle; every user interrupt then landed mid-wait and
+    // parked the goal). The guard must not depend on the optional Monitor tool
+    // being bundled. It still must not fire when background tasks are disabled,
+    // because then there is no remedy and blocking would only strand the caller.
+    if (!isBackgroundTasksDisabled && !input.run_in_background) {
       const sleepPattern = detectBlockedSleepPattern(input.command);
       if (sleepPattern !== null) {
+        const monitor = feature('MONITOR_TOOL')
+          ? "For streaming events (watching logs, polling APIs), use the Monitor tool. "
+          : "";
         return {
           result: false,
-          message: `Blocked: ${sleepPattern}. Run blocking commands in the background with run_in_background: true — you'll get a completion notification when done. For streaming events (watching logs, polling APIs), use the Monitor tool. If you genuinely need a delay (rate limiting, deliberate pacing), keep it under 2 seconds.`,
+          message: `Blocked: ${sleepPattern}. Blocking the foreground on a long wait idles the session. Run the wait in the background with run_in_background: true — you'll be notified when it completes and the foreground stays responsive. ${monitor}If you genuinely need a short delay (rate limiting, deliberate pacing), keep it under 2 seconds.`,
           errorCode: 10
         };
       }
@@ -867,7 +857,14 @@ async function* runShellCommand({
     timeout,
     run_in_background
   } = input;
-  const timeoutMs = timeout || getDefaultTimeoutMs();
+  // Enforce the advertised timeout contract at execution time. The schema
+  // documents `max ${getMaxTimeoutMs()}` but the caller-supplied value was used
+  // unclamped, so a request like `sleep 900` with timeout 920000 (15.3 min)
+  // ran past the 10-min cap and idled an unattended session for minutes at a
+  // time. Clamp to the documented ceiling so a single foreground command can
+  // never exceed it.
+  const requestedTimeout = timeout || getDefaultTimeoutMs();
+  const timeoutMs = Math.min(requestedTimeout, getMaxTimeoutMs());
   let fullOutput = '';
   let lastProgressOutput = '';
   let lastTotalLines = 0;

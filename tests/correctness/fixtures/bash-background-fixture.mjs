@@ -40,6 +40,7 @@ export function bashBackgroundFixture({ source, showUI = true, backgroundDisable
   });
   const scope = {
     getDefaultTimeoutMs: () => 1000,
+    getMaxTimeoutMs: () => 600000,
     isBackgroundTasksDisabled: backgroundDisabled,
     isAutobackgroundingAllowed: () => true,
     exec: async (_command, _signal, _type, options) => { counts.executions++; progress = options.onProgress; return shell; },
