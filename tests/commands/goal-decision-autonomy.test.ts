@@ -394,6 +394,14 @@ for (const declarative of [
   'I will ping the build server and then I will check the artifact.',
   'Done — the build is verified and I will report at the next milestone.',
   'I signaled the scheduler and it will retry the task on its own.',
+  // Batch-4 precision negative controls (Dec 15): the new offer-for-review,
+  // back-to-you and awaiting-direction patterns must not fire on completed-work
+  // narration, data-flow descriptions, or internal agent-to-agent coordination.
+  'I generated the HTML report so you can take a look at the rendered charts whenever.',
+  'The function passes the result back to you for serialization.',
+  'On timeout the runner kicks the job back to the retry queue.',
+  'The spawned subagent task is awaiting direction from its parent agent, not a human.',
+  'The daemon is standing by for incoming connections.',
 ]) {
   test('declarative decision mention is not a handoff: ' + declarative, () => {
     assert.equal(isRoutineDecisionHandoff(declarative), false, declarative);

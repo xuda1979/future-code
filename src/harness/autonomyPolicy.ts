@@ -156,18 +156,23 @@ function isDeferenceAsk(prose: string): boolean {
     //   (e) waits for the review gate itself — "until the review clears/passes";
     //   (f) picks work back up on a go-signal — "on your signal/nod/say-so";
     //   (g) a bare "awaiting direction/input/guidance" (no determiner).
-    /\bso\s+(?:that\s+)?you\s+can\s+(?:take\s+(?:a\s+)?look|review|inspect|examine|weigh\s+in|decide|choose|pick|call\s+it|drive|steer|take\s+(?:it\s+)?(?:from\s+here|over|the\s+(?:reins|wheel|lead)))\b/i,
+    /\bso\s+(?:that\s+)?you\s+can\s+(?:decide|choose|pick|call\s+it|drive|steer|take\s+(?:it\s+)?(?:from\s+here|over|the\s+(?:reins|wheel|lead)))\b/i,
+    // Viewing/review offers ("so you can take a look / review / weigh in") are
+    // only a self-park when tied to a pause/hold/stop marker in the same
+    // sentence; without one they narrate completed work ("I generated the report
+    // so you can take a look") and must not be treated as a handoff.
+    /(?:paus|hold|break|stop|halt|wait|rest|park|sit|stay|remain|stag|leav)\w*[^.\n]{0,90}?\bso\s+(?:that\s+)?you\s+can\s+(?:take\s+(?:a\s+)?look|review|inspect|examine|weigh\s+in)\b/i,
     /\b(?:until|till|'til)\s+you(?:'re|\s+are|\s+get)?\s+(?:happy|satisfied|comfortable|content|good\s+with|ok(?:ay)?\s+with)\b/i,
     /\b(?:until|till|'til|before|after)\s+you(?:'ve|\s+have)?\s+had\s+(?:a\s+|the\s+)?chance\s+to\s+(?:review|look|check|inspect|see|verify|weigh\s+in|decide)\b/i,
     /\b(?:once|after|when|until|if)\s+you(?:'ve|\s+have)\s+(?:approved|confirmed|authori[sz]ed|signed\s+off|reviewed|weighed\s+in|decided|green-?lit|ok'?d)\b/i,
     /\b(?:kick(?:ing)?|hand(?:ing)?|throw(?:ing)?|pass(?:ing)?|bounce|bouncing|send(?:ing)?)\s+(?:it\s+|this\s+|that\s+)?back\s+to\s+you\b/i,
-    /\bback\s+to\s+you\s+(?:for|on)\b/i,
+    /\bback\s+to\s+you\s+(?:for|on)\s+(?:the\s+|a\s+|an\s+|whether\b|how\b|which\b|what\b|your\b|this\b|that\b)/i,
     /\bdefer(?:s|ring)?\s+to\s+you\b/i,
     /\blet\s+you\s+(?:drive|steer|decide|call|choose|pick|take\s+(?:it\s+)?(?:over|from\s+here|the\s+(?:reins|wheel|lead)))\b/i,
     /\b(?:leav(?:e|ing)|put(?:ting)?)\s+(?:it|this|that)\s+(?:with|to)\s+you\b/i,
     /\b(?:until|till|'til|when|once|after)\s+the\s+(?:review|pull\s+request|merge)\s+(?:clears?|passes?|goes\s+through|comes\s+back|is\s+(?:approved|merged|through|green|done))\b/i,
     /\bon\s+your\s+(?:signal|nod|cue|say-so|mark|holler|shout)\b/i,
-    /(?:await(?:s|ed|ing)?|wait(?:s|ed|ing)?|pending|standing\s+by|hold(?:s|ing)?)\s+(?:for\s+)?(?:direction|signal|input|guidance|instructions?|further\s+(?:instruction|direction))\b/i,
+    /(?:await(?:s|ed|ing)?|wait(?:s|ed|ing)?|pending|standing\s+by|hold(?:s|ing)?)\s+(?:for\s+)?(?:direction|signal|input|guidance|instructions?|further\s+(?:instruction|direction))\b(?!\s+from\s+(?:its|their|the|a|an)\s+(?:parent|child|orchestrator|upstream|downstream|sibling|worker)\b)/i,
     /\b(?:say|reply|type|respond\s+with|enter)\s+["'“‘]?(?:go|continue|resume|proceed|yes|okay|ok|start)\b/i,
     /\bplease\s+(?:confirm|approve|authori[sz]e|choose|pick|select|decide)\b/i,
     /\bplease\s+review\b.{0,100}\b(?:before\s+I|so\s+(?:that\s+)?I\s+can)\b/i,
