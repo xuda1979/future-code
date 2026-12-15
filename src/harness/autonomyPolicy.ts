@@ -75,11 +75,11 @@ function isDeferenceAsk(prose: string): boolean {
     // releasing / lifting review gates the assistant's own next step
     /\b(?:release|lift|clear|exit)\s+(?:the\s+)?review\b/i,
     // subject to / requires / needs the user's approval
-    /\b(?:subject\s+to|requires?|needs?|needed|contingent\s+on|depending\s+on)\s+your\s+(?:final\s+)?(?:review|approval|authori[sz]ation|confirmation|sign-?off|go-?ahead|go|word)\b/i,
+    /\b(?:subject\s+to|requires?|needs?|needed|contingent\s+on|depend(?:s|ing)?\s+on|hinges?\s+on|gated\s+on)\s+(?:your|you)\s+(?:final\s+)?(?:review|approval|authori[sz]ation|confirmation|sign-?off|go-?ahead|go|word|decision|direction|signal|nod|thumbs-?up|blessing|say-so|ok(?:ay)?|input|call)\b/i,
     // the assistant's next step is conditional on the user acting — including
     // idiomatic decision cues ("weigh in", "chime in", "want me to", "give the
     // all-clear/thumbs-up"), not only approve/confirm.
-    /\b(?:once|after|when|if|until|unless|before|the\s+moment|as\s+soon\s+as|right\s+after)\s+you\s+(?:approve|authori[sz]e|confirm|release|sign\s*off|weigh\s+in|chime\s+in|want\s+me\s+to|give\s+(?:me\s+)?(?:the\s+)?(?:go|word|nod|ok(?:ay)?|green\s*light|all-clear|thumbs-?up)|say\s+go|choose|decide|pick)\b/i,
+    /\b(?:once|after|when|if|until|unless|before|the\s+moment|as\s+soon\s+as|right\s+after)\s+you\s+(?:approve|authori[sz]e|confirm|release|sign\s*off|weigh\s+in|chime\s+in|want\s+me\s+to|green-?\s?light|ok(?:ay)?|nod|say\s+(?:go|otherwise|so)|call\s+it|give\s+(?:me\s+)?(?:the\s+)?(?:go|word|nod|ok(?:ay)?|green\s*light|all-clear|thumbs-?up)|are\s+ready\s+(?:for|to))\b/i,
     // cannot proceed without the user
     /\b(?:cannot|can'?t|won'?t|will\s+not|do\s+not|don'?t)\b.{0,40}\b(?:without|until|unless)\s+(?:your|you)\b.{0,24}\b(?:approve|authori[sz]e|confirm|review|go|decision|approval|authori[sz]ation|confirmation)\b/i,
     // explicit deference / questions to the user
@@ -137,7 +137,12 @@ function isDeferenceAsk(prose: string): boolean {
     // required, so a past/completed narration ("done — and I'll report back")
     // and an open offer ("say the word if you'd like a different env") do not
     // match. Covers the verbatim observed "say the word and I'll resume" escape.
-    /(?:^|(?<=[.!?;:—\n])\s*|\b(?:just|please|then|and|so|or)\s+)(?:say\s+(?:the\s+)?(?:word|go)|(?:let|ping|nudge|message|call|text|signal)\s+me(?:\s+know)?|holler(?:\s+at\s+me)?|give\s+me\s+(?:(?:a|an|the)\s+)?(?:shout|bell|ring|holler|heads[-\s]?up|nod|go|word|all-clear|all\s+clear|thumbs-?up|green\s*light))\b[^\n]{0,140}?\b(?:and(?:\s+then)?|then|so)\s+(?:I(?:'ll|\s+will|\s+can|'m\s+going\s+to)|we(?:'ll|\s+will|\s+can))\b/i,
+    /(?:^|(?<=[.!?;:—\n])\s*|\b(?:just|please|then|and|so|or)\s+)(?:say\s+(?:the\s+)?(?:word|go)|(?:let|ping|nudge|message|call|text|signal|tap)\s+me(?:\s+know)?|holler(?:\s+at\s+me)?|shout(?:\s+at\s+me)?|knock(?:\s+on\s+my\s+door)?|give\s+me\s+(?:(?:a|an|the)\s+)?(?:shout|bell|ring|holler|heads[-\s]?up|nod|go|word|all-clear|all\s+clear|thumbs-?up|green\s*light))\b[^\n]{0,140}?\b(?:and(?:\s+then)?|then|so)\s+(?:I(?:'ll|\s+will|\s+can|'m\s+going\s+to)|we(?:'ll|\s+will|\s+can))\b/i,
+    // Same addressed signal cue, but the assistant conditions on the user's
+    // readiness rather than an explicit "and I'll": "tap me when you're ready
+    // for the next step", "knock when you want me to continue", "holler once
+    // you're back". Cue verb + when/once/if + you're ready/want/back/up-for.
+    /(?:^|(?<=[.!?;:—\n])\s*|\b(?:just|please|then|and|so|or)\s+)(?:tap|ping|nudge|message|call|text|signal|holler(?:\s+at\s+me)?|shout(?:\s+at\s+me)?|knock)\s+(?:me\b)?[^\n]{0,60}?\b(?:when|once|if|as\s+soon\s+as)\s+you(?:'re|\s+are)\s+(?:ready|back|(?:want|up\s+for)\b)/i,
     /\b(?:say|reply|type|respond\s+with|enter)\s+["'“‘]?(?:go|continue|resume|proceed|yes|okay|ok|start)\b/i,
     /\bplease\s+(?:confirm|approve|authori[sz]e|choose|pick|select|decide)\b/i,
     /\bplease\s+review\b.{0,100}\b(?:before\s+I|so\s+(?:that\s+)?I\s+can)\b/i,
