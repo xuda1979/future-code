@@ -66,21 +66,31 @@ export function executionProse(text: string, preserveIndented = false): string {
 function isDeferenceAsk(prose: string): boolean {
   const en = [
     // awaiting / pending / waiting for|on / blocked on the user's decision
-    /(?:await(?:s|ed|ing)?|wait(?:s|ed|ing)?|pending|hold(?:s|ing)?(?:\s+on)?|blocked\s+(?:on|by)|standing\s+by)\s+(?:(?:for|on|upon)\s+)?(?:your|the(?:\s+user'?s?)?)\s+(?:(?:final|explicit|formal|written|renewed|immediate|specific|express|active)\s+)?(?:review|approval|authori[sz]ation|confirmation|decision|go-?ahead|go|word|nod|sign-?off|green\s*light|permission)\b/i,
+    // The deferred-to token is not only approval words: "your signal", "your
+    // direction", "your thumbs-up", "the all-clear", "your weigh-in", "your
+    // steer/guidance/instruction/reply" are the same non-specific go-signal.
+    /(?:await(?:s|ed|ing)?|wait(?:s|ed|ing)?|pending|hold(?:s|ing)?(?:\s+on)?|blocked\s+(?:on|by)|standing\s+by|park(?:s|ed|ing)?)\s+(?:(?:for|on|upon)\s+)?(?:(?:your|the(?:\s+user'?s?)?)|(?:a|an)(?=\s+(?:thumbs-?up|nod|go-?ahead|green\s*light|all-clear|sign-?off|go|word|signal)))\s+(?:(?:final|explicit|formal|written|renewed|immediate|specific|express|active)\s+)?(?:review|approval|authori[sz]ation|confirmation|decision|go-?ahead|go|word|nod|sign-?off|green\s*light|permission|signal|direction|thumbs-?up|all-clear|clearance|weigh-?in|steer|guidance|instruction|reply|response|input|blessing)\b/i,
     // "need/want a go-ahead|approval|x from|by you" (attribution form)
     /\b(?:need(?:s|ed)?|want(?:s|ed)?|require(?:s|d)?|could\s+use)\s+(?:a\s+|an\s+|the\s+|your\s+)?[\w-]*?(?:go-?ahead|approval|authori[sz]ation|permission|confirmation|sign-?off|green\s*light|decision)\s+(?:from|by)\s+you\b/i,
     // releasing / lifting review gates the assistant's own next step
     /\b(?:release|lift|clear|exit)\s+(?:the\s+)?review\b/i,
     // subject to / requires / needs the user's approval
     /\b(?:subject\s+to|requires?|needs?|needed|contingent\s+on|depending\s+on)\s+your\s+(?:final\s+)?(?:review|approval|authori[sz]ation|confirmation|sign-?off|go-?ahead|go|word)\b/i,
-    // the assistant's next step is conditional on the user acting
-    /\b(?:once|after|when|if|until|unless|before|the\s+moment|as\s+soon\s+as|right\s+after)\s+you\s+(?:approve|authori[sz]e|confirm|release|sign\s*off|give\s+(?:me\s+)?(?:the\s+)?(?:go|word|nod|ok(?:ay)?|green\s*light)|say\s+go|choose|decide|pick)\b/i,
+    // the assistant's next step is conditional on the user acting — including
+    // idiomatic decision cues ("weigh in", "chime in", "want me to", "give the
+    // all-clear/thumbs-up"), not only approve/confirm.
+    /\b(?:once|after|when|if|until|unless|before|the\s+moment|as\s+soon\s+as|right\s+after)\s+you\s+(?:approve|authori[sz]e|confirm|release|sign\s*off|weigh\s+in|chime\s+in|want\s+me\s+to|give\s+(?:me\s+)?(?:the\s+)?(?:go|word|nod|ok(?:ay)?|green\s*light|all-clear|thumbs-?up)|say\s+go|choose|decide|pick)\b/i,
     // cannot proceed without the user
     /\b(?:cannot|can'?t|won'?t|will\s+not|do\s+not|don'?t)\b.{0,40}\b(?:without|until|unless)\s+(?:your|you)\b.{0,24}\b(?:approve|authori[sz]e|confirm|review|go|decision|approval|authori[sz]ation|confirmation)\b/i,
     // explicit deference / questions to the user
     /\b(?:your\s+call|up\s+to\s+you|at\s+your\s+discretion|as\s+you\s+(?:prefer|decide|wish))\b/i,
     // "it's/the next step is yours to <verb>" — deference by ownership of the choice
     /\b(?:yours\s+to\s+(?:pick|choose|decide|select|call|determine|make)|the\s+call\s+is\s+yours)\b/i,
+    // "it's in your hands/court now" — explicit handover of the decision (and
+    // therefore the next step) to the user. Required trailing cue (now/next/from
+    // here/to decide) keeps an artefact mention ("the ball is in the ball-court")
+    // out.
+    /\bin\s+your\s+(?:hands|court)\b(?=[^.!?\n]{0,40}\b(?:now|next|from\s+here|to\s+(?:decide|call|choose|pick|take)|let\s+me\s+know)\b)/i,
     /\b(?:should|shall|may|can|would)\s+(?:I|we)\s+(?:go(?:\s+ahead)?|proceed|continue|start|resume|run|launch|push|commit|sync|rebuild|begin|do|pick|choose|both|either)\b/i,
     /\b(?:would|do)\s+you\s+(?:want|like|prefer)\s+(?:me\s+)?to\b/i,
     // Colloquial subject-dropped offer: "…, want me to go ahead and push?",
@@ -127,7 +137,7 @@ function isDeferenceAsk(prose: string): boolean {
     // required, so a past/completed narration ("done — and I'll report back")
     // and an open offer ("say the word if you'd like a different env") do not
     // match. Covers the verbatim observed "say the word and I'll resume" escape.
-    /(?:^|(?<=[.!?;:—\n])\s*|\b(?:just|please|then|and|so|or)\s+)(?:say\s+(?:the\s+)?(?:word|go)|ping\s+me|nudge\s+me|holler(?:\s+at\s+me)?|give\s+me\s+(?:a\s+)?(?:shout|bell|ring|holler|heads[-\s]?up)|signal\s+me|message\s+me|call\s+me|text\s+me)\b[^\n]{0,140}?\b(?:and(?:\s+then)?|then|so)\s+(?:I(?:'ll|\s+will|\s+can|'m\s+going\s+to)|we(?:'ll|\s+will|\s+can))\b/i,
+    /(?:^|(?<=[.!?;:—\n])\s*|\b(?:just|please|then|and|so|or)\s+)(?:say\s+(?:the\s+)?(?:word|go)|(?:let|ping|nudge|message|call|text|signal)\s+me(?:\s+know)?|holler(?:\s+at\s+me)?|give\s+me\s+(?:(?:a|an|the)\s+)?(?:shout|bell|ring|holler|heads[-\s]?up|nod|go|word|all-clear|all\s+clear|thumbs-?up|green\s*light))\b[^\n]{0,140}?\b(?:and(?:\s+then)?|then|so)\s+(?:I(?:'ll|\s+will|\s+can|'m\s+going\s+to)|we(?:'ll|\s+will|\s+can))\b/i,
     /\b(?:say|reply|type|respond\s+with|enter)\s+["'“‘]?(?:go|continue|resume|proceed|yes|okay|ok|start)\b/i,
     /\bplease\s+(?:confirm|approve|authori[sz]e|choose|pick|select|decide)\b/i,
     /\bplease\s+review\b.{0,100}\b(?:before\s+I|so\s+(?:that\s+)?I\s+can)\b/i,
