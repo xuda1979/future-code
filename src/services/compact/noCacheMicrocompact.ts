@@ -137,10 +137,39 @@ export type NoCacheClearOutcome = {
 }
 
 /**
+ * Key for the distilled tool_use input preview. The object shape keeps the
+ * Anthropic tool_use.input schema (object) intact while signaling that the
+ * original arguments were removed.
+ */
+export const TOOL_USE_DISTILLED_KEY = 'distilled_arguments'
+
+/**
+ * Distill a tool_use input to a short labeled preview. Idempotent by
+ * construction: once distilled the input is small, and inputs at or under
+ * the preview limit pass through untouched.
+ */
+export function distillToolUseInput(input: unknown, previewChars: number): unknown {
+  let raw: string
+  try {
+    raw = JSON.stringify(input) ?? ''
+  } catch {
+    raw = String(input)
+  }
+  if (raw.length <= previewChars) return input
+  return {
+    [TOOL_USE_DISTILLED_KEY]:
+      raw.slice(0, previewChars) + `…(${raw.length} chars removed)`,
+  }
+}
+
+/**
  * Content-replace all but the most recent `keepRecent` compactable tool
- * results with `stubMarker`. Idempotent: blocks already showing the stub
- * (from this path or time-based MC, which shares the marker) are skipped,
- * and a run that would save zero tokens returns null (no-op).
+ * results with `stubMarker`, and distill the paired assistant tool_use
+ * inputs for the same cleared ids (measured at ~30-32% of the billed
+ * window — pure recurring cost in the no-cache regime). Idempotent: result
+ * blocks already showing the stub (from this path or time-based MC, which
+ * shares the marker) and inputs already at/under the preview limit are
+ * skipped, and a run that would save zero tokens returns null (no-op).
  *
  * `compactableToolIds` is the caller's compactable tool_use_id list in
  * encounter order (microCompact.ts collectCompactableToolIds); the last
@@ -152,8 +181,11 @@ export function clearOldToolResultsForNoCache(input: {
   keepRecent: number
   stubMarker: string
   calculateTokens: (block: unknown) => number
+  toolUsePreviewChars?: number
+  calculateInputTokens?: (input: unknown) => number
 }): NoCacheClearOutcome | null {
   const keepRecent = Math.max(1, input.keepRecent)
+  const previewChars = input.toolUsePreviewChars ?? 200
   const ids = input.compactableToolIds
   if (ids.length <= keepRecent) return null
   const keepSet = new Set(ids.slice(-keepRecent))
@@ -165,36 +197,63 @@ export function clearOldToolResultsForNoCache(input: {
   const messages = (input.messages as readonly Record<string, unknown>[]).map(
     message => {
       const type = (message as Record<string, unknown>)?.type
-      const content = (message as Record<string, unknown>)?.message
-        ? ((message as Record<string, unknown>).message as Record<string, unknown>)
-            .content
+      const inner = (message as Record<string, unknown>)?.message
+      const content = inner
+        ? (inner as Record<string, unknown>).content
         : undefined
-      if (type !== 'user' || !Array.isArray(content)) return message
+      if (type !== 'user' && type !== 'assistant') return message
+      if (!Array.isArray(content)) return message
       let touched = false
       const newContent = (
         content as readonly Record<string, unknown>[]
       ).map(block => {
-        if (
-          block?.type !== 'tool_result' ||
-          !clearSet.has(
-            (block as Record<string, unknown>).tool_use_id as string,
-          ) ||
-          (block as Record<string, unknown>).content === input.stubMarker
-        ) {
-          return block
+        const blockType = block?.type
+        if (blockType === 'tool_result') {
+          if (
+            !clearSet.has(
+              (block as Record<string, unknown>).tool_use_id as string,
+            ) ||
+            (block as Record<string, unknown>).content === input.stubMarker
+          ) {
+            return block
+          }
+          const saved = input.calculateTokens(block)
+          if (saved <= 0) return block
+          tokensSaved += saved
+          clearedCount += 1
+          touched = true
+          return { ...(block as object), content: input.stubMarker }
         }
-        const saved = input.calculateTokens(block)
-        if (saved <= 0) return block
-        tokensSaved += saved
-        clearedCount += 1
-        touched = true
-        return { ...(block as object), content: input.stubMarker }
+        if (blockType === 'tool_use' && input.calculateInputTokens) {
+          const id = (block as Record<string, unknown>).id as string
+          const toolInput = (block as Record<string, unknown>).input
+          if (!clearSet.has(id)) return block
+          // Idempotency: never re-distill an already-distilled input.
+          if (
+            toolInput &&
+            typeof toolInput === 'object' &&
+            TOOL_USE_DISTILLED_KEY in (toolInput as object)
+          ) {
+            return block
+          }
+          const distilled = distillToolUseInput(toolInput, previewChars)
+          if (distilled === toolInput) return block
+          const original = JSON.stringify(toolInput) ?? ''
+          const replacement = JSON.stringify(distilled) ?? ''
+          const saved = input.calculateInputTokens(original) - input.calculateInputTokens(replacement)
+          if (saved <= 0) return block
+          tokensSaved += saved
+          clearedCount += 1
+          touched = true
+          return { ...(block as object), input: distilled }
+        }
+        return block
       })
       if (!touched) return message
       return {
         ...message,
         message: {
-          ...((message as Record<string, unknown>).message as object),
+          ...(inner as object),
           content: newContent,
         },
       }

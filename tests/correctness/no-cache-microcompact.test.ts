@@ -8,7 +8,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   NO_CACHE_MC_DEFAULTS,
+  TOOL_USE_DISTILLED_KEY,
   clearOldToolResultsForNoCache,
+  distillToolUseInput,
   evaluateNoCacheTrigger,
   hasNoCacheSignal,
   resolveNoCacheMCConfig,
@@ -216,4 +218,89 @@ test('clearOldToolResultsForNoCache: no-op when within keepRecent', () => {
     }),
     null,
   )
+})
+
+test('distillToolUseInput: preview keeps small inputs, labels large ones', () => {
+  const small = { command: 'ls -la' }
+  assert.equal(distillToolUseInput(small, 200), small)
+  const big = { file_path: '/x', content: 'y'.repeat(5_000) }
+  const distilled = distillToolUseInput(big, 200) as Record<string, unknown>
+  assert.notEqual(distilled, big)
+  assert.equal(typeof distilled[TOOL_USE_DISTILLED_KEY], 'string')
+  assert.ok(
+    (distilled[TOOL_USE_DISTILLED_KEY] as string).endsWith(
+      `${JSON.stringify(big).length} chars removed)`,
+    ),
+  )
+})
+
+test('clearOldToolResultsForNoCache: distills paired old tool_use inputs', () => {
+  const ids = ['t1', 't2', 't3', 't4']
+  const bigInput = { command: 'cat', args: 'z'.repeat(4_000) }
+  const messages: unknown[] = [
+    {
+      type: 'assistant',
+      message: {
+        role: 'assistant',
+        content: [
+          { type: 'tool_use', id: 't1', name: 'Bash', input: bigInput },
+          { type: 'tool_use', id: 't2', name: 'Bash', input: { command: 'ls' } },
+        ],
+      },
+    },
+    userMessage([
+      { id: 't1', text: 'out1' },
+      { id: 't2', text: 'out2' },
+    ]),
+    {
+      type: 'assistant',
+      message: {
+        role: 'assistant',
+        content: [{ type: 'tool_use', id: 't3', name: 'Read', input: { path: '/a' } }],
+      },
+    },
+    userMessage([{ id: 't3', text: 'out3' }]),
+    userMessage([{ id: 't4', text: 'out4' }]),
+  ]
+  const calcInput = (raw: unknown) =>
+    Math.ceil((typeof raw === 'string' ? raw : JSON.stringify(raw) ?? '').length / 4)
+
+  const outcome = clearOldToolResultsForNoCache({
+    messages,
+    compactableToolIds: ids,
+    keepRecent: 1,
+    stubMarker: '[Old tool result content cleared]',
+    calculateTokens,
+    toolUsePreviewChars: 200,
+    calculateInputTokens: calcInput,
+  })
+  assert.ok(outcome)
+  // t1 big input distilled; t2 small input untouched; t3 kept id kept.
+  const asst = (outcome.messages[0] as any).message.content
+  const t1Block = asst.find((b: any) => b.type === 'tool_use' && b.id === 't1')
+  const t2Block = asst.find((b: any) => b.type === 'tool_use' && b.id === 't2')
+  assert.ok(t1Block.input[TOOL_USE_DISTILLED_KEY])
+  assert.deepEqual(t2Block.input, { command: 'ls' })
+  // Result blocks cleared for t1..t3; t4 (kept id) lives in messages[4].
+  assert.equal(
+    (outcome.messages[1] as any).message.content[0].content,
+    '[Old tool result content cleared]',
+  )
+  assert.equal(
+    (outcome.messages[4] as any).message.content[0].content,
+    'out4',
+  )
+  assert.equal(outcome.clearedCount, 4) // 3 results + 1 distilled input
+
+  // Idempotent: second run saves nothing → null.
+  const second = clearOldToolResultsForNoCache({
+    messages: outcome.messages,
+    compactableToolIds: ids,
+    keepRecent: 1,
+    stubMarker: '[Old tool result content cleared]',
+    calculateTokens,
+    toolUsePreviewChars: 200,
+    calculateInputTokens: calcInput,
+  })
+  assert.equal(second, null)
 })

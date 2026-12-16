@@ -323,6 +323,10 @@ export async function microcompactMessages(
       stubMarker: TIME_BASED_MC_CLEARED_MESSAGE,
       calculateTokens: block =>
         calculateToolResultTokens(block as ToolResultBlockParam),
+      // Old tool_use inputs are ~30-32% of the measured billed window —
+      // pure recurring cost in the no-cache regime. Keep a labeled preview.
+      toolUsePreviewChars: 200,
+      calculateInputTokens: raw => roughTokenCountEstimation(raw),
     })
     if (outcome) {
       logEvent('tengu_no_cache_microcompact', {
