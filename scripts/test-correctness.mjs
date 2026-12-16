@@ -50,6 +50,7 @@ gate(process.execPath, ["--experimental-strip-types", "--test", "--test-concurre
   "tests/correctness/entrypoint-derivation.test.ts",
   "tests/correctness/goal-prefix-stability.test.ts",
   "tests/correctness/tool-result-budget.test.ts",
+  "tests/correctness/no-cache-microcompact.test.ts",
   "tests/correctness/permission-delivery.test.ts",
   "tests/correctness/permission-defaults.test.ts",
   "tests/correctness/remote-permission-closure.test.ts",

@@ -28,6 +28,11 @@ import {
   getTimeBasedMCConfig,
   type TimeBasedMCConfig,
 } from './timeBasedMCConfig.js'
+import {
+  clearOldToolResultsForNoCache,
+  evaluateNoCacheTrigger,
+  resolveNoCacheMCConfig,
+} from './noCacheMicrocompact.js'
 
 // Inline from utils/toolResultStorage.ts — importing that file pulls in
 // sessionStorage → utils/messages → services/api/errors, completing a
@@ -289,6 +294,57 @@ export async function microcompactMessages(
   // For contexts where cached microcompact is not available (external builds,
   // non-ant users, unsupported models, sub-agents), no compaction happens here;
   // autocompact handles context pressure instead.
+
+  // No-cache fallback: when the last assistant usage proves the provider
+  // billed the whole context as fresh input (no cache_read/cache_creation —
+  // accurate since the cache-field passthrough) and the estimated context is
+  // large, clear old tool results before the request. On such providers the
+  // full context is re-billed every call, so clearing can never cause a cache
+  // miss — there is no cache to miss. Real-cache deployments carry positive
+  // cache fields and never enter this path.
+  const noCacheConfig = resolveNoCacheMCConfig(process.env as Record<string, string | undefined>)
+  const lastAssistant = messages.findLast(m => m.type === 'assistant')
+  if (
+    // Require an explicit main-thread source: analysis-only callers
+    // (/context, /compact, analyzeContext) invoke this without a source and
+    // must not trigger clears (same rule as the time-based path).
+    querySource &&
+    isMainThreadSource(querySource) &&
+    evaluateNoCacheTrigger({
+      estimatedTokens: estimateMessageTokens(messages),
+      usage: lastAssistant?.type === 'assistant' ? lastAssistant.message.usage : undefined,
+      config: noCacheConfig,
+    })
+  ) {
+    const outcome = clearOldToolResultsForNoCache({
+      messages: messages as unknown as Record<string, unknown>[],
+      compactableToolIds: collectCompactableToolIds(messages),
+      keepRecent: noCacheConfig.keepRecent,
+      stubMarker: TIME_BASED_MC_CLEARED_MESSAGE,
+      calculateTokens: block =>
+        calculateToolResultTokens(block as ToolResultBlockParam),
+    })
+    if (outcome) {
+      logEvent('tengu_no_cache_microcompact', {
+        tokensSaved: outcome.tokensSaved,
+        toolsCleared: outcome.clearedCount,
+        toolsKept: outcome.keptCount,
+        triggerTokens: noCacheConfig.triggerTokens,
+      })
+      logForDebugging(
+        `[NO-CACHE MC] provider reported no cached prompt share; cleared ${outcome.clearedCount} old tool results (~${outcome.tokensSaved} tokens), kept last ${outcome.keptCount}`,
+      )
+      suppressCompactWarning()
+      // Content changed → any cached-MC state registered on prior turns is
+      // stale (same hazard the time-based path resets for). Reset it.
+      resetMicrocompactState()
+      if (feature('PROMPT_CACHE_BREAK_DETECTION') && querySource) {
+        notifyCacheDeletion(querySource)
+      }
+      return { messages: outcome.messages as unknown as Message[] }
+    }
+  }
+
   return { messages }
 }
 
