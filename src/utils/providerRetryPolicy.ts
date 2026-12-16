@@ -33,3 +33,24 @@ export function parseProviderRetryAfter(value: string | null, now = Date.now(), 
     /^[A-Za-z]/.test(text) ? Date.parse(text) - now : NaN
   return Number.isFinite(ms) && ms >= 0 ? Math.min(maxWaitMs, Math.ceil(ms)) : null
 }
+
+/** Quota/credit exhaustion signal. Providers surface "out of quota" as a
+ * terminal-looking HTTP 400/402 (invalid_request / authentication) rather than
+ * 429, but the condition is transient: quota resets or is topped up and the
+ * exact same request then succeeds. Treating it as permanent parks a session
+ * forever and never resumes when the provider recovers. Detect it from the
+ * provider diagnostic text so foreground persistent retry can wait it out. */
+export function isQuotaExhaustionError(status: number | undefined, message: string | undefined): boolean {
+  if (status !== undefined && status !== 400 && status !== 402) return false
+  const text = (message ?? '').toLowerCase()
+  if (!text) return false
+  return (
+    // Chinese provider diagnostics (额度耗尽 = quota exhausted) and similar
+    /额度耗尽|余额不足|配额已用尽|用量已达上限/.test(message ?? '') ||
+    /\bquota\b[^.]{0,40}\b(?:exhaust|exceed|limit|reached|reset|insufficient)\b/.test(text) ||
+    /\binsufficient[_ ](?:quota|credit|balance|funds|tokens)\b/.test(text) ||
+    /\bcredit balance is too low\b/.test(text) ||
+    /\b(?:out of|no) (?:quota|credits?|balance)\b/.test(text) ||
+    /\busage[_ ]limit[_ ]reached\b/.test(text)
+  )
+}

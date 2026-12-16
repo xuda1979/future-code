@@ -48,6 +48,7 @@ import { REPEATED_529_ERROR_MESSAGE } from './errors.js'
 import { extractConnectionErrorDetails } from './errorUtils.js'
 import {
   isProviderTransportError,
+  isQuotaExhaustionError,
   isTransientProviderStatus,
   parseProviderRetryAfter,
 } from '../../utils/providerRetryPolicy.js'
@@ -398,7 +399,11 @@ export async function* withRetry<T>(
         isPersistentRetryEnabled() &&
         isForegroundRetrySource(options.querySource) &&
         !isMockRateLimitError(error) &&
-        (isTransientProviderError(error) || isConnectionLevelError(error))
+        (isTransientProviderError(error) || isConnectionLevelError(error) ||
+          isQuotaExhaustionError(
+            error instanceof APIError ? error.status : undefined,
+            error instanceof APIError ? error.message : errorMessage(error),
+          ))
       if (attempt > maxRetries && !persistent) {
         throw new CannotRetryError(error, retryContext)
       }

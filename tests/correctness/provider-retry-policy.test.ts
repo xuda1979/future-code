@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { isProviderTransportError, isTransientProviderStatus, parseProviderRetryAfter } from '../../src/utils/providerRetryPolicy.ts'
+import { isProviderTransportError, isQuotaExhaustionError, isTransientProviderStatus, parseProviderRetryAfter } from '../../src/utils/providerRetryPolicy.ts'
 
 test('provider outages include gateway disconnects but exclude credential and configuration failures', () => {
   for (const status of [408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 529, 599])
@@ -30,4 +30,22 @@ test('Retry-After parsing preserves fractional seconds and dates without accepti
   assert.equal(parseProviderRetryAfter('999999999999', now, 21600000), 21600000)
   for (const value of [null, '', '-1', '1second', '10junk', '1e6', 'Infinity', 'NaN', 'garbage'])
     assert.equal(parseProviderRetryAfter(value, now), null, String(value))
+})
+
+test('quota exhaustion is recognised as recoverable from 400/402 provider diagnostics', () => {
+  // Chinese provider diagnostic observed in real transcripts (额度耗尽 = quota exhausted).
+  assert.equal(isQuotaExhaustionError(400, 'API Error: 400 {"error":{"message":"请求参数错误/额度耗尽，请联系管理员","type":"invalid_request_error","code":"invalid_request"}}'), true)
+  assert.equal(isQuotaExhaustionError(402, '{"error":{"message":"balance insufficient","code":"insufficient_quota"}}'), true)
+  assert.equal(isQuotaExhaustionError(400, 'insufficient_quota: your quota has been exhausted'), true)
+  assert.equal(isQuotaExhaustionError(400, 'Credit balance is too low'), true)
+  assert.equal(isQuotaExhaustionError(400, 'usage_limit_reached'), true)
+  assert.equal(isQuotaExhaustionError(undefined, '额度耗尽'), true)
+  // A generic invalid_request 400, auth failure or non-quota 400 stays terminal.
+  assert.equal(isQuotaExhaustionError(400, 'invalid JSON'), false)
+  assert.equal(isQuotaExhaustionError(400, 'prompt is too long'), false)
+  assert.equal(isQuotaExhaustionError(401, '额度耗尽'), false)
+  assert.equal(isQuotaExhaustionError(403, 'quota'), false)
+  assert.equal(isQuotaExhaustionError(500, 'quota'), false)
+  assert.equal(isQuotaExhaustionError(400, ''), false)
+  assert.equal(isQuotaExhaustionError(400, undefined), false)
 })
