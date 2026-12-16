@@ -1,0 +1,219 @@
+// Regression gate for no-cache microcompact: external builds get no
+// microcompaction today (cached MC is ant-gated, time-based MC defaults
+// off), so old tool results recur in the billed window on providers that
+// report no cached prompt share. The trigger must require proof of "no
+// cache signal" in the last assistant usage so real-cache deployments are
+// never harmed, and clearing must be idempotent and keep working context.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  NO_CACHE_MC_DEFAULTS,
+  clearOldToolResultsForNoCache,
+  evaluateNoCacheTrigger,
+  hasNoCacheSignal,
+  resolveNoCacheMCConfig,
+} from '../../src/services/compact/noCacheMicrocompact.ts'
+
+function userMessage(toolResults: Array<{ id: string; text: string }>) {
+  return {
+    type: 'user',
+    message: {
+      role: 'user',
+      content: toolResults.map(r => ({
+        type: 'tool_result',
+        tool_use_id: r.id,
+        content: r.text,
+      })),
+    },
+  }
+}
+
+function calculateTokens(block: unknown): number {
+  const content = (block as { content?: unknown }).content
+  return typeof content === 'string' ? Math.ceil(content.length / 4) : 0
+}
+
+test('resolveNoCacheMCConfig: defaults, disable flag, and clamping', () => {
+  const defaults = resolveNoCacheMCConfig({})
+  assert.equal(defaults.enabled, true)
+  assert.equal(defaults.triggerTokens, NO_CACHE_MC_DEFAULTS.triggerTokens)
+  assert.equal(defaults.keepRecent, NO_CACHE_MC_DEFAULTS.keepRecent)
+
+  const disabled = resolveNoCacheMCConfig({
+    FUTURE_CODE_DISABLE_NO_CACHE_MC: '1',
+  })
+  assert.equal(disabled.enabled, false)
+
+  // Clamped to sane ranges, falls back on garbage.
+  assert.equal(
+    resolveNoCacheMCConfig({ FUTURE_CODE_NO_CACHE_MC_TRIGGER_TOKENS: '1000' })
+      .triggerTokens,
+    50_000,
+  )
+  assert.equal(
+    resolveNoCacheMCConfig({
+      FUTURE_CODE_NO_CACHE_MC_TRIGGER_TOKENS: '999999999',
+    }).triggerTokens,
+    500_000,
+  )
+  assert.equal(
+    resolveNoCacheMCConfig({ FUTURE_CODE_NO_CACHE_MC_KEEP_RECENT: '0' })
+      .keepRecent,
+    1,
+  )
+  assert.equal(
+    resolveNoCacheMCConfig({ FUTURE_CODE_NO_CACHE_MC_KEEP_RECENT: 'abc' })
+      .keepRecent,
+    NO_CACHE_MC_DEFAULTS.keepRecent,
+  )
+})
+
+test('hasNoCacheSignal: real input anchor with no cached share', () => {
+  // No cache fields at all (bridge omits them when provider reports none).
+  assert.equal(hasNoCacheSignal({ input_tokens: 88_000, output_tokens: 512 }), true)
+  // Explicit zero cache fields count as no signal.
+  assert.equal(
+    hasNoCacheSignal({
+      input_tokens: 88_000,
+      cache_read_input_tokens: 0,
+      cache_creation_input_tokens: 0,
+    }),
+    true,
+  )
+  // Any positive cached share means a real cache exists — not this path.
+  assert.equal(
+    hasNoCacheSignal({ input_tokens: 400, cache_read_input_tokens: 87_600 }),
+    false,
+  )
+  assert.equal(
+    hasNoCacheSignal({
+      input_tokens: 88_000,
+      cache_creation_input_tokens: 5_000,
+    }),
+    false,
+  )
+  // No real input anchor (estimate shape / garbage) → refuse to fire.
+  assert.equal(hasNoCacheSignal(undefined), false)
+  assert.equal(hasNoCacheSignal({}), false)
+  assert.equal(hasNoCacheSignal({ input_tokens: 0 }), false)
+  assert.equal(hasNoCacheSignal('nope'), false)
+})
+
+test('evaluateNoCacheTrigger: requires enabled + threshold + no-cache usage', () => {
+  const config = resolveNoCacheMCConfig({})
+  const noCacheUsage = { input_tokens: 120_000, output_tokens: 100 }
+  const cacheUsage = { input_tokens: 2_000, cache_read_input_tokens: 118_000 }
+
+  // Fires: over threshold, no cache signal.
+  assert.equal(
+    evaluateNoCacheTrigger({
+      estimatedTokens: 150_000,
+      usage: noCacheUsage,
+      config,
+    }),
+    true,
+  )
+  // Under threshold → no fire even without cache.
+  assert.equal(
+    evaluateNoCacheTrigger({ estimatedTokens: 90_000, usage: noCacheUsage, config }),
+    false,
+  )
+  // Cache present → never fires (real-cache deployment stays dormant).
+  assert.equal(
+    evaluateNoCacheTrigger({ estimatedTokens: 150_000, usage: cacheUsage, config }),
+    false,
+  )
+  // Disabled config → never fires.
+  assert.equal(
+    evaluateNoCacheTrigger({
+      estimatedTokens: 150_000,
+      usage: noCacheUsage,
+      config: { ...config, enabled: false },
+    }),
+    false,
+  )
+  // Usage with no anchor → never fires.
+  assert.equal(
+    evaluateNoCacheTrigger({ estimatedTokens: 150_000, usage: {}, config }),
+    false,
+  )
+})
+
+test('clearOldToolResultsForNoCache: clears all but last N, idempotent', () => {
+  const ids = ['t1', 't2', 't3', 't4', 't5', 't6', 't7']
+  const big = 'x'.repeat(40_000)
+  const messages = [
+    userMessage([{ id: 't1', text: big }]),
+    { type: 'assistant', message: { role: 'assistant', content: [] } },
+    userMessage([{ id: 't2', text: big }, { id: 't3', text: big }]),
+    userMessage([{ id: 't4', text: big }]),
+    userMessage([{ id: 't5', text: 'small' }, { id: 't6', text: big }]),
+    userMessage([{ id: 't7', text: big }]),
+  ]
+  const stub = '[Old tool result content cleared]'
+
+  const outcome = clearOldToolResultsForNoCache({
+    messages,
+    compactableToolIds: ids,
+    keepRecent: 2,
+    stubMarker: stub,
+    calculateTokens,
+  })
+  assert.ok(outcome)
+  // t1..t4 big + t5 small all cleared (everything not kept, matching
+  // time-based MC semantics — the stub is inline, no reference cost);
+  // t6, t7 kept as working context.
+  assert.equal(outcome.keptCount, 2)
+  const getContent = (msgs: unknown[], id: string): unknown => {
+    for (const m of msgs as Array<Record<string, any>>) {
+      for (const b of m.message?.content ?? []) {
+        if (b.type === 'tool_result' && b.tool_use_id === id) return b.content
+      }
+    }
+    return undefined
+  }
+  assert.equal(getContent(outcome.messages, 't1'), stub)
+  assert.equal(getContent(outcome.messages, 't2'), stub)
+  assert.equal(getContent(outcome.messages, 't3'), stub)
+  assert.equal(getContent(outcome.messages, 't4'), stub)
+  assert.equal(getContent(outcome.messages, 't5'), stub)
+  assert.notEqual(getContent(outcome.messages, 't6'), stub)
+  assert.notEqual(getContent(outcome.messages, 't7'), stub)
+  // 4 big blocks (10K tok each) + the small one (2 tok) saved.
+  assert.equal(outcome.tokensSaved, 4 * 10_000 + 2)
+  assert.equal(outcome.clearedCount, 5)
+
+  // Idempotent: second run with stubs in place saves nothing → null.
+  const second = clearOldToolResultsForNoCache({
+    messages: outcome.messages,
+    compactableToolIds: ids,
+    keepRecent: 2,
+    stubMarker: stub,
+    calculateTokens,
+  })
+  assert.equal(second, null)
+})
+
+test('clearOldToolResultsForNoCache: no-op when within keepRecent', () => {
+  const messages = [userMessage([{ id: 't1', text: 'x'.repeat(1000) }])]
+  assert.equal(
+    clearOldToolResultsForNoCache({
+      messages,
+      compactableToolIds: ['t1', 't2'],
+      keepRecent: 5,
+      stubMarker: '[Old tool result content cleared]',
+      calculateTokens,
+    }),
+    null,
+  )
+  assert.equal(
+    clearOldToolResultsForNoCache({
+      messages,
+      compactableToolIds: ['t1'],
+      keepRecent: 1,
+      stubMarker: '[Old tool result content cleared]',
+      calculateTokens,
+    }),
+    null,
+  )
+})
