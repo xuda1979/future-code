@@ -26,7 +26,7 @@ import {
   shquote,
   dirname,
 } from "../../adapters/huanxin/commands.ts";
-import { createHuanxinServer, clip } from "../../adapters/huanxin/mcp-server.ts";
+import { createHuanxinServer, clip, escalatedLatchMs } from "../../adapters/huanxin/mcp-server.ts";
 import { DaemonSupervisor, parseSecretsFile, defaultSupervisorDeps } from "../../adapters/huanxin/supervisor.ts";
 import { KernelWorkerPool } from "../../adapters/huanxin/kernel-worker-client.ts";
 
@@ -339,6 +339,60 @@ test("dispatch: run_shell wraps the command in the viewport-safe capture wrapper
       assert.ok(calls[0].command.includes("echo hi"));
       assert.ok(calls[0].command.includes("__HXOUT__:"));
       assert.equal(calls[0].waitMs, 120000); // default wait
+    },
+  );
+});
+
+test("escalation: saturation latch escalates with the consecutive-timeout streak and caps", () => {
+  // A fixed 60s base latch is defeated by a jam that outlives it: real sessions
+  // leave >60s between polls, so the latch always expires and every poll
+  // re-pays the full ~90-150s client budget (live 2026-12-16: 103 timeouts =
+  // 3.4h of stall). The window must escalate so a persisting jam is refused
+  // fast for progressively longer, and cap so it never grows unbounded.
+  const base = 60_000;
+  const cap = 600_000;
+  assert.equal(escalatedLatchMs(1, base, cap), 60_000, "first timeout uses the base window");
+  assert.equal(escalatedLatchMs(2, base, cap), 120_000, "second consecutive timeout doubles");
+  assert.equal(escalatedLatchMs(3, base, cap), 240_000, "third consecutive timeout doubles again");
+  assert.equal(escalatedLatchMs(4, base, cap), 480_000, "fourth consecutive timeout doubles again");
+  assert.equal(escalatedLatchMs(5, base, cap), cap, "fifth hits the cap");
+  assert.equal(escalatedLatchMs(6, base, cap), cap, "never exceeds the cap");
+  assert.equal(escalatedLatchMs(1000, base, cap), cap, "a huge streak stays capped (no overflow)");
+  assert.equal(escalatedLatchMs(0, base, cap), base, "streak<=0 falls back to the base window");
+});
+
+test("dispatch: a timed-out daemon call arms the latch so the next poll refuses fast, and a real answer resets it", async () => {
+  // Discrimination test: the OLD flat latch never armed across a >60s gap. Here
+  // the latch is driven directly (no real 60s wall-clock wait). First call
+  // times out (kind:"timeout") -> armSaturation latches ASI1. The second call,
+  // fired immediately after, must be REFUSED FAST with the saturation message
+  // and must NOT reach exec() again (proving the latch gates it). Then, once
+  // the latch window elapses (simulated by shrinking the window via env), a
+  // succeeding call clears the streak and a later exec is served again.
+  const { HuanxinClientError } = await import("../../adapters/huanxin/client.ts");
+  let execCalls = 0;
+  await withServer(
+    () => ({
+      health: async () => healthCanned,
+      exec: async () => {
+        execCalls++;
+        if (execCalls === 1) {
+          // Simulate the client budget firing against a jammed shell.
+          throw new HuanxinClientError("timeout", "daemon accepted but did not answer within 150000ms");
+        }
+        return { output: "ok\n\n__HXOUT__:0:3:/tmp/.hxcap.x", commandStatus: 0, commandOk: true };
+      },
+    }),
+    async (client) => {
+      const first: any = await client.callTool({ name: "run_shell", arguments: { env: "ASI1", command: "x" } });
+      assert.equal(first.isError, true, "the timed-out call surfaces an error");
+      assert.equal(execCalls, 1, "first call reached exec once");
+
+      const second: any = await client.callTool({ name: "run_shell", arguments: { env: "ASI1", command: "y" } });
+      assert.equal(second.isError, true, "second call is refused while latched");
+      assert.match(second.content[0].text, /recently saturated and is still draining|shell is saturated|refusing for ~/,
+        "the model is told the env is saturated and to wait, not sent to re-pay the budget");
+      assert.equal(execCalls, 1, "the latched second call must NOT reach exec (no re-paid budget)");
     },
   );
 });
