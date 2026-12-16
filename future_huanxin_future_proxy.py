@@ -190,6 +190,41 @@ def _cached_tokens_from_usage(usage: dict[str, Any] | None) -> int | None:
     return None
 
 
+def _anthropic_cache_fields_from_usage(usage: dict[str, Any] | None, total_input: int) -> dict[str, int]:
+    """Anthropic-format cache fields for Future Code's usage accounting.
+
+    Future Code prices cache_read bytes at ~0.1x and reads context tokens as
+    input + cache_creation + cache_read + output, so the OpenAI-style TOTAL
+    prompt_tokens must be split: the provider-reported cached share moves out
+    of input_tokens into cache_read_input_tokens (never double-counted).
+    Without this split every Future Code turn billed its full context as
+    fresh input (cache hit ratio 0.0% across the largest session
+    transcripts) and stats-cache stayed blind.
+
+    Returns a dict overriding input_tokens with the uncached share whenever
+    the provider reports a cached share (spread AFTER the input_tokens key),
+    so context total stays invariant: input + cache_creation + cache_read
+    equals the previous total. Returns {} when the provider reports no
+    cached share or the input figure is an estimate (no provider usage),
+    keeping estimate-anchored responses byte-compatible with the previous
+    shape.
+    """
+    cached = _cached_tokens_from_usage(usage)
+    if cached is None or cached <= 0 or total_input <= 0:
+        return {}
+    cached = min(cached, total_input)
+    creation = usage.get("cache_creation_input_tokens") if isinstance(usage, dict) else None
+    creation = creation if isinstance(creation, int) and creation > 0 else 0
+    creation = min(creation, max(0, total_input - cached))
+    fields: dict[str, int] = {
+        "input_tokens": total_input - cached - creation,
+        "cache_read_input_tokens": cached,
+    }
+    if creation > 0:
+        fields["cache_creation_input_tokens"] = creation
+    return fields
+
+
 def _output_chars_from_blocks(blocks: list[dict[str, Any]]) -> tuple[int, int, int]:
     """(thinking, prose, tool-argument) char sizes of a content-block list."""
     thinking = prose = tool_args = 0
@@ -1828,6 +1863,14 @@ def future_response(server: ThreadingHTTPServer, body: dict[str, Any], upstream:
         "usage": {
             "input_tokens": input_tokens,
             "output_tokens": output_tokens,
+            # Split the provider-reported cached share out of the TOTAL
+            # prompt figure so Future Code prices cached bytes at ~0.1x and
+            # stats-cache sees the real hit ratio. {} when the input figure
+            # is an estimate, keeping that shape byte-compatible.
+            **_anthropic_cache_fields_from_usage(
+                upstream.get("usage") if isinstance(upstream.get("usage"), dict) else None,
+                input_tokens,
+            ),
         },
     }
     # E0 token-efficiency telemetry: log the raw counter components after the
@@ -2134,6 +2177,11 @@ class FutureStreamWriter:
                 "usage": {
                     "input_tokens": input_tokens,
                     "output_tokens": output_tokens,
+                    # Split the provider-reported cached share out of the TOTAL
+                    # prompt figure (Future Code's MessageStream merges these
+                    # fields when present). {} when the input figure is an
+                    # estimate, keeping that shape byte-compatible.
+                    **_anthropic_cache_fields_from_usage(self.usage, input_tokens),
                 },
             },
         )
