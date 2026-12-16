@@ -103,6 +103,18 @@ function isClientTimeout(e: unknown): boolean {
 }
 
 /**
+ * Saturation-latch window for the Nth consecutive client-side daemon timeout
+ * (streak >= 1). Doubles from `base` per timeout, capped at `cap`. Pure so the
+ * escalation policy is unit-testable without a live daemon. `streak` is clamped
+ * before the exponent so a long outage cannot overflow 2**n to Infinity (which
+ * would still Math.min to `cap`, but the clamp keeps the math explicit).
+ */
+export function escalatedLatchMs(streak: number, base: number, cap: number): number {
+  const n = Math.max(1, Math.floor(streak));
+  return Math.min(cap, base * 2 ** Math.min(n - 1, 16));
+}
+
+/**
  * Run a command in the env via the daemon's in-page xterm shell, but through
  * the viewport-safe capture wrapper (buildCapturedCommand): combined output is
  * captured to a temp file (head-preserving, capped at CAPTURE_CAP_BYTES) and a
@@ -127,11 +139,15 @@ async function runCapturedInEnv(
   opts: ShellScriptOptions,
   waitMs: number,
   onTimeout?: () => void,
+  onSuccess?: () => void,
   extra?: Record<string, unknown>,
 ): Promise<{ content: { type: "text"; text: string }[]; isError?: boolean }> {
   const x = extra ?? {};
   try {
     const res = await client.exec(buildCapturedCommand(command, opts), waitMs);
+    // The shell actually answered — clear any escalated saturation streak so a
+    // later one-off timeout restarts from the base window.
+    onSuccess?.();
     const raw = res.output ?? "";
     const cap = parseCapturedOutput(raw);
     const body = cap ? cap.output : raw;
@@ -363,10 +379,23 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           });
   supervisor?.startKeepalive();
 
-  // Sticky per-env saturation latch: set when admit() refuses; all exec calls
-  // to that env are refused for the latch window even as the queue briefly dips.
+  // Sticky per-env saturation latch: set when admit() refuses or a daemon-shell
+  // call times out; all exec calls to that env are refused for the latch window
+  // even as the queue briefly dips.
   const saturatedUntil = new Map<string, number>();
+  // Consecutive-timeout streak per env. A fixed base latch is not enough: a jam
+  // that outlives the 60s base keeps re-timing-out because inter-call gaps in a
+  // real session routinely exceed 60s, so the latch has always expired before
+  // the next poll and EVERY poll re-pays the full client budget (~90-150s).
+  // Live 2026-12-16 quantum-services: 103 sequential timeouts = 3.4h of pure
+  // stall on two daemons, median 94s each. Escalate the latch window on each
+  // consecutive timeout so a persisting jam is refused fast (2ms) for
+  // progressively longer, then reset on the first call the shell actually
+  // answers so recovery stays automatic and a one-off timeout does not leave
+  // the latch inflated.
+  const saturationStreak = new Map<string, number>();
   const admitLatchMs = () => Number(process.env.HX_ADMIT_LATCH_MS ?? 60_000);
+  const admitLatchMaxMs = () => Number(process.env.HX_ADMIT_LATCH_MAX_MS ?? 600_000);
 
   // Sticky per-env latch for the IN-DAEMON /kernel transport (run_kernel path 2).
   // The daemon's Jupyter backend can be down (observed fleet-wide HTTP 500
@@ -388,14 +417,39 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
    * for ~1h — each payed 51–93s — because the snapshot kept looking idle).
    * A timeout is ground truth the shell is jammed; latch it so subsequent
    * calls refuse fast instead of re-paying the full budget.
+   *
+   * The latch WINDOW escalates on each consecutive timeout (base → ×2 → … →
+   * capped at admitLatchMaxMs). A fixed 60s base is defeated by real sessions:
+   * the model's own retry pacing (and its intervening thinking) routinely
+   * leaves >60s between polls, so a persisting jam re-times-out on every poll
+   * and each one re-pays the full client budget. Live 2026-12-16
+   * quantum-services: 103 sequential timeouts on two daemons = 3.4h of pure
+   * stall, median 94s each, gaps 100–1800s. Escalation makes a jam that keeps
+   * timing out get refused fast (2ms) for minutes at a time instead of being
+   * re-probed and re-paying ~94–150s per attempt. The streak (and thus the
+   * window) resets on the first call the shell actually answers — see
+   * resetSaturation — so recovery stays automatic and a one-off timeout does
+   * not leave the latch inflated.
    */
   function armSaturation(spec: EnvSpec): void {
-    const ms = admitLatchMs();
-    saturatedUntil.set(spec.name, Date.now() + ms);
+    const streak = (saturationStreak.get(spec.name) ?? 0) + 1;
+    saturationStreak.set(spec.name, streak);
+    const escalated = escalatedLatchMs(streak, admitLatchMs(), admitLatchMaxMs());
+    saturatedUntil.set(spec.name, Date.now() + escalated);
     console.error(
       `[huanxin-mcp] daemon call to ${spec.name} timed out (shell busy behind an ` +
-        `idle-looking snapshot); arming saturation latch for ${ms}ms`,
+        `idle-looking snapshot); arming saturation latch for ${escalated}ms ` +
+        `(consecutive-timeout streak ${streak})`,
     );
+  }
+
+  /**
+   * Clear the saturation streak after a call the shell actually answered, so
+   * the next timeout (if the env re-jams) restarts from the base window rather
+   * than an inflated one. Called on every successful daemon-shell exec.
+   */
+  function resetSaturation(spec: EnvSpec): void {
+    saturationStreak.delete(spec.name);
   }
 
   /**
@@ -678,6 +732,7 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
             {},
             waitMs,
             () => armSaturation(spec),
+            () => resetSaturation(spec),
             // Honest transport signal: the caller asked for a PERSISTENT kernel
             // (variables survive across calls); this fallback is a ONE-SHOT
             // stdin subprocess over the shell — same result, but no namespace
@@ -745,7 +800,7 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           if (ready) return ready;
           // Use the viewport-safe captured path: raw daemon output silently
           // loses the head of long output (xterm viewport = TAIL only).
-          return runCapturedInEnv(createClient(spec), command, { cwd }, timeoutMs, () => armSaturation(spec));
+          return runCapturedInEnv(createClient(spec), command, { cwd }, timeoutMs, () => armSaturation(spec), () => resetSaturation(spec));
         }
 
         case "run_code": {
@@ -882,6 +937,7 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
             try {
               const client = createClient(spec);
               const sized = await client.exec(buildReadFileSizedCommand(path, maxBytes), waitMs);
+              resetSaturation(spec);
               if (!sized.commandOk) {
                 return fail(`read failed (status ${sized.commandStatus}): ${clip(sized.output ?? "").text}`);
               }
@@ -1043,6 +1099,7 @@ export function createHuanxinServer(opts: HuanxinServerOptions = {}): Server {
           let res: Awaited<ReturnType<DaemonLike["exec"]>>;
           try {
             res = await createClient(spec).exec(buildWriteFileCommand(path, b64), waitMs);
+            resetSaturation(spec);
           } catch (e) {
             if (isClientTimeout(e)) armSaturation(spec);
             return fail(errorText(e));
