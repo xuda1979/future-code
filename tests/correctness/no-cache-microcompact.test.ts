@@ -141,6 +141,55 @@ test('evaluateNoCacheTrigger: requires enabled + threshold + no-cache usage', ()
   )
 })
 
+test('evaluateNoCacheTrigger: billed input drives threshold past fixed-tax race', () => {
+  const config = resolveNoCacheMCConfig({})
+  const noCacheUsage = { input_tokens: 120_000, output_tokens: 100 }
+  const cacheUsage = { input_tokens: 2_000, cache_read_input_tokens: 118_000 }
+
+  // Fires on the billed measure alone: messages-only estimate undershoots
+  // because it excludes the system+tools fixed tax (observed autocompact
+  // boundary ~134K billed while the estimate stayed near the trigger).
+  assert.equal(
+    evaluateNoCacheTrigger({
+      estimatedTokens: 60_000,
+      billedInputTokens: 120_000,
+      usage: noCacheUsage,
+      config,
+    }),
+    true,
+  )
+  // Both measures under threshold → no fire.
+  assert.equal(
+    evaluateNoCacheTrigger({
+      estimatedTokens: 60_000,
+      billedInputTokens: 90_000,
+      usage: noCacheUsage,
+      config,
+    }),
+    false,
+  )
+  // Billed measure never overrides the usage gate: cache present → dormant.
+  assert.equal(
+    evaluateNoCacheTrigger({
+      estimatedTokens: 60_000,
+      billedInputTokens: 150_000,
+      usage: cacheUsage,
+      config,
+    }),
+    false,
+  )
+  // Undefined billed measure falls back to the estimate alone.
+  assert.equal(
+    evaluateNoCacheTrigger({
+      estimatedTokens: 150_000,
+      billedInputTokens: undefined,
+      usage: noCacheUsage,
+      config,
+    }),
+    true,
+  )
+})
+
 test('clearOldToolResultsForNoCache: clears all but last N, idempotent', () => {
   const ids = ['t1', 't2', 't3', 't4', 't5', 't6', 't7']
   const big = 'x'.repeat(40_000)
