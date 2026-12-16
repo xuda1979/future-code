@@ -109,21 +109,39 @@ export function hasNoCacheSignal(usage: unknown): boolean {
 }
 
 /**
- * Trigger decision: config enabled + context estimate at/over the trigger
- * threshold + last assistant usage proving no cached share was billed.
- * The estimate (not the last usage input figure) drives the threshold so a
- * single large turn cannot oscillate the decision.
+ * Trigger decision: config enabled + context at/over the trigger threshold +
+ * last assistant usage proving no cached share was billed.
+ *
+ * Two context measures feed the threshold, whichever is larger:
+ * - `estimatedTokens` (messages-only estimate) — always available, but
+ *   excludes the system prompt + tool schemas fixed tax, so it undershoots
+ *   the real billed context.
+ * - `billedInputTokens` (last assistant usage input share) — on no-cache
+ *   providers this is the EXACT billed context (no cache share exists), so
+ *   it is the authoritative measure; it lags one turn behind the pending
+ *   request, which is acceptable inside the autocompact headroom.
+ *
+ * Taking the max makes the trigger fire before autocompact even when the
+ * messages estimate alone would never reach the threshold (large fixed tax,
+ * e.g. MCP-heavy sessions where autocompact was observed at ~134K billed
+ * while the messages estimate stayed under 100K).
  */
 export function evaluateNoCacheTrigger(input: {
   estimatedTokens: number
+  billedInputTokens?: number
   usage: unknown
   config: NoCacheMCConfig
 }): boolean {
   if (!input.config.enabled) return false
-  if (
-    !Number.isFinite(input.estimatedTokens) ||
-    input.estimatedTokens < input.config.triggerTokens
-  ) {
+  const estimate = Number.isFinite(input.estimatedTokens)
+    ? input.estimatedTokens
+    : 0
+  const billed =
+    typeof input.billedInputTokens === 'number' &&
+    Number.isFinite(input.billedInputTokens)
+      ? input.billedInputTokens
+      : 0
+  if (Math.max(estimate, billed) < input.config.triggerTokens) {
     return false
   }
   return hasNoCacheSignal(input.usage)

@@ -304,6 +304,8 @@ export async function microcompactMessages(
   // cache fields and never enter this path.
   const noCacheConfig = resolveNoCacheMCConfig(process.env as Record<string, string | undefined>)
   const lastAssistant = messages.findLast(m => m.type === 'assistant')
+  const lastUsage =
+    lastAssistant?.type === 'assistant' ? lastAssistant.message.usage : undefined
   if (
     // Require an explicit main-thread source: analysis-only callers
     // (/context, /compact, analyzeContext) invoke this without a source and
@@ -312,7 +314,12 @@ export async function microcompactMessages(
     isMainThreadSource(querySource) &&
     evaluateNoCacheTrigger({
       estimatedTokens: estimateMessageTokens(messages),
-      usage: lastAssistant?.type === 'assistant' ? lastAssistant.message.usage : undefined,
+      // On no-cache providers the last usage input IS the exact billed
+      // context — authoritative for the threshold. The messages-only
+      // estimate excludes the system+tools fixed tax and was observed
+      // losing the race to autocompact (~134K billed boundary).
+      billedInputTokens: lastUsage?.input_tokens,
+      usage: lastUsage,
       config: noCacheConfig,
     })
   ) {
