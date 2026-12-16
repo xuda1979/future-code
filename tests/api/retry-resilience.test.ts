@@ -221,6 +221,41 @@ test("withRetry: non-retryable 400 still fails fast even with persistent mode on
   else delete process.env.FUTURE_CODE_UNATTENDED_RETRY;
 });
 
+test("withRetry: quota-exhaustion 400 resumes a foreground session once the provider recovers", async () => {
+  delete process.env.FUTURE_CODE_UNATTENDED_RETRY;
+  let attempts = 0;
+  // Real provider diagnostic shape: terminal-looking 400 invalid_request that
+  // is actually transient (quota resets / is topped up). Without recovery it
+  // parked the goal and the session never resumed.
+  const quota = new APIError(
+    400,
+    { error: { message: "请求参数错误/额度耗尽，请联系管理员", type: "invalid_request_error", code: "invalid_request" } },
+    "API Error: 400 quota",
+    undefined as never,
+    undefined,
+  );
+  const result = await drain(withRetry(async () => fakeClient() as never, async () => {
+    if (++attempts <= 3) throw quota;
+    return "resumed-after-quota";
+  }, { model: MODEL, thinkingConfig: { type: "disabled" }, maxRetries: 1, querySource: "repl_main_thread" }));
+  expect(result.value).toBe("resumed-after-quota");
+  expect(attempts).toBe(4);
+  expect(result.yields.length).toBeGreaterThanOrEqual(3);
+});
+
+test("withRetry: non-quota 400 still fails fast under persistent mode (not a quota wait)", async () => {
+  delete process.env.FUTURE_CODE_UNATTENDED_RETRY;
+  let attempts = 0;
+  const gen = withRetry(async () => fakeClient() as never, async () => {
+    attempts++;
+    throw new APIError(400, { error: { message: "invalid JSON", type: "invalid_request_error" } }, "API Error: 400", undefined as never, undefined);
+  }, { model: MODEL, thinkingConfig: { type: "disabled" }, maxRetries: 5, querySource: "repl_main_thread" });
+  let caught: unknown = null;
+  try { await drain(gen); } catch (e) { caught = e; }
+  expect(caught).toBeInstanceOf(CannotRetryError);
+  expect(attempts).toBe(1);
+});
+
 for (const status of [408, 425, 500, 502, 503, 504, 522, 524]) {
   test(`withRetry: foreground HTTP ${status} recovers beyond the ordinary retry budget`, async () => {
     delete process.env.FUTURE_CODE_UNATTENDED_RETRY;
