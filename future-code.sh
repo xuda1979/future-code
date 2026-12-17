@@ -203,8 +203,42 @@ fi
 PROXY_SCRIPT="${SCRIPT_DIR}/future_huanxin_future_proxy.py"
 PROXY_PID=""
 PROXY_PORT=""
+# Supervision: a dead loopback proxy must be restarted, not left to produce a
+# multi-hour ConnectionRefused storm in the session (observed: 345 futile
+# retries over ~2h49m against a crashed proxy with no restart). PROXY_SUP_PID
+# owns a respawn loop that watches this wrapper's PID and exits with it.
+# Mirrors the installed homebrew launcher's huanxin-proxy-supervisor so both
+# launch paths behave alike.
+PROXY_SUP_PID=""
+PROXY_PID_FILE=""
 
 cleanup_proxy() {
+  # Deterministic teardown, robust against the supervisor's 0.5s respawn poll.
+  # A graceful TERM to the supervisor races its loop (the trap can fire while
+  # sup_child is empty mid-respawn, orphaning a proxy — observed). Instead read
+  # the published proxy PID first, SIGKILL the supervisor so its trap can never
+  # interleave, then SIGKILL the recorded proxy. A final port-based sweep
+  # catches the microsecond window between spawn and pidfile write.
+  local child=""
+  if [[ -n "$PROXY_PID_FILE" && -f "$PROXY_PID_FILE" ]]; then
+    child="$(cat "$PROXY_PID_FILE" 2>/dev/null || true)"
+  fi
+  if [[ -n "$PROXY_SUP_PID" ]]; then
+    kill -9 "$PROXY_SUP_PID" >/dev/null 2>&1 || true
+    wait "$PROXY_SUP_PID" >/dev/null 2>&1 || true
+    PROXY_SUP_PID=""
+  fi
+  if [[ -n "$PROXY_PID_FILE" ]]; then
+    rm -f "$PROXY_PID_FILE" 2>/dev/null || true
+  fi
+  if [[ -n "$child" ]]; then
+    kill -9 "$child" >/dev/null 2>&1 || true
+  fi
+  if [[ -n "$PROXY_PORT" ]] && command -v lsof >/dev/null 2>&1; then
+    local lp
+    lp="$(lsof -nP -tiTCP:"$PROXY_PORT" -sTCP:LISTEN 2>/dev/null | head -1)"
+    [[ -n "$lp" ]] && kill -9 "$lp" >/dev/null 2>&1 || true
+  fi
   if [[ -n "$PROXY_PID" ]]; then
     kill "$PROXY_PID" >/dev/null 2>&1 || true
     wait "$PROXY_PID" >/dev/null 2>&1 || true
@@ -256,12 +290,51 @@ if [[ "$DIRECT" -eq 0 ]]; then
   # ".../v1/v1/chat/completions" and the gateway 404s with "model not found".
   UPSTREAM_URL="${BASE_URL%/v1}"
   echo "future-code: starting local proxy on port $PROXY_PORT (log: $LOG_FILE)" >&2
-  python3 "$PROXY_SCRIPT" \
-    --host 127.0.0.1 --port "$PROXY_PORT" \
-    --upstream-url "$UPSTREAM_URL" \
-    --model-name "$MODEL" \
-    --max-input-chars "$MAX_INPUT_CHARS" >"$LOG_FILE" 2>&1 &
-  PROXY_PID=$!
+  # Respawn supervisor: keep the loopback proxy alive for the whole session. The
+  # proxy is a local child process that can be OOM-killed or crash; without a
+  # restart the session then hammers a dead socket and shows hour-scale stalls
+  # (observed: 345 ECONNREFUSED retries over ~2h49m). The supervisor watches the
+  # wrapper's own PID ($$) and restarts the proxy whenever it exits, then exits
+  # itself the moment the wrapper disappears — no trap needed, so a respawn that
+  # races wrapper exit cannot orphan a proxy. Credentials travel via the exported
+  # HUANXIN_PROXY_* environment, never argv.
+  future_code_supervisor_pid=$$
+  PROXY_PID_FILE="${TMPDIR:-/tmp}/future-code-proxy-${PROXY_PORT}.pid"
+  rm -f "$PROXY_PID_FILE" 2>/dev/null || true
+  (
+    # Detach from the wrapper's stdio pipes. If the supervisor inherited them,
+    # a caller that waits for EOF on the wrapper's stderr (tests, `$(...)`,
+    # pipes) would block forever after the binary exits because the long-lived
+    # supervisor still holds the write end. Route supervisor/proxy chatter to
+    # the proxy log instead.
+    exec </dev/null >>"$LOG_FILE" 2>&1
+    trap '' HUP
+    sup_child=""
+    sup_cleanup() { [[ -n "$sup_child" ]] && kill "$sup_child" 2>/dev/null; rm -f "$PROXY_PID_FILE" 2>/dev/null; exit 0; }
+    trap sup_cleanup TERM INT
+    while kill -0 "$future_code_supervisor_pid" 2>/dev/null; do
+      python3 "$PROXY_SCRIPT" \
+        --host 127.0.0.1 --port "$PROXY_PORT" \
+        --upstream-url "$UPSTREAM_URL" \
+        --model-name "$MODEL" \
+        --max-input-chars "$MAX_INPUT_CHARS" >>"$LOG_FILE" 2>&1 </dev/null &
+      sup_child=$!
+      # Publish the live proxy PID so cleanup_proxy can reap it synchronously
+      # on wrapper exit instead of racing the respawn poll.
+      echo "$sup_child" >"$PROXY_PID_FILE" 2>/dev/null || true
+      while kill -0 "$sup_child" 2>/dev/null; do
+        kill -0 "$future_code_supervisor_pid" 2>/dev/null || sup_cleanup
+        sleep 0.5
+      done
+      wait "$sup_child" 2>/dev/null
+      sup_child=""
+      rm -f "$PROXY_PID_FILE" 2>/dev/null || true
+      kill -0 "$future_code_supervisor_pid" 2>/dev/null || break
+      echo "future-code: local proxy exited; restarting (log: $LOG_FILE)" >&2
+      sleep 0.5
+    done
+  ) &
+  PROXY_SUP_PID=$!
   ENDPOINT="http://127.0.0.1:${PROXY_PORT}"
   local_key="local-proxy"
   echo "future-code: waiting for proxy to be ready..." >&2
@@ -271,7 +344,7 @@ if [[ "$DIRECT" -eq 0 ]]; then
       ready=1
       break
     fi
-    if ! kill -0 "$PROXY_PID" 2>/dev/null; then
+    if ! kill -0 "$PROXY_SUP_PID" 2>/dev/null; then
       break
     fi
     sleep 0.1
@@ -312,7 +385,11 @@ export FUTURE_CODE_SUBAGENT_MODEL="$SUBAGENT_MODEL"
 # Durable Foundry/Swarm objectives have their own replay-safe provider recovery.
 export FUTURE_CODE_UNATTENDED_RETRY="${FUTURE_CODE_UNATTENDED_RETRY:-0}"
 export FUTURE_CODE_EFFORT_LEVEL="$EFFORT"
-if [[ -z "$PROXY_PID" ]]; then
+# Exec only when nothing owns a background process. In proxied mode the respawn
+# supervisor (PROXY_SUP_PID) owns the proxy, so PROXY_PID may be empty yet the
+# shell still has children to reap — execing here would discard the EXIT trap
+# and strand the supervisor/proxy.
+if [[ -z "$PROXY_PID" && -z "$PROXY_SUP_PID" ]]; then
   exec "$BIN" --model "$MODEL" --effort "$EFFORT" "$@"
 fi
 

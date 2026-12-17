@@ -3,6 +3,8 @@ import json
 import os
 from pathlib import Path
 import re
+import select
+import selectors
 import signal
 import subprocess
 import sys
@@ -53,6 +55,88 @@ class LauncherLifecycle(unittest.TestCase):
         self.assertIsNotNone(endpoint, stderr)
         with self.assertRaises((urllib.error.URLError, TimeoutError, ConnectionError)):
             urllib.request.urlopen(endpoint.group(1) + "/health", timeout=1)
+
+    @staticmethod
+    def _proxy_pid_on(port):
+        """PID of the process currently listening on 127.0.0.1:port, or None."""
+        try:
+            out = subprocess.run(["lsof", "-nP", "-tiTCP:%d" % port, "-sTCP:LISTEN"],
+                                 capture_output=True, text=True, timeout=5).stdout
+        except (OSError, subprocess.SubprocessError):
+            return None
+        for line in out.split():
+            if line.isdigit():
+                return int(line)
+        return None
+
+    def health_ok(self, endpoint, timeout=0.5):
+        try:
+            return urllib.request.urlopen(endpoint + "/health", timeout=timeout).status == 200
+        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError):
+            return False
+
+    def test_respawn_supervisor_replaces_a_crashed_proxy(self):
+        # Regression (2026-12-17, live): the wrapper started the loopback proxy
+        # with a bare `python3 &` and never restarted it. When the proxy died
+        # (OOM/crash) the session hammered a closed socket for hours (observed:
+        # 345 ECONNREFUSED retries over ~2h49m). The wrapper must respawn the
+        # proxy while the binary lives, and must not orphan a respawned proxy
+        # after exit.
+        self.child.unlink(missing_ok=True)
+        code = ("import json,os,time\nfrom pathlib import Path\n"
+                f"Path({str(self.child)!r}).write_text(json.dumps(os.getpid()))\n"
+                "while True: time.sleep(0.02)\n")
+        proc = self.launch(code)
+        stderr_lines = []
+        try:
+            # Wait for the binary to start and the proxy to be ready. Read the
+            # launcher banner off stderr incrementally to learn the port.
+            import selectors
+            sel = selectors.DefaultSelector()
+            sel.register(proc.stderr, selectors.EVENT_READ)
+            endpoint = None
+            deadline = time.monotonic() + 15
+            buf = ""
+            while endpoint is None and time.monotonic() < deadline:
+                if not select.select([proc.stderr], [], [], 0.1)[0]:
+                    stderr_lines.append(buf); buf = ""; continue
+                chunk = proc.stderr.readline()
+                if not chunk:
+                    break
+                buf += chunk
+                m = re.search(r"proxy ready on (http://127\.0\.0\.1:\d+)", chunk)
+                if m:
+                    endpoint = m.group(1)
+            self.assertIsNotNone(endpoint, "proxy never became ready: " + buf)
+            port = int(re.search(r":(\d+)$", endpoint).group(1))
+            self.assertTrue(self.health_ok(endpoint), "proxy not healthy after ready")
+            first = self._proxy_pid_on(port)
+            self.assertIsNotNone(first, "could not find proxy pid on port %d" % port)
+            # Crash the proxy and prove the supervisor brings a new one up.
+            os.kill(first, signal.SIGKILL)
+            respawned = None
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                pid = self._proxy_pid_on(port)
+                if pid is not None and pid != first and self.health_ok(endpoint):
+                    respawned = pid
+                    break
+                time.sleep(0.05)
+            self.assertIsNotNone(respawned, "proxy did not respawn after crash")
+        finally:
+            proc.terminate()
+            try:
+                proc.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate(timeout=5)
+        # After the wrapper exits, neither the proxy nor the supervisor remains.
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline and self._proxy_pid_on(port) is not None:
+            time.sleep(0.05)
+        self.assertIsNone(self._proxy_pid_on(port), "respawned proxy orphaned after exit")
+        with self.assertRaises((urllib.error.URLError, TimeoutError, ConnectionError, OSError)):
+            urllib.request.urlopen(endpoint + "/health", timeout=1)
 
     def test_exit_reaps_proxy_and_preserves_status_arguments_and_stdin(self):
         code = ("import json,sys\nfrom pathlib import Path\n"
