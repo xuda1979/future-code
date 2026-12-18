@@ -174,17 +174,30 @@ function extractQuotedContent(command: string, isJq = false): QuoteExtraction {
 }
 
 function stripSafeRedirections(content: string): string {
-  // SECURITY: All three patterns MUST have a trailing boundary (?=\s|$).
-  // Without it, `> /dev/nullo` matches `/dev/null` as a PREFIX, strips
+  // SECURITY: All three patterns MUST have a trailing boundary.
+  // Without one, `> /dev/nullo` matches `/dev/null` as a PREFIX, strips
   // `> /dev/null` leaving `o`, so `echo hi > /dev/nullo` becomes `echo hi o`.
   // validateRedirections then sees no `>` and passes. The file write to
   // /dev/nullo is auto-allowed via the read-only path (checkReadOnlyConstraints).
   // Main bashPermissions flow is protected (checkPathConstraints validates the
   // original command), but speculation.ts uses checkReadOnlyConstraints alone.
+  //
+  // The boundary is whitespace, end-of-string, OR a shell token terminator
+  // (`;` `&` `|` `)`). Without the terminator set, a safe redirect that abuts
+  // a separator (`cat f 2>/dev/null; echo`, `... 2>/dev/null||true`,
+  // `$(cat f 2>/dev/null)`) is NOT stripped, so validateRedirections sees the
+  // `>` and returns `ask`. checkReadOnlyConstraints then classifies the whole
+  // read-only command as exclusive: it serializes instead of running in
+  // parallel, and an ordinary exit-1 aborts unrelated parallel read-only
+  // siblings (StreamingToolExecutor "Cancelled: parallel tool call"). Those
+  // terminators can never extend the `/dev/null` token itself, so the
+  // anti-prefix-match guarantee (`/dev/nullo`, `/dev/null.py`, `/dev/null*`
+  // still excluded) is preserved.
+  const boundary = String.raw`(?=\s|$|[;&|)])`
   return content
-    .replace(/\s+2\s*>&\s*1(?=\s|$)/g, '')
-    .replace(/[012]?\s*>\s*\/dev\/null(?=\s|$)/g, '')
-    .replace(/\s*<\s*\/dev\/null(?=\s|$)/g, '')
+    .replace(new RegExp(String.raw`\s+2\s*>&\s*1` + boundary, 'g'), '')
+    .replace(new RegExp(String.raw`[012]?\s*>\s*\/dev\/null` + boundary, 'g'), '')
+    .replace(new RegExp(String.raw`\s*<\s*\/dev\/null` + boundary, 'g'), '')
 }
 
 /**
