@@ -1,6 +1,12 @@
 # Build output (per-platform; rebuilt on the target machine)
 cc-agent
 future-code
+# Timestamped pre-build binary snapshots kept for rollback. They are ~93MB
+# binaries, not sources: leaving them untracked pollutes every `git status`
+# with spurious `??` entries and bloats repo-wide binary scans.
+future-code.pre-rebuild-*
+future-code.bak-*
+future-code.pre-main-merge-*
 
 # Dependencies (platform-specific natives; regenerated via bun install)
 node_modules/
