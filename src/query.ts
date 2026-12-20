@@ -1358,8 +1358,15 @@ async function* queryLoop(
       // A barge-in / queued follow-up steers the turn without pausing the
       // durable goal. Esc / stop and backgrounding are explicit operator stops
       // and pause the goal so it is not auto-resumed against the user's wishes.
-      const blocked = toolUseContext.abortController.signal.reason === 'interrupt' ? null :
-        parkGoal('User or caller interrupted the active goal.')
+      // Any other abort reason (e.g. a bare abort() from an API/rate-limit
+      // failure) is NOT an operator stop: park with an accurate reason so the
+      // goal can be auto-recovered once the failure clears (e.g. after the
+      // user switches API key or model).
+      const abortReason = toolUseContext.abortController.signal.reason
+      const blocked = abortReason === 'interrupt' ? null :
+        abortReason === 'user-cancel' || abortReason === 'background'
+          ? parkGoal('User or caller interrupted the active goal.')
+          : parkGoal('Autonomous turn aborted: ' + (abortReason ? String(abortReason) : 'system error'))
       if (blocked) yield createSystemMessage('Autonomous goal paused: ' + blocked, 'warning')
       return { reason: 'aborted_streaming' }
     }
