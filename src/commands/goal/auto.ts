@@ -828,6 +828,19 @@ export function resumeAutoGoalFromInput(
         : { kind: "continuous" } } : {}),
     });
   }
+  // 0b. Model/endpoint switches. Quota-exhaustion and credential parks leave
+  // the goal PAUSED but unfinished. Switching the model/endpoint is the human
+  // clearing the external blocker — the switch itself authorizes resuming on
+  // the new endpoint without spending a fresh continuation budget.
+  if (/^\/(?:model|endpoint)\b/i.test(trimmed)) {
+    try {
+      const parked = readAutoGoal(cwd);
+      if (parked?.state === "PAUSED" && isUnfinishedPause(parked)) {
+        return resumeAutoGoal(cwd);
+      }
+    } catch { /* corrupt goal state: fall through to the null default */ }
+    return null;
+  }
   // Other commands own their own semantics. A plugin named /loop is not the
   // built-in loop contract and cannot inherit authority by its name alone.
   if (trimmed.startsWith("/")) return null;

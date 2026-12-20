@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { autoGoalReportPath, decideAutoGoalContinuation, enableAutoGoal, pauseAutoGoal,
+import { autoGoalReportPath, decideAutoGoalContinuation, enableAutoGoal, parkActiveAutoGoal, pauseAutoGoal,
   readAutoGoal, recordGoalSteering, resumeAutoGoalFromInput } from '../../src/commands/goal/auto.ts'
 
 const moduleUrl = new URL('../../src/commands/goal/auto.ts', import.meta.url).href
@@ -222,4 +222,30 @@ test('host-formatted multiline objectives keep their headings before the canonic
   writeFileSync(path, `# ${objective}\nStatus: completed\n## Milestones\n- [x] Independently verify port and enabled\n`)
   assert.equal(next(cwd).kind, 'BLOCKED')
   assert.equal(readAutoGoal(cwd)?.state, 'REVIEW', 'verified multiline work must not enter a status-repair loop')
+}))
+
+test('a /model or /endpoint switch resumes a quota-parked unfinished goal', () => fixture(cwd => {
+  enableAutoGoal('Drive the migration to green', cwd)
+  // A quota/credential park leaves the goal PAUSED but unfinished: the human
+  // clears the blocker by switching endpoints, so the switch itself resumes.
+  parkActiveAutoGoal('External blocker (resources): provider quota exhausted', cwd)
+  assert.equal(readAutoGoal(cwd)?.state, 'PAUSED')
+  const resumed = resumeAutoGoalFromInput('/model sonnet', { cwd, mainThread: true })
+  assert.equal(resumed?.state, 'ACTIVE')
+  assert.equal(readAutoGoal(cwd)?.state, 'ACTIVE')
+  assert.equal(readAutoGoal(cwd)?.reason ?? null, null)
+}))
+
+test('a /model switch does not resurrect an operator-intended pause', () => fixture(cwd => {
+  enableAutoGoal('Drive the migration to green', cwd)
+  pauseAutoGoal(cwd, 'Paused by operator')
+  assert.equal(readAutoGoal(cwd)?.state, 'PAUSED')
+  assert.equal(resumeAutoGoalFromInput('/model sonnet', { cwd, mainThread: true }), null)
+  assert.equal(readAutoGoal(cwd)?.state, 'PAUSED', 'operator pause must survive a model switch')
+}))
+
+test('a /model switch with no paused goal is a no-op', () => fixture(cwd => {
+  assert.equal(readAutoGoal(cwd), null)
+  assert.equal(resumeAutoGoalFromInput('/endpoint primary', { cwd, mainThread: true }), null)
+  assert.equal(readAutoGoal(cwd), null)
 }))
