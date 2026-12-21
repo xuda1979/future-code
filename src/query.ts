@@ -123,7 +123,7 @@ import {
 import { createBudgetTracker, checkTokenBudget } from './query/tokenBudget.js'
 import { count } from './utils/array.js'
 import { shouldRecoverSilentResponse, hasVisibleAssistantText, modelApiFailureReason } from './utils/responseLiveness.js'
-import { decideAutoGoalContinuation, parkActiveAutoGoal, isAutoGoalMainThread, readAutoGoal, shouldPauseGoalAfterTerminal, autoGoalTerminalDiagnostic, classifyGoalHorizon, OPERATOR_STOP_PARK_REASON } from './commands/goal/auto.js'
+import { decideAutoGoalContinuation, parkActiveAutoGoal, isAutoGoalMainThread, readAutoGoal, shouldPauseGoalAfterTerminal, autoGoalTerminalDiagnostic, autoGoalParkReason, classifyGoalHorizon, OPERATOR_STOP_PARK_REASON } from './commands/goal/auto.js'
 import { appendGoalRequestAnchor, goalExecutionPolicy } from './commands/goal/context.js'
 import { hasAutonomyQuestionRejection } from './query/autonomyQuestions.js'
 import { isRoutineDecisionHandoff } from './harness/autonomyPolicy.js'
@@ -290,7 +290,8 @@ export async function* query(
   // Cover every terminal path, including tool cancellation, context overflow,
   // hook prevention and caller limits. Child/SDK turns cannot pause this goal.
   if (mainGoalThread && shouldPauseGoalAfterTerminal(terminal.reason, params.toolUseContext.abortController.signal.reason)) {
-    const blocked = parkActiveAutoGoal(autoGoalTerminalDiagnostic(terminal.reason,
+    const blocked = parkActiveAutoGoal(autoGoalParkReason(terminal.reason,
+      params.toolUseContext.abortController.signal.reason,
       'error' in terminal ? terminal.error : undefined))
     if (blocked) yield createSystemMessage('Autonomous goal blocked: ' + blocked, 'warning')
   }

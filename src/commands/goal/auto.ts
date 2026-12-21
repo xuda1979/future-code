@@ -1473,6 +1473,17 @@ export function autoGoalTerminalDiagnostic(reason: string, error?: unknown): str
     (detail.trim() ? " Original error: " + detail.trim().slice(0, 640) : "");
 }
 
+/** Every terminal park caused by an explicit operator stop (Esc / stop or
+ *  backgrounding) carries the shared operator-stop reason. That lets the
+ *  /model|/endpoint auto-resume branch refuse to resurrect a goal the operator
+ *  asked to pause, for BOTH terminal paths: 'aborted_streaming' (parked in the
+ *  stream catch) and 'aborted_tools' (parked only here at the terminal). Any
+ *  other terminal keeps its specific, actionable diagnostic. */
+export function autoGoalParkReason(reason: string, abortReason: unknown, error?: unknown): string {
+  const operatorStop = abortReason === 'user-cancel' || abortReason === 'background'
+  return operatorStop ? OPERATOR_STOP_PARK_REASON : autoGoalTerminalDiagnostic(reason, error)
+}
+
 /** Output styles change presentation, never the main thread's goal contract. */
 export function isAutoGoalMainThread(querySource: string, agentId?: string, nonInteractive = false, standalone = false): boolean {
   if (agentId || isAutoGoalBackgroundTurn()) return false;

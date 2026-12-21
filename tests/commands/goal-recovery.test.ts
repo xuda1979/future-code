@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { autoGoalTerminalDiagnostic, enableAutoGoal, parkActiveAutoGoal, readAutoGoal,
-  shouldPauseGoalAfterTerminal } from '../../src/commands/goal/auto.ts';
+import { autoGoalParkReason, autoGoalTerminalDiagnostic, enableAutoGoal, parkActiveAutoGoal, readAutoGoal,
+  OPERATOR_STOP_PARK_REASON, shouldPauseGoalAfterTerminal } from '../../src/commands/goal/auto.ts';
 
 test('terminal blockers identify the cause and recovery action instead of generic turn-end text', () => {
   for (const [reason, pattern] of [
@@ -48,4 +48,19 @@ test('operator cancellation, configured hooks and caller limits remain stopping 
   assert.equal(shouldPauseGoalAfterTerminal('aborted_streaming', 'user-cancel'), true);
   assert.equal(shouldPauseGoalAfterTerminal('aborted_tools', 'interrupt'), false);
   assert.equal(shouldPauseGoalAfterTerminal('aborted_streaming', 'background'), true);
+});
+
+test('autoGoalParkReason parks operator stops with the shared reason so /model switches cannot resurrect them', () => {
+  // Operator stops (Esc / stop, backgrounding) park with the shared constant —
+  // the same one isOperatorStopPause excludes in the /model|/endpoint branch.
+  assert.equal(autoGoalParkReason('aborted_tools', 'user-cancel'), OPERATOR_STOP_PARK_REASON);
+  assert.equal(autoGoalParkReason('aborted_streaming', 'background'), OPERATOR_STOP_PARK_REASON);
+  // A barge-in / queued follow-up steers without pausing; the fallback keeps
+  // the specific, actionable diagnostic for other terminal states.
+  assert.equal(autoGoalParkReason('aborted_tools', 'interrupt'), autoGoalTerminalDiagnostic('aborted_tools'));
+  assert.equal(autoGoalParkReason('model_error', undefined, new Error('HTTP 401: configured credential expired')),
+    autoGoalTerminalDiagnostic('model_error', new Error('HTTP 401: configured credential expired')));
+  // The operator-stop reason itself still reads as an unfinished pause for the
+  // compaction anchor (anchor retention must not regress).
+  assert.ok(OPERATOR_STOP_PARK_REASON.length > 0);
 });

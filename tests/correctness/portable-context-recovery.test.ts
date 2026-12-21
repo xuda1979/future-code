@@ -129,7 +129,7 @@ test('production main loop withholds recoverable overflow and calls the portable
   assert.match(branch, /taskBudgetRemaining = Math\.max/);
   assert.match(branch, /continue/);
   assert.match(source, /portableContextRecoveryEnabled &&[\s\S]*?isPromptTooLongMessage\(message\)/);
-  assert.match(source, /autoGoalTerminalDiagnostic\(terminal\.reason/);
+  assert.match(source, /autoGoalParkReason\(terminal\.reason/);
 });
 
 // Execute the production recovery branch verbatim. Only its model/summary and
