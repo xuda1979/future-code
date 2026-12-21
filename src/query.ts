@@ -123,7 +123,7 @@ import {
 import { createBudgetTracker, checkTokenBudget } from './query/tokenBudget.js'
 import { count } from './utils/array.js'
 import { shouldRecoverSilentResponse, hasVisibleAssistantText, modelApiFailureReason } from './utils/responseLiveness.js'
-import { decideAutoGoalContinuation, parkActiveAutoGoal, isAutoGoalMainThread, readAutoGoal, shouldPauseGoalAfterTerminal, autoGoalTerminalDiagnostic, classifyGoalHorizon } from './commands/goal/auto.js'
+import { decideAutoGoalContinuation, parkActiveAutoGoal, isAutoGoalMainThread, readAutoGoal, shouldPauseGoalAfterTerminal, autoGoalTerminalDiagnostic, classifyGoalHorizon, OPERATOR_STOP_PARK_REASON } from './commands/goal/auto.js'
 import { appendGoalRequestAnchor, goalExecutionPolicy } from './commands/goal/context.js'
 import { hasAutonomyQuestionRejection } from './query/autonomyQuestions.js'
 import { isRoutineDecisionHandoff } from './harness/autonomyPolicy.js'
@@ -1365,7 +1365,7 @@ async function* queryLoop(
       const abortReason = toolUseContext.abortController.signal.reason
       const blocked = abortReason === 'interrupt' ? null :
         abortReason === 'user-cancel' || abortReason === 'background'
-          ? parkGoal('User or caller interrupted the active goal.')
+          ? parkGoal(OPERATOR_STOP_PARK_REASON)
           : parkGoal('Autonomous turn aborted: ' + (abortReason ? String(abortReason) : 'system error'))
       if (blocked) yield createSystemMessage('Autonomous goal paused: ' + blocked, 'warning')
       return { reason: 'aborted_streaming' }

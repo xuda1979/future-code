@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { autoGoalReportPath, decideAutoGoalContinuation, enableAutoGoal, parkActiveAutoGoal, pauseAutoGoal,
+import { autoGoalReportPath, decideAutoGoalContinuation, enableAutoGoal, OPERATOR_STOP_PARK_REASON, parkActiveAutoGoal, pauseAutoGoal,
   readAutoGoal, recordGoalSteering, resumeAutoGoalFromInput } from '../../src/commands/goal/auto.ts'
 
 const moduleUrl = new URL('../../src/commands/goal/auto.ts', import.meta.url).href
@@ -242,6 +242,16 @@ test('a /model switch does not resurrect an operator-intended pause', () => fixt
   assert.equal(readAutoGoal(cwd)?.state, 'PAUSED')
   assert.equal(resumeAutoGoalFromInput('/model sonnet', { cwd, mainThread: true }), null)
   assert.equal(readAutoGoal(cwd)?.state, 'PAUSED', 'operator pause must survive a model switch')
+}))
+
+test('a /model switch does not resurrect an operator stop interrupted mid-turn', () => fixture(cwd => {
+  enableAutoGoal('Drive the migration to green', cwd)
+  // Esc / stop / background park the goal with the shared operator-stop reason
+  // (query.ts) so it is NOT auto-resumed against the user's wishes.
+  parkActiveAutoGoal(OPERATOR_STOP_PARK_REASON, cwd)
+  assert.equal(readAutoGoal(cwd)?.state, 'PAUSED')
+  assert.equal(resumeAutoGoalFromInput('/model sonnet', { cwd, mainThread: true }), null)
+  assert.equal(readAutoGoal(cwd)?.state, 'PAUSED', 'operator stop must survive a model switch')
 }))
 
 test('a /model switch with no paused goal is a no-op', () => fixture(cwd => {

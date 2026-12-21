@@ -831,11 +831,13 @@ export function resumeAutoGoalFromInput(
   // 0b. Model/endpoint switches. Quota-exhaustion and credential parks leave
   // the goal PAUSED but unfinished. Switching the model/endpoint is the human
   // clearing the external blocker — the switch itself authorizes resuming on
-  // the new endpoint without spending a fresh continuation budget.
+  // the new endpoint without spending a fresh continuation budget. Explicit
+  // operator stops (Esc / stop / background) stay parked: the operator asked
+  // for quiet, so no switch may resurrect them.
   if (/^\/(?:model|endpoint)\b/i.test(trimmed)) {
     try {
       const parked = readAutoGoal(cwd);
-      if (parked?.state === "PAUSED" && isUnfinishedPause(parked)) {
+      if (parked?.state === "PAUSED" && isUnfinishedPause(parked) && !isOperatorStopPause(parked)) {
         return resumeAutoGoal(cwd);
       }
     } catch { /* corrupt goal state: fall through to the null default */ }
@@ -1127,6 +1129,20 @@ export function formatActiveGoalCompactionAnchor(state: AutoGoalState | null, cw
     `Continue executing ONLY the ACTIVE OBJECTIVE above automatically until independently verified completion or an unrecoverable external blocker requiring human intervention.`,
   );
   return lines.join("\n");
+}
+
+/** Reason string used when an explicit operator stop (Esc / stop / background)
+ *  parks the active goal while streaming. Operator stops must NOT auto-resume
+ *  on a later /model or /endpoint switch, so query.ts parks with this exact
+ *  exported reason and the model-switch resume branch refuses it. Shared
+ *  constant keeps the producer (query.ts) and the gate (here) in sync. */
+export const OPERATOR_STOP_PARK_REASON = "User or caller interrupted the active goal.";
+
+/** True when the park reason is an explicit operator stop — distinct from an
+ *  external blocker (quota exhaustion, credential failure) that the human can
+ *  clear by switching model/endpoint. */
+export function isOperatorStopPause(state: AutoGoalState): boolean {
+  return state.state === "PAUSED" && state.reason === OPERATOR_STOP_PARK_REASON;
 }
 
 /** Pauses that mean the goal was interrupted, not ended: an interrupt during
