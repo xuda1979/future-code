@@ -153,6 +153,36 @@ def text_from_content(content: Any) -> str:
     return "\n".join(part for part in parts if part)
 
 
+def estimate_request_input_tokens(body: dict[str, Any]) -> int:
+    """Approximate the input token count for a /count_tokens request.
+
+    The upstream chat-completions gateway exposes no tokenizer endpoint, so the
+    Anthropic SDK's count_tokens probe would otherwise 404. Without it the
+    client falls back to treating raw UTF-8 bytes as tokens, which over-counts
+    English text ~4x and makes budget gates (e.g. FileReadTool's max-token
+    check) reject files that comfortably fit. We estimate with a chars/3.5
+    heuristic over system + messages + tools; real English is ~3.7-4 chars per
+    token, so this stays on the conservative (slightly high) side and never
+    under-counts a request into an unsafe accept.
+    """
+    total_chars = 0
+    system = body.get("system")
+    if isinstance(system, str):
+        total_chars += len(system)
+    elif system is not None:
+        total_chars += len(text_from_content(system))
+    for msg in body.get("messages") or []:
+        if isinstance(msg, dict):
+            total_chars += len(text_from_content(msg.get("content")))
+    tools = body.get("tools")
+    if tools:
+        try:
+            total_chars += len(json.dumps(tools, separators=(",", ":")))
+        except Exception:
+            pass
+    return int(total_chars / 3.5 + 0.5)
+
+
 def estimate_tokens_from_chars(text: str) -> int:
     """Rough token estimate: ~3.5 chars/token for mixed code and text.
 
@@ -2281,7 +2311,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
-        if path not in {"/v1/messages", "/messages"}:
+        if path not in {"/v1/messages", "/messages", "/v1/messages/count_tokens", "/messages/count_tokens"}:
             write_json(self, HTTPStatus.NOT_FOUND, {"error": {"message": "not found", "type": "not_found_error"}})
             return
         try:
@@ -2289,6 +2319,14 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length).decode("utf-8"))
         except Exception:
             write_json(self, HTTPStatus.BAD_REQUEST, {"error": {"message": "invalid JSON", "type": "invalid_request_error"}})
+            return
+
+        # The Anthropic SDK probes /count_tokens to size requests. The upstream
+        # chat-completions gateway has no tokenizer endpoint, so answer locally
+        # with a conservative estimate rather than 404 (which forced clients onto
+        # a byte-as-token fallback and over-rejected large-but-fitting inputs).
+        if path.endswith("/count_tokens"):
+            write_json(self, HTTPStatus.OK, {"input_tokens": estimate_request_input_tokens(body)})
             return
 
         try:
