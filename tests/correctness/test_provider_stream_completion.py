@@ -361,6 +361,19 @@ class StreamCompletionTests(unittest.TestCase):
             writer.finish()
         self.assertNotIn(b"event: content_block_stop", handler.wfile.getvalue())
 
+    def test_upstream_timeout_classification_is_interpreter_independent(self):
+        """socket.timeout is a TimeoutError alias only on Python >= 3.10.
+
+        On 3.9 it is a plain OSError subclass, so a bare
+        ``isinstance(x, TimeoutError)`` check silently misclassifies upstream
+        idle-limit timeouts when the launcher resolves a 3.9 interpreter. The
+        predicate must accept both and reject unrelated errors.
+        """
+        self.assertTrue(proxy.is_upstream_timeout(TimeoutError("t")))
+        self.assertTrue(proxy.is_upstream_timeout(socket.timeout("t")))
+        self.assertFalse(proxy.is_upstream_timeout(ValueError("not a timeout")))
+        self.assertFalse(proxy.is_upstream_timeout(ConnectionResetError("reset")))
+
 
 if __name__ == "__main__":
     unittest.main()

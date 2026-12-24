@@ -1127,6 +1127,17 @@ class StreamRelayTimeout(TimeoutError):
     """A bounded SSE relay expired; its message is safe to send downstream."""
 
 
+def is_upstream_timeout(value: BaseException) -> bool:
+    """Whether ``value`` marks an upstream idle/read timeout.
+
+    ``socket.timeout`` is an alias of ``TimeoutError`` only on Python >= 3.10;
+    on 3.9 it is a plain ``OSError`` subclass, so checking ``TimeoutError``
+    alone silently misclassifies idle-limit timeouts when the launcher resolves
+    a 3.9 interpreter.
+    """
+    return isinstance(value, (TimeoutError, socket.timeout))
+
+
 def merge_tool_call_deltas(message: dict[str, Any], deltas: list[Any]) -> None:
     existing = message.get("tool_calls")
     if not isinstance(existing, list):
@@ -2639,7 +2650,7 @@ class Handler(BaseHTTPRequestHandler):
                     feed_stream_line(writer, value)
                     writer.maybe_ping()
                 elif kind == "error":
-                    if isinstance(value, TimeoutError):
+                    if is_upstream_timeout(value):
                         raise StreamRelayTimeout("Provider stream exceeded its upstream idle limit") from value
                     debug_log("stream_live upstream error mid-stream: %r" % value)
                     raise ValueError("Upstream stream read failed") from value
