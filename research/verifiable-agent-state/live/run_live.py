@@ -107,7 +107,7 @@ def both_streams_close(child):
     return child.wait(timeout=15)
 
 
-def episode(service, project, root, arm, run):
+def episode(service, project, root, arm, run, route=None):
     sites = project['sites']
     assert len(sites) == 16
     catalog = list(range(len(sites)))
@@ -135,6 +135,9 @@ def episode(service, project, root, arm, run):
             observation = source_view(root, sites[rank])
             turn = utterance(observation, rejected)
             prefix = history if arm == 'replay' else ''
+            if route is not None:
+                assert arm == 'core' and not rejected
+                prefix = route[observation]
             if arm == 'examples':
                 prefix = ''.join(examples.values())
             rec = service.call(BASE + prefix + turn)

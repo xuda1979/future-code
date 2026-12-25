@@ -52,7 +52,7 @@ def _check_python(text, path):
     compile(tree, path, "exec", dont_inherit=True)
 
 
-def verify_project(project, root, edits):
+def verify_project(project, root, edits, count=16):
     """Validate all edits (zero-based site index -> builtin); return True or raise.
 
     root is the pristine source directory <cache>/src/<project>. All patches
@@ -61,8 +61,8 @@ def verify_project(project, root, edits):
     """
     root = Path(root).resolve()
     sites = project["sites"]
-    _require(len(sites) == 16 and set(edits) == set(range(len(sites)))
-             and all(type(k) is int for k in edits), "expected 16 indexed edits")
+    _require(len(sites) == count and set(edits) == set(range(len(sites)))
+             and all(type(k) is int for k in edits), "expected all indexed edits")
     by_file = defaultdict(list)
     for i, site in enumerate(sites):
         by_file[site["path"]].append((site, edits[i]))

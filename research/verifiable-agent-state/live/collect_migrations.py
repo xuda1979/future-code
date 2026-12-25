@@ -71,7 +71,7 @@ def sources(project, data):
     return files
 
 
-def discover(files, exe):
+def discover(files, exe, limit=16):
     # Lexical path order, then source order. Eligible fixes must be marked
     # safe by Ruff and replace exactly one token or qualified type name.
     buckets = defaultdict(deque)
@@ -111,7 +111,7 @@ def discover(files, exe):
                     selected.append(site)
                     used.add(key)
                     break
-            if len(selected) == 16:
+            if len(selected) == limit:
                 return selected
     return selected
 
