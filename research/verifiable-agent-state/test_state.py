@@ -122,6 +122,27 @@ class StateTest(unittest.TestCase):
         for k in range(6):
             self.assertEqual(oracle(rows, [f for f in queries if len(f) <= k]), compact(rows, k))
 
+    def test_threshold_construction(self):
+        # Distinct live edge IDs, a failed private atom at every vertex.
+        # Pair consecutive slots in the cyclic vertex sequence.
+        tested = 0
+        for d in range(2, 8):
+            for k in range(2, 8):
+                if (k-1)*(d-1) < 4:
+                    continue
+                failed = set(range(k+1))
+                supports = [{i} for i in range(k+1)]
+                for i in range(2*(d+1)):
+                    supports[i % (k+1)].add(k+1 + i//2)
+                h = rows_of(supports + [{k+d+2}])
+                self.assertLessEqual(max(map(len, supports)), d)
+                self.assertEqual(compact(h, k), h)
+                self.assertFalse(cheap(h, failed, k))
+                proof = decode(h, failed, k, d)
+                self.assertTrue(check(h, failed, k, d, proof) and proof["exact"])
+                tested += 1
+        self.assertEqual(tested, 31)
+
     def test_builder(self):
         rows, queries = fixture()
         for k in range(4):

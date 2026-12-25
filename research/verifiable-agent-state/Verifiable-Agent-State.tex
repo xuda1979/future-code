@@ -1,0 +1,507 @@
+% Standalone source. Compile with XeLaTeX twice or Tectonic.
+% Requires Noto Serif CJK SC (or FandolSong-Regular) for the Chinese text.
+\documentclass[a4paper,10pt]{article}
+\usepackage[margin=25mm,top=24mm,bottom=23mm,headheight=19pt,headsep=8mm,footskip=12mm]{geometry}
+\usepackage{amsmath,amssymb,amsthm,booktabs,graphicx,xcolor,tikz,fontspec,enumitem,fancyhdr,hyperref}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\IfFontExistsTF{Noto Serif CJK SC}{\newfontfamily\han{Noto Serif CJK SC}}{\newfontfamily\han{FandolSong-Regular.otf}[BoldFont=FandolSong-Bold.otf]}
+\definecolor{ink}{HTML}{122940}
+\definecolor{sea}{HTML}{006B68}
+\definecolor{rust}{HTML}{A34225}
+\definecolor{mist}{HTML}{ECF5F4}
+\definecolor{slate}{HTML}{4C6075}
+\definecolor{hair}{HTML}{C5D3DA}
+\hypersetup{colorlinks=true,linkcolor=sea,urlcolor=sea,citecolor=sea,
+pdftitle={Verifiable State Management for Long-Horizon Agents},
+pdfsubject={Exact witness recovery after evidence withdrawal},pdfauthor={Future-Code research manuscript}}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{4.6pt plus 0.5pt minus 0.5pt}
+\setlength{\emergencystretch}{1.5em}
+\setlist{nosep,leftmargin=1.7em}
+\pagestyle{fancy}\fancyhf{}
+\fancyhead[L]{\sffamily\footnotesize\color{slate}FUTURE-CODE\quad / \quad VERIFIABLE STATE}
+\fancyhead[R]{\sffamily\footnotesize\color{slate}LONG-HORIZON AGENTS}
+\fancyfoot[L]{\sffamily\footnotesize\color{slate}Research manuscript \enspace$\cdot$\enspace 25 December 2026}
+\fancyfoot[R]{\sffamily\bfseries\color{sea}\thepage}
+\renewcommand{\headrulewidth}{0.45pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{hair}\leaders\hrule height \headrulewidth\hfill}}
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{proposition}[theorem]{Proposition}
+\newtheorem{corollary}[theorem]{Corollary}
+\newcommand{\head}[1]{\par\medskip{\sffamily\bfseries\color{ink}\large #1\par}\nobreak}
+\newcommand{\lead}[1]{\textbf{\color{ink}#1}\enspace}
+\newcommand{\secpage}[1]{\clearpage\refstepcounter{section}\pdfbookmark[1]{#1}{unit\thesection}%
+{\sffamily\bfseries\fontsize{17}{20}\selectfont\color{ink}{\color{sea}\thesection}\quad #1\par}\vspace{2pt}}
+\newcommand{\capline}[2]{\par\smallskip{\small\color{slate}\textbf{\color{sea}#1}\enspace #2\par}}
+\newcommand{\core}{\mathcal C_k}
+\newcommand{\win}{\operatorname{win}}
+\newcommand{\hit}{\operatorname{hit}}
+\newcommand{\ex}{\operatorname{Exact}}
+\newcommand{\drop}{\operatorname{live}}
+\newcommand{\size}[1]{\lvert #1\rvert}
+\newcommand{\arx}[1]{\href{https://arxiv.org/abs/#1}{arXiv:#1}}
+\newcommand{\fund}[1]{\href{https://github.com/xuda1979/future-code/blob/c5b103a3c4badcedfbd6157d16ca205503313aa7/#1}{\texttt{\small\detokenize{#1}}}}
+\newcommand{\noteBox}[1]{\par\smallskip\begingroup\setlength{\fboxsep}{9pt}%
+\colorbox{mist}{\parbox{\dimexpr\linewidth-2\fboxsep\relax}{\color{ink}#1}}\par\endgroup\smallskip}
+\newcommand{\normalbody}{\fontsize{10.95}{14.95}\selectfont}
+\begin{document}
+\normalbody
+\pdfbookmark[1]{Motivation and results}{start}
+{\sffamily\bfseries\fontsize{23}{26}\selectfont\color{ink}Verifiable State Management\\for Long-Horizon Agents\par}
+{\sffamily\fontsize{14}{17}\selectfont\color{sea}When does a compact checkpoint still determine the next witness?\par}
+{\han\large\color{slate}长程智能体的可验证状态管理\quad 证据撤回后，何时必须回查历史？\par}
+\medskip
+\lead{Abstract.}A long-running agent can resume with a valid piece of evidence and still cite the wrong one. A preferred alternative may have survived outside the checkpoint. We study a host that selects the first valid witness in a fixed order and stores every witness selectable after at most $k$ domain withdrawals. We characterize exactly which answers remain determined after \emph{arbitrarily many} withdrawals. A positive certificate covers all possible omitted competitors. A negative certificate constructs two compatible histories that require different answers. The decision is $\Pi_2^P$-complete in general but admits a fixed-parameter algorithm in the budget and witness width. A simpler prefix test can lose answers exactly when $(k-1)(d-1)\ge4$ for width $d$. Under cumulative withdrawals, earlier checkpoints cannot resolve ambiguity in the newest one. Reloading at the first ambiguous query therefore minimizes unit-cost reloads, even against an offline schedule. In a read-only replay of 100 Future-Code commits, 179 of 1,338 candidate occurrences suffice to certify 1,007 of 1,020 queries. The threshold explains the tie on this trace at $k=2,d=3$. We measure witness selection and reloads, with no claim about model-level task success.
+
+\head{A valid citation can be the wrong citation}
+Suppose a host orders proofs by review cost with a fixed tie-break. Two early proofs depend on the same source, and each also needs a separate receipt. A third proof uses the same source and a fresh receipt. After any \emph{one} withdrawal this third proof cannot win. Losing the source removes all three. Losing a receipt leaves at least one of the first two proofs. A compact checkpoint can safely omit the third one for this failure budget.
+
+\begin{center}
+\begin{tikzpicture}[x=1cm,y=1cm, font=\sffamily\small]
+\foreach \i/\name/\support/\state/\shade in {0/2/{6,14}/withdrawn/slate,1/4/{6,16}/withdrawn/slate,2/6/{6,20}/full winner/sea,3/8/{13,21}/visible winner/rust}{
+\begin{scope}[xshift=\i*3.77cm]
+\ifnum\i=2
+\draw[dashed,thick,sea,fill=mist,rounded corners=2pt] (0,0) rectangle (3.44,1.45);
+\else
+\draw[hair,fill=white,rounded corners=2pt] (0,0) rectangle (3.44,1.45);
+\fi
+\node[text=slate,font=\sffamily\scriptsize] at (1.72,1.16) {PRIORITY \name};
+\node[text=ink] at (1.72,.76) {$\{\support\}$};
+\node[text=\shade,font=\sffamily\bfseries\small] at (1.72,.31) {\state};
+\end{scope}}
+\end{tikzpicture}
+\end{center}
+\capline{Figure 1.}{The first four proofs in an external symbolic example. The dashed proof is omitted for $k=1$. After withdrawing 14 and 16, the retained proof at 8 is valid. The full list chooses 6. Both support the same conclusion. Section~\ref{sec:data} gives the complete list.}
+
+This difference matters whenever the selected identity determines what to inspect, cite or charge. A predicate that only checks whether \emph{some} proof survives cannot detect the error. Conversely, a host that discards the entire checkpoint on the second withdrawal gives up even when the first proof still survives.
+
+\lead{Question.}What can the host infer from the retained records alone, and when would \emph{every} sound decoder need additional information? Our answer separates the cost of representing a bounded set of failures from the task of recognizing what the representation determines beyond that bound.
+
+\secpage{A precise checkpoint contract}\label{sec:model}
+\lead{Scope.}A host defines a finite catalog $H$ of records $r=(p_r,S_r)$ in strictly increasing priority order. The key $p_r$ identifies the witness and includes a deterministic tie-break. A support $S_r\subseteq U$ contains at most $d$ domain identifiers. A domain can name a particular source version, a test input or a shared environment. A single withdrawal invalidates every record that uses the domain. For a withdrawal set $F\subseteq U$, define
+\[
+  \drop(H,F)=[\,r\in H:S_r\cap F=\varnothing\,],\qquad
+  \win(H,F)=\text{first element of }\drop(H,F)\text{ or }\bot .
+\]
+Within an epoch, this conjunction exactly defines eligibility. The symbol $\bot$ means an empty result. It differs from \emph{unknown}, which asks for more information. The host supplies $F$ completely and consistently. Model summaries cannot certify it.
+
+\lead{What the decoder sees.}For an integer $k\ge0$, the canonical checkpoint, or core, is the ordered subsequence
+\begin{equation}
+ C=\core(H)=\big[\,r\in H:\exists T\subseteq U,\ \size{T}\le k,\ \win(H,T)=r\,\big].
+ \label{eq:core}
+\end{equation}
+The decoder observes $(C,k,d,F)$ and the domain vocabulary. It receives no row count, catalog grammar, priorities of omitted rows or extra information from the original stream. Any support of size at most $d$, including the empty set, can occur at a fresh priority in any gap. Priorities can be rationals. Integer labels in our experiments encode relative order and identity only. These choices define a deliberately conservative interface. A system exposing more information can sometimes resolve additional cases.
+
+\begin{proposition}[Bounded selection]\label{prop:bound}
+$C$ is the unique inclusion-minimal subsequence preserving all winners on $\size{T}\le k$. Its length is at most $\binom{d+k}{d}$, and this bound is tight.
+\end{proposition}
+\begin{proof}
+Each winning record must remain, and keeping them all suffices. Choose an exposing set $T_i$ for each retained $r_i$. Then $S_i\cap T_i=\varnothing$ and $S_h\cap T_i\ne\varnothing$ for $h<i$. Pad each side with private elements to sizes $d,k$. The skew set-pair inequality \cite{frankl} gives the bound. For completeness, assign distinct points of the moment curve $(1,t,\ldots,t^{d+k-1})$ to the padded elements. The exterior products of each $d$-set paired with those of the $k$-sets give a triangular matrix of determinants with nonzero diagonal. Its rank is at most $\dim\bigwedge^d\mathbb R^{d+k}=\binom{d+k}{d}$. Zero widths or budgets are immediate. For equality take all $d$-subsets of $d+k$ elements. Each complement exposes exactly one record.
+\end{proof}
+
+\lead{What is classical.}Bounded selection is a weighted representative-family problem \cite{fomin}. The bound concerns records in a subsequence, with fixed identity and order. It says nothing about the minimum number of bits in a general synopsis. Our question begins after the bounded guarantee ends.
+
+\head{Streaming construction and audit}
+Write $\hit(P,T)$ if $T$ meets every support in a list $P$. Process records in order. Keep $r$ exactly when a set $T$ of at most $k$ elements avoids $S_r$ and hits all previously kept supports. Indeed, for that $T$ any earlier live record would have an earlier winner, already retained by induction. The reverse direction follows from an exposing test. A producer can send $T$ on a keep and a failed-search tree on a drop. An auditor reading the same complete stream checks each step before publishing the new core. The discarded proof stream need not remain in the checkpoint.
+
+\secpage{What the retained evidence determines}\label{sec:ident}
+For a realized core $C$, let $\mathcal H(C)=\{H:\core(H)=C\}$ under the contract in Section~\ref{sec:model}. Write $\ex(C,F)$ when all histories in $\mathcal H(C)$ give the same winner on $F$. The catalog $C$ itself belongs to this class by idempotence. Hence the only possible certified answer is $j=\win(C,F)$. Let $P$ consist of the supports of all retained rows strictly before $j$, or all retained supports if $j=\bot$. Every member of $P$ meets $F$.
+
+\begin{theorem}[Exact recovery beyond the budget]\label{thm:main}
+An answer is determined if and only if
+\begin{equation}
+\boxed{\quad
+ \forall D\subseteq U\setminus F,\ \size{D}\le d,\quad
+ \exists T\subseteq U\setminus D,\ \size{T}\le k:\quad \hit(P,T).
+ \quad} \label{eq:main}
+\end{equation}
+When this fails, adding just one record to $C$ suffices to exhibit another compatible history with a different answer.
+\end{theorem}
+\begin{proof}
+Suppose the displayed condition holds. In a history with a different answer, its actual winner must be an omitted row preceding $j$, treating $\bot$ as last. Its support $D$ avoids $F$. Pick the promised $T$. The omitted row survives $T$, so the full winner at $T$ occurs no later than that row. This winner must appear in $C$ by definition and lie strictly before $j$. Yet $T$ hits every such retained row, a contradiction.
+
+Conversely, let $D$ violate the condition. Insert a new record with support $D$ immediately before $j$ in $C$, or at the end when $j=\bot$. On every test of size at most $k$, either this record fails or a row in $P$ survives ahead of it. Thus all bounded winners, and therefore the canonical core, are unchanged. On $F$ the inserted record wins. These two histories prove ambiguity.
+\end{proof}
+
+\lead{Why the order of quantifiers matters.}A simple positive certificate is one $T\subseteq F$ of size at most $k$ hitting $P$. It works against every live $D$ at once. Call this the \emph{prefix test}. It subsumes counting failed domains in the core. In contrast, (\ref{eq:main}) can use a different $T$ for each competitor. Restricting $D$ to $(\bigcup P)\setminus F$ is exact because atoms outside the prefix never help hit it.
+
+\noteBox{\lead{Strict separation.}Let $d=2$, $k=5$. Before a final $\{y\}$, put three pairs $\{x_i,u_i\},\{x_i,v_i\}$ for $i=1,2,3$, with all names distinct. Fail all six private $u_i,v_i$. The prefix test needs six hits. A live $D$ can forbid at most two shared $x_i$. Use each unforbidden $x_i$ and both private hits for each forbidden one, costing at most five. Every row really is in the core. To expose one of the paired rows, hit earlier groups by their shared atom and, if necessary, its sibling by a private atom. To expose the last row, hit all shared atoms.}
+
+\lead{Ambiguity need not persist.}With $k=1$, $d=2$ and supports $\{x,a\},\{x,b\},\{y\}$, failing $a,b$ hides a possible competitor $\{x\}$. Also failing $x$ makes the prefix test succeed again. A single trustworthy bit saying that a checkpoint is permanently expired would lose information. Conversely, a current exact answer does not create a fresh budget. With three singleton rows $a,b,c$ and $k=1$, only $a,b$ are stored. After losing $a$ the answer is $b$. Removing $a$ from the core and resetting the budget would incorrectly return $\bot$ when $b$ later fails.
+
+
+\secpage{A decoder with checkable answers}\label{sec:solver}
+A direct implementation of (\ref{eq:main}) could enumerate all small supports in a very large domain vocabulary. We instead search only the retained prefix. At an outer node $B$, consider possible omitted supports $D$ that contain $B$. Initially $B=\varnothing$. An inner procedure seeks a transversal of $P$ of size at most $k$ avoiding $B$.
+
+\begin{center}
+\begin{minipage}{.95\linewidth}
+\hrule\smallskip
+{\sffamily\bfseries\color{sea}Algorithm 1\quad Certify an answer or return a competing support}\par
+\textsc{Explore}$(B)$\par
+\begin{enumerate}[label=\arabic*.,leftmargin=2em,itemsep=2.5pt]
+\item Call \textsc{Hit}$(B,\varnothing)$. If it fails, return \textsc{Ambiguous} with $B$ and its refutation.
+\item Let $T$ be its transversal. If $|B|=d$ or $T\subseteq F$, return \textsc{Exact} with $(T,[\,])$.
+\item For each $x\in T\setminus F$, visit \textsc{Explore}$(B\cup\{x\})$. Propagate any ambiguity.
+\item Return \textsc{Exact} with $T$ and the successful child trees in atom order.
+\end{enumerate}
+\textsc{Hit}$(B,A)$\par
+\begin{enumerate}[label=\arabic*.,leftmargin=2em,itemsep=2.5pt]
+\item If $A$ hits $P$, return $A$. Otherwise select any unhit support $S$.
+\item If $|A|<k$, try \textsc{Hit}$(B,A\cup\{x\})$ for each $x\in S\setminus B$. Return the first success.
+\item Return failure with the index of $S$ and all required child refutations.
+\end{enumerate}
+\smallskip\hrule
+\end{minipage}
+\end{center}
+
+\begin{theorem}[Two-sided certificates]\label{thm:alg}
+Algorithm 1 decides (\ref{eq:main}). For $L(b,h)=\sum_{i=0}^h b^i$, it visits at most $L(k,d)L(d,k)$ inner nodes, each with polynomial work. Checking a supplied tree takes polynomial time in its encoded size and the input size, without searching for a transversal.
+\end{theorem}
+\begin{proof}
+Any completion of $A$ must hit $S$ with an allowed atom. This proves the inner recursion, including the two ways to close an unhit leaf. If the inner search fails, $B$ itself violates (\ref{eq:main}). Otherwise $T$ already handles every extension $D$ disjoint from $T$. Every remaining extension contains some $x\in T\setminus F$, which is absent from $B$. The outer recursion covers exactly the required possibilities, possibly more than once. The depth and branching bounds follow. A successful outer tree is checked by testing each $T$ for size, coverage and disjointness and checking all required branches. For failure, check the live support $B$ and recursively verify that every indicated edge is unhit and every permissible branch is refuted.
+\end{proof}
+
+\lead{A smaller positive proof format.}An alternative representation is a list of transversals such that each live $D$ misses at least one. Start empty. While some live $D_i$ hits all previously collected $T_h$, find a transversal $T_i$ avoiding $D_i$ or return ambiguity. The pairs $(T_i,D_i)$ satisfy the same skew inequality as in Proposition~\ref{prop:bound}, so at most $\binom{k+d}{d}$ successful additions are possible. Verifying coverage of this list still requires ruling out a live hitting set of size $d$. Our implementation emits the explicit trees instead.
+
+\lead{Near-tight example.}Generalize Section~\ref{sec:ident} to $m=k-d>d\ge2$ pairs. For each $d$-subset of shared atoms, banning precisely that subset forces both private hits for each banned atom and the shared hit for every other pair. The budget $m+d$ leaves no slack. Thus a list needs at least $\binom{k-d}{d}$ distinct transversals, asymptotically matching the bound for fixed $d$.
+
+\secpage{Exactly when does the simple test lose answers?}\label{sec:threshold}
+There are two ways to respond to the universal quantifier in (\ref{eq:main}). The prefix test gives one transversal that works simultaneously against all live competitors. The full test permits an adaptive choice of transversal. The distinction has a sharp threshold that depends only on the two budgets.
+
+\begin{theorem}[Sharp threshold for the prefix test]\label{thm:threshold}
+For nonnegative integers $k,d$, a realizable instance on which exact recovery succeeds and the prefix test fails exists if and only if
+\begin{equation}
+                     (k-1)(d-1)\ge 4 .
+\end{equation}
+This remains true when a nonempty candidate must survive.
+\end{theorem}
+\begin{proof}
+We first show impossibility below the threshold. Work with arbitrary families $P$ of supports of size at most $d$ meeting $F$. No assumption of canonical realizability is needed for this direction. When $k=0$ the tests both require an empty prefix. When $d\le1$ every prefix atom is failed. For $k=1$ and nonempty $P$, take $D=S\setminus F$ for any $S\in P$. Any single hit avoiding $D$ and covering $P$ must belong to $S\cap F$.
+
+\emph{Width two.} Suppose $d=2$, $k\le4$ and the prefix test fails. Let $M$ consist of the failed atoms $f$ occurring in a mixed pair $\{f,x\}$ with $x$ live. Let $R$ contain the supports disjoint from $M$. Every support in $R$ consists entirely of failed atoms. If $\tau$ denotes minimum transversal size, the prefix test needs exactly $|M|+\tau(R)>k$ hits. Choose $W\subseteq M$ of size $\min(k+1,|M|)$ and select one mixed pair $\{f,x_f\}$ for each $f\in W$.
+
+There are at most five selected pairs. Forbid every live atom used at least twice among them, at most two atoms. After this, the allowed portions of the pairs are mutually disjoint and disjoint from $\bigcup R$. Hitting the prefix still requires at least $|W|+\tau(R)>k$ hits. This choice of $D$ refutes exactness.
+
+\emph{Duality.} Suppose a gap exists for $(k,d)$. Take as a new family $P'$ all transversals of $P$ of size at most $k$, and interchange the failed and live atoms, so $F'=U\setminus F$. Every member of $P'$ meets $F'$ since the prefix test failed. No set of at most $d$ atoms from $F'$ hits all of $P'$, by (\ref{eq:main}). Yet for any $D'\subseteq F$ of size at most $k$, the original prefix failure gives an $S\in P$ avoiding $D'$. This $S$ hits all of $P'$ and has size at most $d$. Thus there is a gap for the swapped parameters among arbitrary families. Width two therefore also rules out $k=2,d\le4$. These cases exhaust the region below four.
+
+\emph{Attainment.} Now $(k+1)(d-1)\ge 2(d+1)$ and $k,d\ge2$. On $k+1$ vertices place $d+1$ distinctly named edges by pairing consecutive positions in the first $2(d+1)$ terms of the cyclic sequence $1,2,\ldots,k+1,1,\ldots$. Parallel edges are allowed. There are no loops, and the largest degree is at most $d-1$. Give each vertex one row containing its incident live edge atoms and its own private failed atom. Append a live singleton $\{y\}$.
+
+Each vertex row is exposed by withdrawing all preceding private atoms. A single edge and the $k-1$ private atoms outside its endpoints expose $y$. Hence the list is canonical. The prefix test needs all $k+1$ private atoms. But any forbidden $D$ of size at most $d$ leaves at least one edge available, giving the same type of $k$-hit transversal. This proves the strict gap.
+\end{proof}
+
+\secpage{Optimal refresh under cumulative withdrawals}\label{sec:rolling}
+Let $F_0=\varnothing\subseteq F_1\subseteq\cdots\subseteq F_n$ be externally supplied withdrawal sets, with one query at each step. The catalog, order, width and budget remain fixed. A refresh at $i$ reads the true surviving catalog $H_i=\drop(H,F_i)$ and installs $C_i=\core(H_i)$. At $t\ge i$ decode using $F_t\setminus F_i$. Use the live vocabulary $U\setminus F_i$ at anchor $i$. Removing already dead atoms from a proposed competitor is automatic when restricting to prefix atoms.
+
+\begin{theorem}[The newest core suffices]\label{thm:rolling}
+At any $t$, a sequence of cores ending at $h\le t$ jointly determines the winner if and only if $C_h$ alone does. In particular, moving the last refresh later, up to $t$, cannot turn a determined answer into an ambiguous one.
+\end{theorem}
+\begin{proof}
+For $i\le h$, any record in $C_i$ still live at $h$ must belong to $C_h$. Indeed, if test $T$ exposed it at $i$, test $T\setminus F_h$ still hits every earlier row surviving at $h$ and avoids this record. Call this the projection property.
+
+Suppose $C_h$ is ambiguous. We construct a second \emph{original} catalog preserving every observed core. If the true winner at $t$ is a row absent from $C_h$, it survived all earlier anchors and, by projection, never belonged to any of their cores. Remove it from $H$. Removing a row that never wins any bounded test changes no such winner. This changes the answer at $t$.
+
+Otherwise the true answer $j$ equals the visible one, including the possibility $\bot$. By Theorem~\ref{thm:main} there is a live violating support $D\subseteq U\setminus F_t$. Insert it in the original $H$ immediately before the actual $j$, or at the end for $\bot$. It is hidden at $h$ because no bounded test avoiding $D$ hits the earlier retained prefix there. By projection in the augmented history it is hidden at every earlier anchor as well. All observed cores are unchanged, but the inserted row wins at $t$. The converse is immediate.
+\end{proof}
+
+\begin{corollary}[Minimum reload count]\label{cor:greedy}
+Given a free initial core, reload on the first ambiguous query and repeat. This online rule minimizes the number of paid unit-cost reloads over the entire trace, even compared with an offline schedule knowing all future withdrawals.
+\end{corollary}
+\begin{proof}
+Let $a_s$ denote the $s$th greedy reload and $b_s$ the $s$th reload of a feasible schedule, with $a_0=b_0=0$. Inductively $b_{s-1}\le a_{s-1}$. If fewer than $s$ reloads have occurred by $a_s$, the comparator's latest anchor is no later than $a_{s-1}$. Theorem~\ref{thm:rolling} implies that it too is ambiguous at $a_s$, even with its older cores. Hence $b_s\le a_s$ whenever $a_s$ exists.
+\end{proof}
+
+\lead{Information and cost assumptions.}Both schedules must answer every query correctly for all catalogs consistent with their observed cores. They may retain earlier certified answers since these are functions of the observations. The refresh emits only its canonical core. Reload timing, private logs and a model's latent memory cannot encode extra hints about discarded rows. The theorem minimizes the number of accesses, not their latency or the sum of verification costs. A resurrection breaks the projection property. For example, after withdrawing $a$ from singleton rows $a,b,c$, a fresh $k=1$ core contains $b,c$. If $a$ returns, the original core can identify the winner while the newer one has lost it. A restored source must open a new epoch under this contract.
+
+\secpage{How hard is a definitive answer?}\label{sec:hard}
+The condition in (\ref{eq:main}) is a form of hitting-set interdiction \cite{grune}. An adversary forbids live atoms, then a responder tries to hit every earlier support. Here the forbidden budget also bounds row width, the prefix must itself be realizable as a canonical core, and the candidate may already be visible. Ordinary interdiction hardness does not directly establish hardness under these constraints.
+
+\begin{theorem}[Complexity under the canonical-core promise]\label{thm:hard}
+Deciding exactness is $\Pi_2^P$-complete for variable width and NP-complete at width two. Both lower bounds hold with a visible surviving candidate.
+\end{theorem}
+\begin{proof}
+The quantifiers in (\ref{eq:main}) give membership. At fixed width there are only polynomially many relevant $D$ and one can guess a transversal for each. If core realizability must also be checked, supplying a bounded exposing test for each retained row suffices.
+
+\emph{Variable width.} Reduce from $\forall x\,\exists v\,\phi(x,v)$ with $\phi$ a 3-CNF \cite{docker}. Pad to $n\ge4$ universal variables, set $d=n$, and introduce Boolean pairs $a_i,b_i$. Form a circuit for
+\[
+ \Psi=\bigvee_i(a_i\wedge b_i)\ \vee\
+ \left(\bigwedge_i(a_i\vee b_i)\ \wedge\ \phi(a,v)\right).
+\]
+Encode it by gate equivalences in CNF of width at most three and require true output. Feed $a,b$ through internal copies with equivalence clauses. Thus every clause contains an internal literal, including the clauses tying each copy to its input. Of all literal atoms, only the positive $a_i,b_i$ are outside $F$. All complementary literals and all literals of other variables are in $F$.
+
+For $r$ Boolean variables including the copies and gates, make one row $\{w,\neg w\}$ per variable and one row per clause. Let their total be $M$, set $k=M$, and pad each to width $n$ with fresh private failed atoms. Append $M-r$ singleton rows on distinct new failed atoms, then a final live singleton $\{y\}$. Each padded row can win by failing one private atom in every earlier row. A satisfying assignment with $a_1=b_1=1$ exists independently of $\phi$. Its $r$ true literals and the preceding singleton atoms expose each suffix row, including the last. The list is canonical and $y$ wins on $F$.
+
+Any allowed hit on private padding can be replaced by a failed original literal from the same row, without increasing cost. After paying for the singleton prefix, exactly $r$ hits are necessary and sufficient for the choice rows, one literal per variable. Hitting the clauses then means satisfying $\Psi$ while avoiding the banned positives. If $D$ misses any pair, both its positives can be true. Otherwise it forbids exactly one positive in each pair, forcing the other one true and encoding any desired assignment to $a$. Banning $y$ only consumes budget. Thus (\ref{eq:main}) holds exactly for true quantified formulas.
+
+\emph{Width two.} Given Independent Set $(G,m)$ on $n$ vertices with $4\le m\le n$, join $G$ to an independent set of $m-1$ new vertices by all cross edges, forming $J$ on $N=n+m-1$ vertices. Put $k=N-2$. List its edges as rows, then $m-4$ fresh singleton rows, $\{z,t_1\},\{z,t_2\}$ and finally $\{y\}$. All added names are distinct. Fail everything except $z,y$. Each edge is exposed by failing all other vertices. The original $n$ vertices cover $J$. Together with preceding singleton hits and, as needed, $t_1$ or $z$, they expose every suffix row within $k$. Banning $z$ forces $m-2$ hits outside $J$, leaving $N-m$ for a vertex cover. Conversely such a cover with the private hits lies in $F$ and works for all $D$. It exists exactly when $\alpha(J)=\max(\alpha(G),m-1)\ge m$.
+\end{proof}
+
+
+\secpage{Connecting the model to Future-Code}\label{sec:fc}
+A long-running coding agent may lose its context, reconstruct a plan, or hand off a read-only investigation to another process. Three distinct questions arise. Which tasks finished? Which claims still have valid support? Which surviving witness would the host select? We target the third and require the host to answer the first two independently.
+
+\head{A reproducible runtime boundary}
+We use the Future-Code source at \href{https://github.com/xuda1979/future-code/tree/c5b103a3c4badcedfbd6157d16ca205503313aa7}{\texttt{c5b103a}} \cite{future}. Foundry records claim versions and invalidates dependents transitively. The run-wide claim gate checks current stale claims and open conflicts. The separate memory compactor builds a planning projection from the thread scope. The experiment calls both components directly and adds an ordered, read-only selector in the harness. The production scheduler and acceptance gates are unchanged.
+
+\begin{center}
+\begin{tikzpicture}[font=\sffamily\small,>=Stealth,
+ box/.style={draw=hair,rounded corners=2pt,align=center,minimum height=1.02cm,minimum width=3.23cm,fill=white},
+ arrow/.style={->,thick,slate}]
+\node[box] (l) at (0,1.95) {Versioned ledger\\and host checks};
+\node[box] (m) at (5.0,1.95) {Frozen ordered\\witness catalog};
+\node[box,fill=mist,draw=sea] (c) at (10,1.95) {Audited core\\and epoch};
+\node[box] (d) at (10,0) {Decode and verify\\withdrawals};
+\node[box] (a) at (5,0) {Read-only\\recommendation};
+\node[box] (g) at (0,0) {Independent\\admission gates};
+\draw[arrow] (l)--(m);
+\draw[arrow] (m)--(c);
+\draw[arrow] (c)--(d);
+\draw[arrow] (d)--node[above,font=\sffamily\scriptsize,sea]{exact} (a);
+\draw[arrow] (l)--(g);
+\draw[->,thick,rust] (d.south) -- ++(0,-.48) -| (2.48,.91) -- (5,.91) -- (m.south);
+\node[font=\sffamily\scriptsize,text=rust,fill=white,inner sep=1pt] at (6.9,-.99) {ambiguous or unverifiable $\to$ reload};
+\end{tikzpicture}
+\end{center}
+\capline{Figure 2.}{Proposed placement. An exact result identifies a witness. It cannot independently admit a task, certify success, bypass a run-wide veto or replay an external side effect.}
+
+\lead{Fixture.}A temporary SQLite store holds eight domain claims, eight intermediate claims and 32 options. Each intermediate depends on one domain. Option supports are cyclic translations modulo eight of $(0,1,2)$, $(0,1,3)$, $(0,2,4)$ and $(0,3,6)$, ordered by pattern and then offset. Two parent tasks and 48 adjudication tasks establish the initial state. Model proposals and verification outcomes are scripted. Admission, task leases, the claim store, adjudication, retraction and the gate execute the repository code.
+
+For each of $2^8$ masks, the harness restores the closed seed database, retracts the masked roots, reads all option heads and chooses the first supported one. All 8,192 eligibility bits agree with the conjunctive model. Independently we hold the compactor's clock, objective and 40 turn footprints fixed, varying equal-length live flags. One identical projection coexists with 33 distinct decisions, including 65 empty outcomes. Withdrawing root 0 or root 1 alone gives the same historical task status and 13 stale claims each, yet the winning zero-based indices are 1 and 2 respectively.
+
+\lead{Practical implication.}In 190 masks an option remains available while stale claims still block integration. A successful recommendation must therefore remain separate from permission to act. The collision is intentional in this controlled input. It does not establish a defect in a memory compactor designed for planning.
+
+\secpage{How much can a small checkpoint certify?}\label{sec:git}
+\lead{Comparison rules.}For each fixed anchor we compare against a complete ordered scan after every change. The \emph{budget} rule answers only if $\size F\le k$. The \emph{mapped} rule counts only failed atoms appearing in the core. The \emph{prefix} test searches for a transversal within $F$. The \emph{exact} decoder checks (\ref{eq:main}). All four may abstain. We also measure errors of two unconditional selectors, one reading the core blindly and one keeping the first $\size C$ original records. A false empty result, a wrong nonempty identity and a missed witness are all errors. Fixed-anchor experiments score each query independently, without rebuilding after an abstention.
+
+\head{Real edits and a read-only review query}
+Take the 100 first-parent changes ending at \texttt{c5b103a}. The 254 path touches cover 102 distinct paths. Diffs are relative to the first parent and include both names on rename. At each anchor, take the last 30 changes, keeping those that touch one to three paths, newest first. The query asks for the most recent such historical change whose touched paths have received no edits \emph{since the anchor}. Pre-anchor changes define the catalog. Every post-anchor edit contributes to $F$, including edits spanning more than three files. This is a prescribed review policy on real changes. A path match gives no guarantee of semantic independence.
+
+\begin{center}
+\renewcommand{\arraystretch}{1.24}
+\begin{tabular}{@{}rrrrrrrr@{}}\toprule
+& &\multicolumn{4}{c}{Certified answers, larger is better}&\multicolumn{2}{c}{Errors, smaller is better}\\
+\cmidrule(lr){3-6}\cmidrule(l){7-8}
+$k$ & Kept & Budget & Mapped & Prefix & Exact & Blind & First $\size C$\\\midrule
+1&113&14&467&899&899&121&312\\
+2&179&49&758&1,007&1,007&13&95\\
+3&250&89&858&1,020&1,020&0&8\\\bottomrule
+\end{tabular}
+\end{center}
+\capline{Table 1.}{Fifty-one overlapping anchors, each with 20 future steps. Kept counts are out of 1,338 candidate occurrences. Answers and errors are out of 1,020 queries. Full scans always find a winner.}
+
+At $k=2$ the core stores 13.38\% of the candidate occurrences and certifies 98.73\% of queries. All 249 gains over mapped counting follow from the prefix test. For $d=3,k=2$ this tie is forced by Theorem~\ref{thm:threshold}. At $k=1$ two of the 121 blind errors return a wrong nonempty record. The rest incorrectly return empty. Varying lookback/horizon to 20/10, 20/20 and 30/10 gives exact coverage of 706/710, 1,186/1,220 and 607/610 at $k=2$. Prefix and exact tie on all these windows.
+
+\head{Controlled withdrawals and priority sensitivity}
+\begin{center}
+\renewcommand{\arraystretch}{1.14}
+\begin{tabular}{@{}lrrrrrr@{}}\toprule
+Fixture budget $k$&0&1&2&3&4&5\\\midrule
+Retained out of 32&1&4&7&13&24&32\\
+Count-only answers&1&9&37&93&163&219\\
+Prefix and exact answers&32&80&114&151&232&256\\
+Blind errors&159&111&73&38&8&0\\\bottomrule
+\end{tabular}
+\end{center}
+\capline{Table 2.}{All 256 masks in Section~\ref{sec:fc}. For $k=2$, 73 of the 142 ambiguous queries would be answered incorrectly by the blind selector. The other 69 happen to agree with this specific catalog.}
+
+Shuffling priorities with seeds 0 through 99 gives 11,256 certified queries out of 25,600 at $k=2$, retaining 658 of 3,200 candidate occurrences. Blind selection makes 7,489 errors, versus 7,879 for equal-length truncation. The original ordering alone would obscure this distinction.
+
+\secpage{External programs and independent checks}\label{sec:data}
+\lead{Symbolic transfer.}We use the public generator of Chae et al.\ \cite{chae} at revision \href{https://github.com/jw-chae/memory-repair/blob/35d1dfc729bd62b3902029534ddfda2adfd6a4b9/src/generator.py}{\texttt{35d1dfc}}. Seeds 0 through 999 each produce three second-level Boolean programs in two error regimes, yielding 6,000 program instances. In one regime the errors are spread over six sources, in the other they concentrate on two. Each program depends on eight distinct roots. For its pre-audit input $b$, compute all inclusion-minimal sets $S$ forcing the current output $f(b)$. Specifically, $S$ must intersect every set of differing positions between $b$ and a string $z$ with $f(z)\ne f(b)$. We enumerate all 256 strings.
+
+Order the resulting supports by size and then numeric root IDs. Withdraw the erroneous roots of that program simultaneously and set $d$ to the maximum initial support size, used only as an upper bound. The query asks which pre-audit proof remains available. We neither substitute corrected root values nor ask a model to regenerate answers. The underlying program and the ordering recipe are hidden from the decoder. Consequently, this measures transfer of the checkpoint contract to an external symbolic workload, distinct from the original paper's repair-accuracy task.
+
+\begin{center}
+\renewcommand{\arraystretch}{1.24}
+\begin{tabular}{@{}rrrrrrr@{}}\toprule
+$k$ & Retained & Budget & Prefix & Exact & Certified nonempty & Blind errors\\\midrule
+1&11,841&1,905&5,471&5,471&3,643&122\\
+2&14,391&4,194&5,958&5,958&3,767&4\\
+3&15,004&5,590&6,000&6,000&3,773&0\\
+4&15,077&5,962&6,000&6,000&3,773&0\\\bottomrule
+\end{tabular}
+\end{center}
+\capline{Table 3.}{All 15,080 minimal proof occurrences. The reference finds a proof for 3,773 of 6,000 queries. At $k=1$ exact coverage is 2,732/3,000 under spread errors and 2,739/3,000 under concentrated errors.}
+
+\head{The failure hidden by output accuracy}
+At seed 338, spread regime, first program, the complete ordered list with rank labels $2,4,\ldots,14$ is
+\[
+  \{6,14\},\ \{6,16\},\ \{6,20\},\ \{13,21\},\
+  \{14,16\},\ \{14,20\},\ \{16,20\}.
+\]
+The one-withdrawal core retains ranks $2,4,8$. On $F=\{14,16\}$, the visible winner is 8 and the actual winner is 6, as in Figure 1. The ambiguity proof only needs $D=\{6\}$. Avoiding 6 leaves the two earlier supports requiring distinct hits 14 and 16. No single hit suffices. The counterhistory constructed from $D$ need not itself be generated by the Boolean program. The displayed actual full catalog already demonstrates the wrong nonempty citation.
+
+\head{An oracle independent of the search procedure}
+On three atoms, take all 1,100 ordered catalogs of zero to four distinct supports of size at most two, including the empty support. For $k=0,1,2$ and all eight failure masks, enumerate bounded winners directly. For each core insert every possible support in every gap and recompute bounded winners, keeping only compatible insertions. Across 26,400 cases the decoder matches this oracle. The tests also round-trip both proof kinds through JSON, mutate certificates, check a reset counterexample, verify the stream audit and check the tight constructions through $k,d=4$. The finite check tests the implementation. Theorem~\ref{thm:main} explains why one inserted row is sufficient.
+
+
+\secpage{From single decisions to long traces}\label{sec:long}
+\lead{All withdrawal orders.}For every permutation of the eight roots in the Foundry fixture, we issue a query after each withdrawal. The initial core is free. Whenever a method declines to answer, it reads the currently surviving catalog and compacts it again. To compare greedy refresh with offline optimization, let $E(i,t)$ be the certainty of the query at $t$ using anchor $i$. Set $V(0)=0$ and compute
+\[
+ V(t)=\min_{\substack{0\le i\le t\\ E(i,h)\ \forall\,i<h\le t}}
+  \begin{cases}
+     0 & i=0,\\
+     1+V(i-1)& i>0 .
+  \end{cases}
+\]
+Here $i$ is the last refresh, which answers step $i$ itself. Requiring every intervening query to be certain matters because ambiguity can disappear. This recurrence searches refresh schedules independently of the greedy rule, using the same exactness evaluator.
+
+\begin{center}
+\renewcommand{\arraystretch}{1.22}
+\begin{tabular}{@{}lrrrrr@{}}\toprule
+Workload & $k$ & Budget & Prefix & Exact & Offline minimum\\\midrule
+All orders &1&161,280&62,784&62,784&62,784\\
+All orders &2&80,640&42,192&42,192&42,192\\
+All orders &3&80,640&40,320&40,320&40,320\\\midrule
+Paired &2&17,965&16,878&16,878&---\\
+Paired &5&8,966&8,300&8,162&---\\
+Paired &8&5,970&5,493&4,766&---\\\bottomrule
+\end{tabular}
+\end{center}
+\capline{Table 4.}{Paid catalog reloads, lower is better. Each all-orders row covers 40,320 traces and 322,560 queries. Each paired row covers 60 traces and 53,965 queries. Dashes indicate that the dynamic program was not run on the larger traces.}
+
+For all orders, the greedy and offline costs agree at every prefix. At $k=2$, 38,448 traces need one reload and 1,872 need two. The budget baseline always reloads twice. Waiting for an ambiguity saves 47.68\% of these reads. The same result here follows from the prefix test alone.
+
+\head{Where the complete test earns its cost}
+We use a stress workload designed around the separation in Section~\ref{sec:ident}. Each of 500 distinct groups has two adjacent witnesses with a common prerequisite and distinct private receipts. In each step, select the current first survivor and withdraw its private receipt with probability 0.8 or its group prerequisite otherwise. Continue until no witness survives. Seeds 0 through 59 fix identical withdrawals for every method. The first $k+1$ complete groups already require more than $k$ hits. On a suffix rebuild it therefore suffices to examine $2(k+2)$ rows, allowing for a partial first group.
+
+The $k=8$ initial core contains 17 of 1,000 rows. The full decoder saves 727 of 5,493 prefix reloads (13.24\%). The advantage falls to 138 reads at $k=5$ and vanishes at $k=2$. This constructed workload establishes a regime in which searching for different transversals helps. It cannot estimate how often such pairs occur in production.
+
+\lead{Interpretation.}Every checked selection in these replays agrees with the reference or explicitly requests a reload. The relevant comparisons are the counts of certified answers and avoided reads. The same guarantee can be obtained by materializing the complete catalog at every step, with a different cost.
+
+\secpage{Cost and limits of the evidence}\label{sec:limits}
+\lead{When is direct lookup cheaper?}A resident list with only a few dozen rows is an important baseline. We measured single-process Python 3.12.16 on an Intel Xeon Platinum 8573C virtualized environment. Entries are medians of eleven batch means, after one warm-up batch, measured by a monotonic high-resolution clock. The Git batch comprises all 1,020 queries at $k=2$. Paired batches use an independent fixed core and successively withdraw private receipts from the start through exhaustion of that core, including the empty mask. They are diagnostic inputs, not the random traces of Table 4.
+
+\begin{center}
+\renewcommand{\arraystretch}{1.22}
+\begin{tabular}{@{}lrrrrr@{}}\toprule
+Batch & Full scan & Decode & Check & Both & Max proof bytes\\\midrule
+Git, $k=2$ & 0.58 & 6.85 & 6.33 & 12.87 & 64\\
+Paired, $k=2$ & 2.14 & 21.52 & 14.94 & 31.74 & 91\\
+Paired, $k=5$ & 1.69 & 60.60 & 23.08 & 96.18 & 456\\
+Paired, $k=8$ & 1.57 & 498.92 & 77.96 & 586.72 & 3,652\\\bottomrule
+\end{tabular}
+\end{center}
+\capline{Table 5.}{Microseconds per query in memory. Both is a separate timing of decode followed by check. Byte counts use compact JSON for the returned object, excluding core, failure list and transport.}
+
+Building and auditing one Git core takes about 350\,$\mu$s. Let $q$ be the certified fraction, $B$ the build and audit cost, $m$ queries per anchor, $c$ the checked decode cost and $R$ the cost of a complete read \emph{including} the scan. If every abstention incurs $R$ without refreshing, mean cost is $B/m+c+(1-q)R$. At $m=20$ and $q=1007/1020$, the break-even $R$ is approximately $30.74\,\mu$s. This excludes the cost of tracking withdrawals and moving the core. A local scan in Table 5 is much cheaper. A remote archive might cross that threshold, but no remote latency or end-to-end speedup was measured.
+
+\head{Failure modes outside the contract}
+\lead{Incomplete provenance.}If a dependency is omitted, the first witness may appear valid after that dependency fails. No decoder operating on the same faulty inputs can infer the missing dependency. Capture host-observed read sets or use a coarser domain. A missing event interval requires reconciliation.
+
+\lead{Changing the query.}New evidence, changes to trust policy, reordered costs, negative conditions and restoration of a retired version can alter eligibility. Rebuild on such changes unless their effect is explicitly represented. A model-generated paraphrase cannot establish that the order is unchanged. An effectful action still needs a fresh host check and reconciliation of earlier attempts.
+
+\lead{Evaluation scope.}The Git windows overlap and the symbolic programs share roots. Counts describe fixed workloads, with no independent-trial significance claim. The SQLite seed, priority rules and paired generator are controlled constructions. The study does not measure human review quality, language-model reasoning, crash consistency of a deployed distributed system or the real-world truth of the witnesses. A deployment study should price the withdrawal feed and measure the fraction of requests that cross epoch boundaries.
+
+\secpage{Relation to prior work and implications}\label{sec:prior}
+\lead{Agent recovery.}AgentRewind aligns agent context with controlled environmental checkpoints \cite{rewind}. Wu et al.\ identify continuity failures involving external dependencies and effects \cite{resume}. Our procedure takes a consistent withdrawal snapshot as input. It determines which read-only evidence record would win at that snapshot. It does not restore an environment or establish that a remote action has or has not already happened.
+
+\lead{Memory repair.}Chae et al.\ study sufficient parent values for local memory consistency under correction \cite{chae}. Wang et al.\ trace dependencies and selectively replay affected computations while preserving independent support \cite{wang}. Planfence checks input versions on an action-specific dependency frontier \cite{plan}. These mechanisms motivate the support sets used here. Even a complete check of a surviving candidate can leave open whether an omitted candidate would precede it. The counterhistory in Theorem~\ref{thm:main} addresses this remaining uncertainty.
+
+\lead{Authority and compaction.}Zhu and Wang represent conjunctive and alternative sources of authority under revocation \cite{zhu}. Their target is quiescence across execution boundaries. Our selector presumes a separate authority mechanism. Tirmazi et al.\ relate abstract context compaction to communication complexity \cite{context}. Our representation is more restrictive, storing an ordered subsequence, which allows a per-instance test of what a particular checkpoint determines.
+
+\lead{Database and combinatorial foundations.}The possible-world definition specializes ideas from view determinacy \cite{nash} and certain answers \cite{libkin}. Weighted representative families \cite{fomin} and the skew set-pair inequality \cite{frankl} explain why an ordered subsequence suffices for a bounded set of withdrawals. Blocking all small hitting sets connects the problem to interdiction \cite{grune}. We use those results as foundations. Our claims concern the single-insertion characterization beyond the budget, the sharp prefix threshold, hardness under a realizable checkpoint promise, and the sufficiency of the latest checkpoint for cumulative withdrawals.
+
+\head{A practical policy for a long-running host}
+For a new query, first decide whether the host can supply an ordered catalog and complete invalidation domains. When it can, bind the source revision, ordering rule, domain scheme, budget and core to one snapshot. Check the current withdrawal interval. Try the prefix test first. If it fails, use the full search only when its cost is justified. Treat a timeout, an invalid proof or missing input as an unresolved request. A mathematical ambiguity certificate additionally explains which kind of competitor could have been lost. An operational timeout gives no such explanation.
+
+\lead{Conclusion.}A useful contract for agent memory states exactly which future decisions must survive compaction. For the first valid witness, the boundary of reconstructible decisions is computable from a bounded core. Earlier cores cannot settle a later ambiguity under cumulative loss. In the measured repository and symbolic workloads, the prefix test captured all recoverable answers. The full decision procedure supplies an optimality reference and helps on correlated, paired traces. This distinction gives an implementer a concrete way to price additional certainty.
+
+\capline{Artifact.}{The \href{https://github.com/xuda1979/future-code/tree/research/verifiable-agent-state/research/verifiable-agent-state}{research directory} contains the source, PDF, query and build checkers, tests, replay scripts, input trace and machine-readable outputs. Its README lists exact commands and upstream pins.}
+
+
+\clearpage
+\pdfbookmark[1]{References and software}{bibliography}
+\begingroup
+\renewcommand{\refname}{\sffamily\color{ink}References and software}
+\fontsize{10.25}{13.35}\selectfont
+\begin{thebibliography}{99}\raggedright
+\setlength{\itemsep}{5.2pt}
+\bibitem{frankl} P. Frankl. An extremal problem for two families of sets.
+\emph{European Journal of Combinatorics} 3(2), 125--127, 1982.
+\href{https://doi.org/10.1016/S0195-6698(82)80025-5}{doi:10.1016/S0195-6698(82)80025-5}.
+\bibitem{fomin} F. V. Fomin, D. Lokshtanov, F. Panolan and S. Saurabh.
+Efficient computation of representative families with applications in parameterized and exact algorithms. \emph{Journal of the ACM} 63(4), Article 29, 2016. \href{https://doi.org/10.1145/2886094}{doi:10.1145/2886094}.
+\bibitem{grune} C. Grüne and L. Wulf. The complexity of blocking all solutions.
+\emph{Theoretical Computer Science}, Article 115820, 2026. \arx{2502.05348}.
+\bibitem{docker} J. Döcker, B. Dorn, S. Linz and C. Semple.
+Placing quantified variants of 3-SAT and Not-All-Equal 3-SAT in the polynomial hierarchy.
+\emph{Theoretical Computer Science}, 2020. \arx{1908.05361}.
+\bibitem{future} Future-Code. Runtime, versioned knowledge protocol and thread compactor.
+\href{https://github.com/xuda1979/future-code/tree/c5b103a3c4badcedfbd6157d16ca205503313aa7}{Source revision \texttt{c5b103a3c4badcedfbd6157d16ca205503313aa7}}, 2026.
+\bibitem{chae} J. Chae, L. Luo, W. Li, Y. Liu, Z. Liang, P. E. Lobie and P. Qin.
+When does a memory descendant need repair? Structural lineage vs.\ stale state in persistent agent memory. Preprint, 2026. \arx{2611.35443v2}.
+\bibitem{rewind} Y. Zhuang, K. Chen, Y. Duan, S. Zheng, J. Li and X.-Y. Zhang.
+AgentRewind: Recoverable execution for long-horizon LLM agents. Preprint, 2026. \arx{2608.14380}.
+\bibitem{resume} G. Wu, D. Li, K. Jiang, J. Niu, C. Wang and Y. Zhang.
+Safe to resume? Breaking execution continuity of agent execution via rollback. Preprint, 2026. \arx{2608.29381}.
+\bibitem{wang} Y. Wang, C. Yu, J. Zhang, Y. Duan, M. Zheng, Z. Wu, K. Shi and T. Cai.
+From faulty memories to corrected actions: Dependency-guided rollback repair for memory-augmented agents. Preprint, 2026. \arx{2608.10502}.
+\bibitem{plan} E. Chen, S. Wang and C. G. Brinton.
+Fresh memory, stale plans: Derivation currency for distributed LLM-agent memory. Preprint, 2026. \arx{2609.03340}.
+\bibitem{zhu} G. Zhu and C. Wang.
+Authorization revocation for long-running AI agents: Root-scoped quiescence under delegation and asynchronous execution. Preprint, 2026. \arx{2609.21284}.
+\bibitem{context} H. Tirmazi, S. Markelon, A. Bishop and M. Mitzenmacher.
+Context compaction theory. Preprint, 2026. \arx{2608.01326}.
+\bibitem{nash} A. Nash, L. Segoufin and V. Vianu. Views and queries: Determinacy and rewriting.
+\emph{ACM Transactions on Database Systems} 35(3), Article 21, 2010.
+\href{https://doi.org/10.1145/1806907.1806913}{doi:10.1145/1806907.1806913}.
+\bibitem{libkin} L. Libkin. Certain answers as objects and knowledge.
+\emph{Artificial Intelligence} 232, 2016. \href{https://doi.org/10.1016/j.artint.2015.11.004}{doi:10.1016/j.artint.2015.11.004}.
+\end{thebibliography}
+
+\medskip
+\lead{Implementation map.}Pinned runtime and protocol sources for the SQLite experiment follow.\par
+\fund{src/harness/foundry/claims.ts}\quad\fund{packages/06-memory/src/compactor.ts}\\
+\fund{docs/agent-platform/KNOWLEDGE_PROTOCOL.md}\par
+The experimental selector lives outside those components. The external replay loads only the pinned symbolic generator after a byte check. The tests require no model credentials.
+\endgroup
+
+\clearpage
+\pdfbookmark[1]{中文研究摘要}{chinese}
+\begingroup
+% Basic inter-character glue without a locale-specific ICU dictionary.
+\han
+\newcount\hanpoint
+\hanpoint="4E00
+\loop\XeTeXcharclass\hanpoint=121 \advance\hanpoint by 1
+\ifnum\hanpoint<"A000 \repeat
+\def\zhgap{\hskip 0pt plus .16em\relax}
+\XeTeXcharclass`，=122 \XeTeXcharclass`。=122 \XeTeXcharclass`？=122
+\XeTeXcharclass`、=122 \XeTeXcharclass`”=122 \XeTeXcharclass`“=123
+\XeTeXinterchartoks 121 121={\zhgap}
+\XeTeXinterchartoks 122 121={\zhgap}
+\XeTeXinterchartoks 121 123={\zhgap}
+\XeTeXinterchartoks 121 0={\zhgap}
+\XeTeXinterchartoks 0 121={\zhgap}
+\XeTeXinterchartokenstate=1
+\fontsize{11}{18}\selectfont
+{\bfseries\fontsize{20}{25}\selectfont\color{ink}长程智能体的可验证状态管理\par}
+{\color{sea}\large 证据撤回后，什么时候可以继续，什么时候必须回查？\par}
+\medskip
+\textbf{研究问题。}设想一个智能体在一次长任务中收集了多条验证记录，系统按固定优先级选择第一条仍然有效的记录。运行中发生上下文压缩，随后某些证据被撤回。此时，即使保留下来的记录仍然有效，也可能有一条优先级更高的记录在压缩时被丢弃。两条记录可以支持同一个结论，却让系统引用不同的依据，或安排不同的复核工作。
+
+\textbf{核心思路。}系统先承诺，在任意不超过 $k$ 个证据源失效后，压缩状态都能选出与完整历史相同的记录。为此，检查点只保留在某种允许的失效组合下可能排到第一的记录。本文进一步研究，当失效数量超过 $k$ 时，当前答案是否仍由检查点唯一确定。
+
+\textbf{怎样证明必须回查。}找到一个仍然有效的假想候选项，把它插入当前可见答案之前。如果它在所有预算内的情形下都无法胜出，却能在实际发生的失效组合下胜出，那么两段历史就会留下同一个检查点，但给出不同答案。定理 2 证明，只要答案有歧义，插入一条记录就足以构造这样的反例。反过来，算法也能给出一份可逐项核验的证明，排除所有这类竞争者。
+
+\textbf{何时值得使用完整算法。}设每条记录最多依赖 $d$ 个证据源。如果 $(k-1)(d-1)<4$，一个简化判据就能找出所有可以确定的答案。它只需检查，能否从实际失效的证据源中选出至多 $k$ 个，使每条优先级更高的可见记录都至少依赖其中一个。达到或超过分界时，可以严格构造出简化判据无法判断、完整算法却能确认答案的实例。
+
+\textbf{如何安排长期回查。}当证据只会累积失效，且候选集合、顺序和预算保持不变时，保留更早的全部检查点也无法消除最新检查点的歧义。若每次回查成本相同，且系统必须答对每一次查询，等到首次出现歧义时再回查，就能使回查总次数最少。这个结论允许离线对手预先知道未来的撤回顺序。
+
+\begin{center}
+\begin{tikzpicture}[x=1cm,y=1cm]
+\foreach \pos/\lab/\val/\col in {2.0/按全部失效数判断/49/slate,1.35/只统计检查点相关失效/758/slate,.70/检查优先级更高的记录/1007/sea,.05/完整判定算法/1007/sea}{
+\node[anchor=east,font=\han\small,text=ink] at (0,\pos){\lab};
+\fill[hair!38] (.16,\pos-.15) rectangle (9.1,\pos+.15);
+\fill[\col] (.16,\pos-.15) rectangle ({.16+8.94*\val/1020},\pos+.15);
+\node[anchor=west,font=\sffamily\bfseries\small,text=\col] at (9.15,\pos){\val};
+}
+\end{tikzpicture}
+\end{center}
+{\small\color{slate}图 3\quad 使用真实文件修改顺序进行只读审阅回放。$k=2$ 时，四种规则在 1,020 次查询中能够直接确认答案的次数。未确认的查询需要回查，不能将其当作“没有可用记录”。\par}
+
+\textbf{实验与边界。}对 Future-Code 的 100 次提交进行回放后，检查点合计保留 1,338 条候选记录中的 179 条。简化判据与完整算法均能确认 1,007 次查询。两者的差异出现在共享前提与独立回执并存的构造实验中。$k=8$ 时，完整算法把回查次数从 5,493 次降至 4,766 次，但验证本身也有开销。若完整记录已驻留内存，直接扫描通常更快。实验衡量的是证据选择和回查次数，不能据此推断大模型的任务成功率。实际执行、发布或验收仍须独立检查权限和全局状态。
+\par\endgroup
+\end{document}
+
