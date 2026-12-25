@@ -1,0 +1,3007 @@
+{
+  "base": "c5b103a3c4badcedfbd6157d16ca205503313aa7",
+  "description": "Synthetic read-only recommendation query, scripted proposals and checks. Real Foundry adjudication and retraction. Zero-based first supported row, null if none. One shared compactor projection with a fixed clock. An available recommendation does not override run-wide stale-claim or other completion gates.",
+  "domains": [
+    "d0",
+    "d1",
+    "d2",
+    "d3",
+    "d4",
+    "d5",
+    "d6",
+    "d7"
+  ],
+  "supports": [
+    [
+      "d0",
+      "d1",
+      "d2"
+    ],
+    [
+      "d1",
+      "d2",
+      "d3"
+    ],
+    [
+      "d2",
+      "d3",
+      "d4"
+    ],
+    [
+      "d3",
+      "d4",
+      "d5"
+    ],
+    [
+      "d4",
+      "d5",
+      "d6"
+    ],
+    [
+      "d5",
+      "d6",
+      "d7"
+    ],
+    [
+      "d0",
+      "d6",
+      "d7"
+    ],
+    [
+      "d0",
+      "d1",
+      "d7"
+    ],
+    [
+      "d0",
+      "d1",
+      "d3"
+    ],
+    [
+      "d1",
+      "d2",
+      "d4"
+    ],
+    [
+      "d2",
+      "d3",
+      "d5"
+    ],
+    [
+      "d3",
+      "d4",
+      "d6"
+    ],
+    [
+      "d4",
+      "d5",
+      "d7"
+    ],
+    [
+      "d0",
+      "d5",
+      "d6"
+    ],
+    [
+      "d1",
+      "d6",
+      "d7"
+    ],
+    [
+      "d0",
+      "d2",
+      "d7"
+    ],
+    [
+      "d0",
+      "d2",
+      "d4"
+    ],
+    [
+      "d1",
+      "d3",
+      "d5"
+    ],
+    [
+      "d2",
+      "d4",
+      "d6"
+    ],
+    [
+      "d3",
+      "d5",
+      "d7"
+    ],
+    [
+      "d0",
+      "d4",
+      "d6"
+    ],
+    [
+      "d1",
+      "d5",
+      "d7"
+    ],
+    [
+      "d0",
+      "d2",
+      "d6"
+    ],
+    [
+      "d1",
+      "d3",
+      "d7"
+    ],
+    [
+      "d0",
+      "d3",
+      "d6"
+    ],
+    [
+      "d1",
+      "d4",
+      "d7"
+    ],
+    [
+      "d0",
+      "d2",
+      "d5"
+    ],
+    [
+      "d1",
+      "d3",
+      "d6"
+    ],
+    [
+      "d2",
+      "d4",
+      "d7"
+    ],
+    [
+      "d0",
+      "d3",
+      "d5"
+    ],
+    [
+      "d1",
+      "d4",
+      "d6"
+    ],
+    [
+      "d2",
+      "d5",
+      "d7"
+    ]
+  ],
+  "summary": {
+    "masks": 256,
+    "distinctCheckpoints": 1,
+    "distinctDecisions": 33,
+    "noWinner": 65,
+    "winnerWithStaleGate": 190
+  },
+  "checkpoint": {
+    "threadId": "inspect",
+    "checkpointId": "cp-inspect-40",
+    "turn": 40,
+    "plaintextContext": "# ThreadCheckpoint cp-inspect-40\nobjective: Recommend the first supported read-only inspection\nturns elapsed: 40\nkept recent turns: 14\nstale tool results spilled to CAS: 0\n\nactive_goal: Recommend the first supported read-only inspection\nedited_files: []\nverified_claims: [\"Recommend the first supported read-only inspection\" (in progress)]\nfalsified_hypotheses: []\npending_next_step: resume from turn 40",
+    "capturedAtIso": "1970-01-01T00:00:00.000Z"
+  },
+  "cases": [
+    {
+      "failed": [],
+      "winner": 0,
+      "openClaimConflicts": 0,
+      "staleClaims": 0
+    },
+    {
+      "failed": [
+        "d0"
+      ],
+      "winner": 1,
+      "openClaimConflicts": 0,
+      "staleClaims": 13
+    },
+    {
+      "failed": [
+        "d1"
+      ],
+      "winner": 2,
+      "openClaimConflicts": 0,
+      "staleClaims": 13
+    },
+    {
+      "failed": [
+        "d0",
+        "d1"
+      ],
+      "winner": 2,
+      "openClaimConflicts": 0,
+      "staleClaims": 23
+    },
+    {
+      "failed": [
+        "d2"
+      ],
+      "winner": 3,
+      "openClaimConflicts": 0,
+      "staleClaims": 13
+    },
+    {
+      "failed": [
+        "d0",
+        "d2"
+      ],
+      "winner": 3,
+      "openClaimConflicts": 0,
+      "staleClaims": 21
+    },
+    {
+      "failed": [
+        "d1",
+        "d2"
+      ],
+      "winner": 3,
+      "openClaimConflicts": 0,
+      "staleClaims": 23
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d2"
+      ],
+      "winner": 3,
+      "openClaimConflicts": 0,
+      "staleClaims": 29
+    },
+    {
+      "failed": [
+        "d3"
+      ],
+      "winner": 0,
+      "openClaimConflicts": 0,
+      "staleClaims": 13
+    },
+    {
+      "failed": [
+        "d0",
+        "d3"
+      ],
+      "winner": 4,
+      "openClaimConflicts": 0,
+      "staleClaims": 23
+    },
+    {
+      "failed": [
+        "d1",
+        "d3"
+      ],
+      "winner": 4,
+      "openClaimConflicts": 0,
+      "staleClaims": 21
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d3"
+      ],
+      "winner": 4,
+      "openClaimConflicts": 0,
+      "staleClaims": 29
+    },
+    {
+      "failed": [
+        "d2",
+        "d3"
+      ],
+      "winner": 4,
+      "openClaimConflicts": 0,
+      "staleClaims": 23
+    },
+    {
+      "failed": [
+        "d0",
+        "d2",
+        "d3"
+      ],
+      "winner": 4,
+      "openClaimConflicts": 0,
+      "staleClaims": 28
+    },
+    {
+      "failed": [
+        "d1",
+        "d2",
+        "d3"
+      ],
+      "winner": 4,
+      "openClaimConflicts": 0,
+      "staleClaims": 29
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d2",
+        "d3"
+      ],
+      "winner": 4,
+      "openClaimConflicts": 0,
+      "staleClaims": 33
+    },
+    {
+      "failed": [
+        "d4"
+      ],
+      "winner": 0,
+      "openClaimConflicts": 0,
+      "staleClaims": 13
+    },
+    {
+      "failed": [
+        "d0",
+        "d4"
+      ],
+      "winner": 1,
+      "openClaimConflicts": 0,
+      "staleClaims": 24
+    },
+    {
+      "failed": [
+        "d1",
+        "d4"
+      ],
+      "winner": 5,
+      "openClaimConflicts": 0,
+      "staleClaims": 23
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d4"
+      ],
+      "winner": 5,
+      "openClaimConflicts": 0,
+      "staleClaims": 31
+    },
+    {
+      "failed": [
+        "d2",
+        "d4"
+      ],
+      "winner": 5,
+      "openClaimConflicts": 0,
+      "staleClaims": 21
+    },
+    {
+      "failed": [
+        "d0",
+        "d2",
+        "d4"
+      ],
+      "winner": 5,
+      "openClaimConflicts": 0,
+      "staleClaims": 28
+    },
+    {
+      "failed": [
+        "d1",
+        "d2",
+        "d4"
+      ],
+      "winner": 5,
+      "openClaimConflicts": 0,
+      "staleClaims": 29
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d2",
+        "d4"
+      ],
+      "winner": 5,
+      "openClaimConflicts": 0,
+      "staleClaims": 34
+    },
+    {
+      "failed": [
+        "d3",
+        "d4"
+      ],
+      "winner": 0,
+      "openClaimConflicts": 0,
+      "staleClaims": 23
+    },
+    {
+      "failed": [
+        "d0",
+        "d3",
+        "d4"
+      ],
+      "winner": 5,
+      "openClaimConflicts": 0,
+      "staleClaims": 31
+    },
+    {
+      "failed": [
+        "d1",
+        "d3",
+        "d4"
+      ],
+      "winner": 5,
+      "openClaimConflicts": 0,
+      "staleClaims": 28
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d3",
+        "d4"
+      ],
+      "winner": 5,
+      "openClaimConflicts": 0,
+      "staleClaims": 34
+    },
+    {
+      "failed": [
+        "d2",
+        "d3",
+        "d4"
+      ],
+      "winner": 5,
+      "openClaimConflicts": 0,
+      "staleClaims": 29
+    },
+    {
+      "failed": [
+        "d0",
+        "d2",
+        "d3",
+        "d4"
+      ],
+      "winner": 5,
+      "openClaimConflicts": 0,
+      "staleClaims": 33
+    },
+    {
+      "failed": [
+        "d1",
+        "d2",
+        "d3",
+        "d4"
+      ],
+      "winner": 5,
+      "openClaimConflicts": 0,
+      "staleClaims": 33
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d2",
+        "d3",
+        "d4"
+      ],
+      "winner": 5,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d5"
+      ],
+      "winner": 0,
+      "openClaimConflicts": 0,
+      "staleClaims": 13
+    },
+    {
+      "failed": [
+        "d0",
+        "d5"
+      ],
+      "winner": 1,
+      "openClaimConflicts": 0,
+      "staleClaims": 23
+    },
+    {
+      "failed": [
+        "d1",
+        "d5"
+      ],
+      "winner": 2,
+      "openClaimConflicts": 0,
+      "staleClaims": 24
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d5"
+      ],
+      "winner": 2,
+      "openClaimConflicts": 0,
+      "staleClaims": 31
+    },
+    {
+      "failed": [
+        "d2",
+        "d5"
+      ],
+      "winner": 6,
+      "openClaimConflicts": 0,
+      "staleClaims": 23
+    },
+    {
+      "failed": [
+        "d0",
+        "d2",
+        "d5"
+      ],
+      "winner": 11,
+      "openClaimConflicts": 0,
+      "staleClaims": 29
+    },
+    {
+      "failed": [
+        "d1",
+        "d2",
+        "d5"
+      ],
+      "winner": 6,
+      "openClaimConflicts": 0,
+      "staleClaims": 31
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d2",
+        "d5"
+      ],
+      "winner": 11,
+      "openClaimConflicts": 0,
+      "staleClaims": 35
+    },
+    {
+      "failed": [
+        "d3",
+        "d5"
+      ],
+      "winner": 0,
+      "openClaimConflicts": 0,
+      "staleClaims": 21
+    },
+    {
+      "failed": [
+        "d0",
+        "d3",
+        "d5"
+      ],
+      "winner": 9,
+      "openClaimConflicts": 0,
+      "staleClaims": 29
+    },
+    {
+      "failed": [
+        "d1",
+        "d3",
+        "d5"
+      ],
+      "winner": 6,
+      "openClaimConflicts": 0,
+      "staleClaims": 28
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d3",
+        "d5"
+      ],
+      "winner": 18,
+      "openClaimConflicts": 0,
+      "staleClaims": 34
+    },
+    {
+      "failed": [
+        "d2",
+        "d3",
+        "d5"
+      ],
+      "winner": 6,
+      "openClaimConflicts": 0,
+      "staleClaims": 29
+    },
+    {
+      "failed": [
+        "d0",
+        "d2",
+        "d3",
+        "d5"
+      ],
+      "winner": 14,
+      "openClaimConflicts": 0,
+      "staleClaims": 33
+    },
+    {
+      "failed": [
+        "d1",
+        "d2",
+        "d3",
+        "d5"
+      ],
+      "winner": 6,
+      "openClaimConflicts": 0,
+      "staleClaims": 34
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d2",
+        "d3",
+        "d5"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 37
+    },
+    {
+      "failed": [
+        "d4",
+        "d5"
+      ],
+      "winner": 0,
+      "openClaimConflicts": 0,
+      "staleClaims": 23
+    },
+    {
+      "failed": [
+        "d0",
+        "d4",
+        "d5"
+      ],
+      "winner": 1,
+      "openClaimConflicts": 0,
+      "staleClaims": 31
+    },
+    {
+      "failed": [
+        "d1",
+        "d4",
+        "d5"
+      ],
+      "winner": 6,
+      "openClaimConflicts": 0,
+      "staleClaims": 31
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d4",
+        "d5"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d2",
+        "d4",
+        "d5"
+      ],
+      "winner": 6,
+      "openClaimConflicts": 0,
+      "staleClaims": 28
+    },
+    {
+      "failed": [
+        "d0",
+        "d2",
+        "d4",
+        "d5"
+      ],
+      "winner": 14,
+      "openClaimConflicts": 0,
+      "staleClaims": 33
+    },
+    {
+      "failed": [
+        "d1",
+        "d2",
+        "d4",
+        "d5"
+      ],
+      "winner": 6,
+      "openClaimConflicts": 0,
+      "staleClaims": 34
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d2",
+        "d4",
+        "d5"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 37
+    },
+    {
+      "failed": [
+        "d3",
+        "d4",
+        "d5"
+      ],
+      "winner": 0,
+      "openClaimConflicts": 0,
+      "staleClaims": 29
+    },
+    {
+      "failed": [
+        "d0",
+        "d3",
+        "d4",
+        "d5"
+      ],
+      "winner": 14,
+      "openClaimConflicts": 0,
+      "staleClaims": 35
+    },
+    {
+      "failed": [
+        "d1",
+        "d3",
+        "d4",
+        "d5"
+      ],
+      "winner": 6,
+      "openClaimConflicts": 0,
+      "staleClaims": 33
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d3",
+        "d4",
+        "d5"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 37
+    },
+    {
+      "failed": [
+        "d2",
+        "d3",
+        "d4",
+        "d5"
+      ],
+      "winner": 6,
+      "openClaimConflicts": 0,
+      "staleClaims": 33
+    },
+    {
+      "failed": [
+        "d0",
+        "d2",
+        "d3",
+        "d4",
+        "d5"
+      ],
+      "winner": 14,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d1",
+        "d2",
+        "d3",
+        "d4",
+        "d5"
+      ],
+      "winner": 6,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d2",
+        "d3",
+        "d4",
+        "d5"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 38
+    },
+    {
+      "failed": [
+        "d6"
+      ],
+      "winner": 0,
+      "openClaimConflicts": 0,
+      "staleClaims": 13
+    },
+    {
+      "failed": [
+        "d0",
+        "d6"
+      ],
+      "winner": 1,
+      "openClaimConflicts": 0,
+      "staleClaims": 21
+    },
+    {
+      "failed": [
+        "d1",
+        "d6"
+      ],
+      "winner": 2,
+      "openClaimConflicts": 0,
+      "staleClaims": 23
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d6"
+      ],
+      "winner": 2,
+      "openClaimConflicts": 0,
+      "staleClaims": 28
+    },
+    {
+      "failed": [
+        "d2",
+        "d6"
+      ],
+      "winner": 3,
+      "openClaimConflicts": 0,
+      "staleClaims": 24
+    },
+    {
+      "failed": [
+        "d0",
+        "d2",
+        "d6"
+      ],
+      "winner": 3,
+      "openClaimConflicts": 0,
+      "staleClaims": 28
+    },
+    {
+      "failed": [
+        "d1",
+        "d2",
+        "d6"
+      ],
+      "winner": 3,
+      "openClaimConflicts": 0,
+      "staleClaims": 31
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d2",
+        "d6"
+      ],
+      "winner": 3,
+      "openClaimConflicts": 0,
+      "staleClaims": 33
+    },
+    {
+      "failed": [
+        "d3",
+        "d6"
+      ],
+      "winner": 0,
+      "openClaimConflicts": 0,
+      "staleClaims": 23
+    },
+    {
+      "failed": [
+        "d0",
+        "d3",
+        "d6"
+      ],
+      "winner": 9,
+      "openClaimConflicts": 0,
+      "staleClaims": 29
+    },
+    {
+      "failed": [
+        "d1",
+        "d3",
+        "d6"
+      ],
+      "winner": 12,
+      "openClaimConflicts": 0,
+      "staleClaims": 29
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d3",
+        "d6"
+      ],
+      "winner": 12,
+      "openClaimConflicts": 0,
+      "staleClaims": 33
+    },
+    {
+      "failed": [
+        "d2",
+        "d3",
+        "d6"
+      ],
+      "winner": 7,
+      "openClaimConflicts": 0,
+      "staleClaims": 31
+    },
+    {
+      "failed": [
+        "d0",
+        "d2",
+        "d3",
+        "d6"
+      ],
+      "winner": 12,
+      "openClaimConflicts": 0,
+      "staleClaims": 33
+    },
+    {
+      "failed": [
+        "d1",
+        "d2",
+        "d3",
+        "d6"
+      ],
+      "winner": 12,
+      "openClaimConflicts": 0,
+      "staleClaims": 35
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d2",
+        "d3",
+        "d6"
+      ],
+      "winner": 12,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d4",
+        "d6"
+      ],
+      "winner": 0,
+      "openClaimConflicts": 0,
+      "staleClaims": 21
+    },
+    {
+      "failed": [
+        "d0",
+        "d4",
+        "d6"
+      ],
+      "winner": 1,
+      "openClaimConflicts": 0,
+      "staleClaims": 28
+    },
+    {
+      "failed": [
+        "d1",
+        "d4",
+        "d6"
+      ],
+      "winner": 10,
+      "openClaimConflicts": 0,
+      "staleClaims": 29
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d4",
+        "d6"
+      ],
+      "winner": 10,
+      "openClaimConflicts": 0,
+      "staleClaims": 33
+    },
+    {
+      "failed": [
+        "d2",
+        "d4",
+        "d6"
+      ],
+      "winner": 7,
+      "openClaimConflicts": 0,
+      "staleClaims": 28
+    },
+    {
+      "failed": [
+        "d0",
+        "d2",
+        "d4",
+        "d6"
+      ],
+      "winner": 17,
+      "openClaimConflicts": 0,
+      "staleClaims": 32
+    },
+    {
+      "failed": [
+        "d1",
+        "d2",
+        "d4",
+        "d6"
+      ],
+      "winner": 19,
+      "openClaimConflicts": 0,
+      "staleClaims": 34
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d2",
+        "d4",
+        "d6"
+      ],
+      "winner": 19,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d3",
+        "d4",
+        "d6"
+      ],
+      "winner": 0,
+      "openClaimConflicts": 0,
+      "staleClaims": 29
+    },
+    {
+      "failed": [
+        "d0",
+        "d3",
+        "d4",
+        "d6"
+      ],
+      "winner": 21,
+      "openClaimConflicts": 0,
+      "staleClaims": 34
+    },
+    {
+      "failed": [
+        "d1",
+        "d3",
+        "d4",
+        "d6"
+      ],
+      "winner": 15,
+      "openClaimConflicts": 0,
+      "staleClaims": 33
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d3",
+        "d4",
+        "d6"
+      ],
+      "winner": 31,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d2",
+        "d3",
+        "d4",
+        "d6"
+      ],
+      "winner": 7,
+      "openClaimConflicts": 0,
+      "staleClaims": 34
+    },
+    {
+      "failed": [
+        "d0",
+        "d2",
+        "d3",
+        "d4",
+        "d6"
+      ],
+      "winner": 21,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d1",
+        "d2",
+        "d3",
+        "d4",
+        "d6"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 37
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d2",
+        "d3",
+        "d4",
+        "d6"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 38
+    },
+    {
+      "failed": [
+        "d5",
+        "d6"
+      ],
+      "winner": 0,
+      "openClaimConflicts": 0,
+      "staleClaims": 23
+    },
+    {
+      "failed": [
+        "d0",
+        "d5",
+        "d6"
+      ],
+      "winner": 1,
+      "openClaimConflicts": 0,
+      "staleClaims": 29
+    },
+    {
+      "failed": [
+        "d1",
+        "d5",
+        "d6"
+      ],
+      "winner": 2,
+      "openClaimConflicts": 0,
+      "staleClaims": 31
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d5",
+        "d6"
+      ],
+      "winner": 2,
+      "openClaimConflicts": 0,
+      "staleClaims": 34
+    },
+    {
+      "failed": [
+        "d2",
+        "d5",
+        "d6"
+      ],
+      "winner": 7,
+      "openClaimConflicts": 0,
+      "staleClaims": 31
+    },
+    {
+      "failed": [
+        "d0",
+        "d2",
+        "d5",
+        "d6"
+      ],
+      "winner": 23,
+      "openClaimConflicts": 0,
+      "staleClaims": 34
+    },
+    {
+      "failed": [
+        "d1",
+        "d2",
+        "d5",
+        "d6"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d2",
+        "d5",
+        "d6"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 37
+    },
+    {
+      "failed": [
+        "d3",
+        "d5",
+        "d6"
+      ],
+      "winner": 0,
+      "openClaimConflicts": 0,
+      "staleClaims": 28
+    },
+    {
+      "failed": [
+        "d0",
+        "d3",
+        "d5",
+        "d6"
+      ],
+      "winner": 9,
+      "openClaimConflicts": 0,
+      "staleClaims": 33
+    },
+    {
+      "failed": [
+        "d1",
+        "d3",
+        "d5",
+        "d6"
+      ],
+      "winner": 15,
+      "openClaimConflicts": 0,
+      "staleClaims": 33
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d3",
+        "d5",
+        "d6"
+      ],
+      "winner": 28,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d2",
+        "d3",
+        "d5",
+        "d6"
+      ],
+      "winner": 7,
+      "openClaimConflicts": 0,
+      "staleClaims": 34
+    },
+    {
+      "failed": [
+        "d0",
+        "d2",
+        "d3",
+        "d5",
+        "d6"
+      ],
+      "winner": 25,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d1",
+        "d2",
+        "d3",
+        "d5",
+        "d6"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 37
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d2",
+        "d3",
+        "d5",
+        "d6"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 38
+    },
+    {
+      "failed": [
+        "d4",
+        "d5",
+        "d6"
+      ],
+      "winner": 0,
+      "openClaimConflicts": 0,
+      "staleClaims": 29
+    },
+    {
+      "failed": [
+        "d0",
+        "d4",
+        "d5",
+        "d6"
+      ],
+      "winner": 1,
+      "openClaimConflicts": 0,
+      "staleClaims": 34
+    },
+    {
+      "failed": [
+        "d1",
+        "d4",
+        "d5",
+        "d6"
+      ],
+      "winner": 15,
+      "openClaimConflicts": 0,
+      "staleClaims": 35
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d4",
+        "d5",
+        "d6"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 37
+    },
+    {
+      "failed": [
+        "d2",
+        "d4",
+        "d5",
+        "d6"
+      ],
+      "winner": 7,
+      "openClaimConflicts": 0,
+      "staleClaims": 33
+    },
+    {
+      "failed": [
+        "d0",
+        "d2",
+        "d4",
+        "d5",
+        "d6"
+      ],
+      "winner": 23,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d1",
+        "d2",
+        "d4",
+        "d5",
+        "d6"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 37
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d2",
+        "d4",
+        "d5",
+        "d6"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 38
+    },
+    {
+      "failed": [
+        "d3",
+        "d4",
+        "d5",
+        "d6"
+      ],
+      "winner": 0,
+      "openClaimConflicts": 0,
+      "staleClaims": 33
+    },
+    {
+      "failed": [
+        "d0",
+        "d3",
+        "d4",
+        "d5",
+        "d6"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 37
+    },
+    {
+      "failed": [
+        "d1",
+        "d3",
+        "d4",
+        "d5",
+        "d6"
+      ],
+      "winner": 15,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d3",
+        "d4",
+        "d5",
+        "d6"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 38
+    },
+    {
+      "failed": [
+        "d2",
+        "d3",
+        "d4",
+        "d5",
+        "d6"
+      ],
+      "winner": 7,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d0",
+        "d2",
+        "d3",
+        "d4",
+        "d5",
+        "d6"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 38
+    },
+    {
+      "failed": [
+        "d1",
+        "d2",
+        "d3",
+        "d4",
+        "d5",
+        "d6"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 38
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d2",
+        "d3",
+        "d4",
+        "d5",
+        "d6"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 39
+    },
+    {
+      "failed": [
+        "d7"
+      ],
+      "winner": 0,
+      "openClaimConflicts": 0,
+      "staleClaims": 13
+    },
+    {
+      "failed": [
+        "d0",
+        "d7"
+      ],
+      "winner": 1,
+      "openClaimConflicts": 0,
+      "staleClaims": 23
+    },
+    {
+      "failed": [
+        "d1",
+        "d7"
+      ],
+      "winner": 2,
+      "openClaimConflicts": 0,
+      "staleClaims": 21
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d7"
+      ],
+      "winner": 2,
+      "openClaimConflicts": 0,
+      "staleClaims": 29
+    },
+    {
+      "failed": [
+        "d2",
+        "d7"
+      ],
+      "winner": 3,
+      "openClaimConflicts": 0,
+      "staleClaims": 23
+    },
+    {
+      "failed": [
+        "d0",
+        "d2",
+        "d7"
+      ],
+      "winner": 3,
+      "openClaimConflicts": 0,
+      "staleClaims": 29
+    },
+    {
+      "failed": [
+        "d1",
+        "d2",
+        "d7"
+      ],
+      "winner": 3,
+      "openClaimConflicts": 0,
+      "staleClaims": 28
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d2",
+        "d7"
+      ],
+      "winner": 3,
+      "openClaimConflicts": 0,
+      "staleClaims": 33
+    },
+    {
+      "failed": [
+        "d3",
+        "d7"
+      ],
+      "winner": 0,
+      "openClaimConflicts": 0,
+      "staleClaims": 24
+    },
+    {
+      "failed": [
+        "d0",
+        "d3",
+        "d7"
+      ],
+      "winner": 4,
+      "openClaimConflicts": 0,
+      "staleClaims": 31
+    },
+    {
+      "failed": [
+        "d1",
+        "d3",
+        "d7"
+      ],
+      "winner": 4,
+      "openClaimConflicts": 0,
+      "staleClaims": 28
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d3",
+        "d7"
+      ],
+      "winner": 4,
+      "openClaimConflicts": 0,
+      "staleClaims": 34
+    },
+    {
+      "failed": [
+        "d2",
+        "d3",
+        "d7"
+      ],
+      "winner": 4,
+      "openClaimConflicts": 0,
+      "staleClaims": 31
+    },
+    {
+      "failed": [
+        "d0",
+        "d2",
+        "d3",
+        "d7"
+      ],
+      "winner": 4,
+      "openClaimConflicts": 0,
+      "staleClaims": 34
+    },
+    {
+      "failed": [
+        "d1",
+        "d2",
+        "d3",
+        "d7"
+      ],
+      "winner": 4,
+      "openClaimConflicts": 0,
+      "staleClaims": 33
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d2",
+        "d3",
+        "d7"
+      ],
+      "winner": 4,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d4",
+        "d7"
+      ],
+      "winner": 0,
+      "openClaimConflicts": 0,
+      "staleClaims": 23
+    },
+    {
+      "failed": [
+        "d0",
+        "d4",
+        "d7"
+      ],
+      "winner": 1,
+      "openClaimConflicts": 0,
+      "staleClaims": 31
+    },
+    {
+      "failed": [
+        "d1",
+        "d4",
+        "d7"
+      ],
+      "winner": 10,
+      "openClaimConflicts": 0,
+      "staleClaims": 29
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d4",
+        "d7"
+      ],
+      "winner": 10,
+      "openClaimConflicts": 0,
+      "staleClaims": 35
+    },
+    {
+      "failed": [
+        "d2",
+        "d4",
+        "d7"
+      ],
+      "winner": 8,
+      "openClaimConflicts": 0,
+      "staleClaims": 29
+    },
+    {
+      "failed": [
+        "d0",
+        "d2",
+        "d4",
+        "d7"
+      ],
+      "winner": 17,
+      "openClaimConflicts": 0,
+      "staleClaims": 34
+    },
+    {
+      "failed": [
+        "d1",
+        "d2",
+        "d4",
+        "d7"
+      ],
+      "winner": 13,
+      "openClaimConflicts": 0,
+      "staleClaims": 33
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d2",
+        "d4",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 37
+    },
+    {
+      "failed": [
+        "d3",
+        "d4",
+        "d7"
+      ],
+      "winner": 0,
+      "openClaimConflicts": 0,
+      "staleClaims": 31
+    },
+    {
+      "failed": [
+        "d0",
+        "d3",
+        "d4",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d1",
+        "d3",
+        "d4",
+        "d7"
+      ],
+      "winner": 13,
+      "openClaimConflicts": 0,
+      "staleClaims": 33
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d3",
+        "d4",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 37
+    },
+    {
+      "failed": [
+        "d2",
+        "d3",
+        "d4",
+        "d7"
+      ],
+      "winner": 13,
+      "openClaimConflicts": 0,
+      "staleClaims": 35
+    },
+    {
+      "failed": [
+        "d0",
+        "d2",
+        "d3",
+        "d4",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 37
+    },
+    {
+      "failed": [
+        "d1",
+        "d2",
+        "d3",
+        "d4",
+        "d7"
+      ],
+      "winner": 13,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d2",
+        "d3",
+        "d4",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 38
+    },
+    {
+      "failed": [
+        "d5",
+        "d7"
+      ],
+      "winner": 0,
+      "openClaimConflicts": 0,
+      "staleClaims": 21
+    },
+    {
+      "failed": [
+        "d0",
+        "d5",
+        "d7"
+      ],
+      "winner": 1,
+      "openClaimConflicts": 0,
+      "staleClaims": 28
+    },
+    {
+      "failed": [
+        "d1",
+        "d5",
+        "d7"
+      ],
+      "winner": 2,
+      "openClaimConflicts": 0,
+      "staleClaims": 28
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d5",
+        "d7"
+      ],
+      "winner": 2,
+      "openClaimConflicts": 0,
+      "staleClaims": 33
+    },
+    {
+      "failed": [
+        "d2",
+        "d5",
+        "d7"
+      ],
+      "winner": 8,
+      "openClaimConflicts": 0,
+      "staleClaims": 29
+    },
+    {
+      "failed": [
+        "d0",
+        "d2",
+        "d5",
+        "d7"
+      ],
+      "winner": 11,
+      "openClaimConflicts": 0,
+      "staleClaims": 33
+    },
+    {
+      "failed": [
+        "d1",
+        "d2",
+        "d5",
+        "d7"
+      ],
+      "winner": 11,
+      "openClaimConflicts": 0,
+      "staleClaims": 33
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d2",
+        "d5",
+        "d7"
+      ],
+      "winner": 11,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d3",
+        "d5",
+        "d7"
+      ],
+      "winner": 0,
+      "openClaimConflicts": 0,
+      "staleClaims": 28
+    },
+    {
+      "failed": [
+        "d0",
+        "d3",
+        "d5",
+        "d7"
+      ],
+      "winner": 9,
+      "openClaimConflicts": 0,
+      "staleClaims": 33
+    },
+    {
+      "failed": [
+        "d1",
+        "d3",
+        "d5",
+        "d7"
+      ],
+      "winner": 16,
+      "openClaimConflicts": 0,
+      "staleClaims": 32
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d3",
+        "d5",
+        "d7"
+      ],
+      "winner": 18,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d2",
+        "d3",
+        "d5",
+        "d7"
+      ],
+      "winner": 20,
+      "openClaimConflicts": 0,
+      "staleClaims": 34
+    },
+    {
+      "failed": [
+        "d0",
+        "d2",
+        "d3",
+        "d5",
+        "d7"
+      ],
+      "winner": 30,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d1",
+        "d2",
+        "d3",
+        "d5",
+        "d7"
+      ],
+      "winner": 20,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d2",
+        "d3",
+        "d5",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 38
+    },
+    {
+      "failed": [
+        "d4",
+        "d5",
+        "d7"
+      ],
+      "winner": 0,
+      "openClaimConflicts": 0,
+      "staleClaims": 29
+    },
+    {
+      "failed": [
+        "d0",
+        "d4",
+        "d5",
+        "d7"
+      ],
+      "winner": 1,
+      "openClaimConflicts": 0,
+      "staleClaims": 34
+    },
+    {
+      "failed": [
+        "d1",
+        "d4",
+        "d5",
+        "d7"
+      ],
+      "winner": 22,
+      "openClaimConflicts": 0,
+      "staleClaims": 34
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d4",
+        "d5",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 37
+    },
+    {
+      "failed": [
+        "d2",
+        "d4",
+        "d5",
+        "d7"
+      ],
+      "winner": 8,
+      "openClaimConflicts": 0,
+      "staleClaims": 33
+    },
+    {
+      "failed": [
+        "d0",
+        "d2",
+        "d4",
+        "d5",
+        "d7"
+      ],
+      "winner": 27,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d1",
+        "d2",
+        "d4",
+        "d5",
+        "d7"
+      ],
+      "winner": 24,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d2",
+        "d4",
+        "d5",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 38
+    },
+    {
+      "failed": [
+        "d3",
+        "d4",
+        "d5",
+        "d7"
+      ],
+      "winner": 0,
+      "openClaimConflicts": 0,
+      "staleClaims": 34
+    },
+    {
+      "failed": [
+        "d0",
+        "d3",
+        "d4",
+        "d5",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 37
+    },
+    {
+      "failed": [
+        "d1",
+        "d3",
+        "d4",
+        "d5",
+        "d7"
+      ],
+      "winner": 22,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d3",
+        "d4",
+        "d5",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 38
+    },
+    {
+      "failed": [
+        "d2",
+        "d3",
+        "d4",
+        "d5",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 37
+    },
+    {
+      "failed": [
+        "d0",
+        "d2",
+        "d3",
+        "d4",
+        "d5",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 38
+    },
+    {
+      "failed": [
+        "d1",
+        "d2",
+        "d3",
+        "d4",
+        "d5",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 38
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d2",
+        "d3",
+        "d4",
+        "d5",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 39
+    },
+    {
+      "failed": [
+        "d6",
+        "d7"
+      ],
+      "winner": 0,
+      "openClaimConflicts": 0,
+      "staleClaims": 23
+    },
+    {
+      "failed": [
+        "d0",
+        "d6",
+        "d7"
+      ],
+      "winner": 1,
+      "openClaimConflicts": 0,
+      "staleClaims": 29
+    },
+    {
+      "failed": [
+        "d1",
+        "d6",
+        "d7"
+      ],
+      "winner": 2,
+      "openClaimConflicts": 0,
+      "staleClaims": 29
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d6",
+        "d7"
+      ],
+      "winner": 2,
+      "openClaimConflicts": 0,
+      "staleClaims": 33
+    },
+    {
+      "failed": [
+        "d2",
+        "d6",
+        "d7"
+      ],
+      "winner": 3,
+      "openClaimConflicts": 0,
+      "staleClaims": 31
+    },
+    {
+      "failed": [
+        "d0",
+        "d2",
+        "d6",
+        "d7"
+      ],
+      "winner": 3,
+      "openClaimConflicts": 0,
+      "staleClaims": 34
+    },
+    {
+      "failed": [
+        "d1",
+        "d2",
+        "d6",
+        "d7"
+      ],
+      "winner": 3,
+      "openClaimConflicts": 0,
+      "staleClaims": 34
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d2",
+        "d6",
+        "d7"
+      ],
+      "winner": 3,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d3",
+        "d6",
+        "d7"
+      ],
+      "winner": 0,
+      "openClaimConflicts": 0,
+      "staleClaims": 31
+    },
+    {
+      "failed": [
+        "d0",
+        "d3",
+        "d6",
+        "d7"
+      ],
+      "winner": 9,
+      "openClaimConflicts": 0,
+      "staleClaims": 35
+    },
+    {
+      "failed": [
+        "d1",
+        "d3",
+        "d6",
+        "d7"
+      ],
+      "winner": 16,
+      "openClaimConflicts": 0,
+      "staleClaims": 34
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d3",
+        "d6",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 37
+    },
+    {
+      "failed": [
+        "d2",
+        "d3",
+        "d6",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d0",
+        "d2",
+        "d3",
+        "d6",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 37
+    },
+    {
+      "failed": [
+        "d1",
+        "d2",
+        "d3",
+        "d6",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 37
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d2",
+        "d3",
+        "d6",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 38
+    },
+    {
+      "failed": [
+        "d4",
+        "d6",
+        "d7"
+      ],
+      "winner": 0,
+      "openClaimConflicts": 0,
+      "staleClaims": 28
+    },
+    {
+      "failed": [
+        "d0",
+        "d4",
+        "d6",
+        "d7"
+      ],
+      "winner": 1,
+      "openClaimConflicts": 0,
+      "staleClaims": 33
+    },
+    {
+      "failed": [
+        "d1",
+        "d4",
+        "d6",
+        "d7"
+      ],
+      "winner": 10,
+      "openClaimConflicts": 0,
+      "staleClaims": 33
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d4",
+        "d6",
+        "d7"
+      ],
+      "winner": 10,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d2",
+        "d4",
+        "d6",
+        "d7"
+      ],
+      "winner": 8,
+      "openClaimConflicts": 0,
+      "staleClaims": 33
+    },
+    {
+      "failed": [
+        "d0",
+        "d2",
+        "d4",
+        "d6",
+        "d7"
+      ],
+      "winner": 17,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d1",
+        "d2",
+        "d4",
+        "d6",
+        "d7"
+      ],
+      "winner": 29,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d2",
+        "d4",
+        "d6",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 38
+    },
+    {
+      "failed": [
+        "d3",
+        "d4",
+        "d6",
+        "d7"
+      ],
+      "winner": 0,
+      "openClaimConflicts": 0,
+      "staleClaims": 34
+    },
+    {
+      "failed": [
+        "d0",
+        "d3",
+        "d4",
+        "d6",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 37
+    },
+    {
+      "failed": [
+        "d1",
+        "d3",
+        "d4",
+        "d6",
+        "d7"
+      ],
+      "winner": 26,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d3",
+        "d4",
+        "d6",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 38
+    },
+    {
+      "failed": [
+        "d2",
+        "d3",
+        "d4",
+        "d6",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 37
+    },
+    {
+      "failed": [
+        "d0",
+        "d2",
+        "d3",
+        "d4",
+        "d6",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 38
+    },
+    {
+      "failed": [
+        "d1",
+        "d2",
+        "d3",
+        "d4",
+        "d6",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 38
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d2",
+        "d3",
+        "d4",
+        "d6",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 39
+    },
+    {
+      "failed": [
+        "d5",
+        "d6",
+        "d7"
+      ],
+      "winner": 0,
+      "openClaimConflicts": 0,
+      "staleClaims": 29
+    },
+    {
+      "failed": [
+        "d0",
+        "d5",
+        "d6",
+        "d7"
+      ],
+      "winner": 1,
+      "openClaimConflicts": 0,
+      "staleClaims": 33
+    },
+    {
+      "failed": [
+        "d1",
+        "d5",
+        "d6",
+        "d7"
+      ],
+      "winner": 2,
+      "openClaimConflicts": 0,
+      "staleClaims": 34
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d5",
+        "d6",
+        "d7"
+      ],
+      "winner": 2,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d2",
+        "d5",
+        "d6",
+        "d7"
+      ],
+      "winner": 8,
+      "openClaimConflicts": 0,
+      "staleClaims": 35
+    },
+    {
+      "failed": [
+        "d0",
+        "d2",
+        "d5",
+        "d6",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 37
+    },
+    {
+      "failed": [
+        "d1",
+        "d2",
+        "d5",
+        "d6",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 37
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d2",
+        "d5",
+        "d6",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 38
+    },
+    {
+      "failed": [
+        "d3",
+        "d5",
+        "d6",
+        "d7"
+      ],
+      "winner": 0,
+      "openClaimConflicts": 0,
+      "staleClaims": 33
+    },
+    {
+      "failed": [
+        "d0",
+        "d3",
+        "d5",
+        "d6",
+        "d7"
+      ],
+      "winner": 9,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d1",
+        "d3",
+        "d5",
+        "d6",
+        "d7"
+      ],
+      "winner": 16,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d3",
+        "d5",
+        "d6",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 38
+    },
+    {
+      "failed": [
+        "d2",
+        "d3",
+        "d5",
+        "d6",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 37
+    },
+    {
+      "failed": [
+        "d0",
+        "d2",
+        "d3",
+        "d5",
+        "d6",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 38
+    },
+    {
+      "failed": [
+        "d1",
+        "d2",
+        "d3",
+        "d5",
+        "d6",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 38
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d2",
+        "d3",
+        "d5",
+        "d6",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 39
+    },
+    {
+      "failed": [
+        "d4",
+        "d5",
+        "d6",
+        "d7"
+      ],
+      "winner": 0,
+      "openClaimConflicts": 0,
+      "staleClaims": 33
+    },
+    {
+      "failed": [
+        "d0",
+        "d4",
+        "d5",
+        "d6",
+        "d7"
+      ],
+      "winner": 1,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d1",
+        "d4",
+        "d5",
+        "d6",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 37
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d4",
+        "d5",
+        "d6",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 38
+    },
+    {
+      "failed": [
+        "d2",
+        "d4",
+        "d5",
+        "d6",
+        "d7"
+      ],
+      "winner": 8,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d0",
+        "d2",
+        "d4",
+        "d5",
+        "d6",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 38
+    },
+    {
+      "failed": [
+        "d1",
+        "d2",
+        "d4",
+        "d5",
+        "d6",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 38
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d2",
+        "d4",
+        "d5",
+        "d6",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 39
+    },
+    {
+      "failed": [
+        "d3",
+        "d4",
+        "d5",
+        "d6",
+        "d7"
+      ],
+      "winner": 0,
+      "openClaimConflicts": 0,
+      "staleClaims": 36
+    },
+    {
+      "failed": [
+        "d0",
+        "d3",
+        "d4",
+        "d5",
+        "d6",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 38
+    },
+    {
+      "failed": [
+        "d1",
+        "d3",
+        "d4",
+        "d5",
+        "d6",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 38
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d3",
+        "d4",
+        "d5",
+        "d6",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 39
+    },
+    {
+      "failed": [
+        "d2",
+        "d3",
+        "d4",
+        "d5",
+        "d6",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 38
+    },
+    {
+      "failed": [
+        "d0",
+        "d2",
+        "d3",
+        "d4",
+        "d5",
+        "d6",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 39
+    },
+    {
+      "failed": [
+        "d1",
+        "d2",
+        "d3",
+        "d4",
+        "d5",
+        "d6",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 39
+    },
+    {
+      "failed": [
+        "d0",
+        "d1",
+        "d2",
+        "d3",
+        "d4",
+        "d5",
+        "d6",
+        "d7"
+      ],
+      "winner": null,
+      "openClaimConflicts": 0,
+      "staleClaims": 40
+    }
+  ]
+}
