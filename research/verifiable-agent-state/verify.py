@@ -7,6 +7,7 @@ and the 53,965-step stress suite. See README for collecting external sources.
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -32,7 +33,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--migration-cache',type=Path)
     ap.add_argument('--long',action='store_true')
+    ap.add_argument('--upstream-python',type=Path,help='isolated test venv (requires --migration-cache)')
     args = ap.parse_args()
+    if args.upstream_python and not args.migration_cache:
+        ap.error('--upstream-python needs --migration-cache')
     if not __debug__:
         raise ValueError("use Python with assertions enabled")
     run('-m','unittest','-v','test_state','live.test_cohorts','live.test_multibatch')
@@ -44,6 +48,8 @@ def main():
     compare('live/traces/meter.json','live/traces/meter.py')
     compare('live/cold_start.json','live/cold_start.py','live/results')
     compare('live/index_results.json','live/index_control.py')
+    compare('live/results/prompt_results.json','live/prompt_check.py')
+    compare('live/results/source-summary.json','live/maintenance_stats.py','live/results')
     run('live/choice/queue_study.py','--out','live/choice/results')
     compare('live/choice/results/controls.json','live/choice/controls.py','--out','live/choice/results')
     metrics = json.loads((HERE/'live/results/summary.json').read_bytes())
@@ -52,6 +58,22 @@ def main():
         for size,extra in [('0.5B',[]),('1.5B',[]),('0.5B',['--examples'])]:
             run('live/run_live.py','--offline','--size',size,'--out','live/results',*cache,*extra)
             print('matched all coordinator restarts',size,*extra,flush=True)
+        compare('live/results/routing.json','live/routed.py',*cache)
+        local = args.migration_cache.resolve()/'tools/bin/ruff'
+        if local.is_file():
+            os.environ.setdefault('RUFF',str(local))
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)/'trees'
+            run('live/maintenance.py',*cache,'--trees',root,'--out','live/results')
+            print('matched long maintenance runs and edited source digests',flush=True)
+            if args.upstream_python:
+                for kind in ('original','edited'):
+                    path = HERE/'live/results'/('upstream-'+kind+'.json')
+                    data = subprocess.check_output([str(args.upstream_python.absolute()),
+                        '-B',str(HERE/'live/upstream_check.py'),str(root/kind)])
+                    if json.loads(data) != json.loads(path.read_bytes()):
+                        raise ValueError('upstream test counts differ for '+kind)
+                    print('matched upstream tests',kind,flush=True)
     else:
         cache = []
         # Without the external source, compare all computed fields but
