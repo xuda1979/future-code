@@ -258,3 +258,23 @@ export function formatAPIError(error: APIError): string {
     ? sanitizedMessage
     : error.message
 }
+
+/**
+ * Renders the retry attempt label for the api_error heartbeat.
+ *
+ * In persistent-retry mode (default for the future-code build) the attempt
+ * counter grows without bound: withRetry clamps the for-loop `attempt` but the
+ * separate `persistentAttempt` it reports keeps climbing (up to the probe cap),
+ * e.g. 945. The finite `maxRetries` cap no longer applies in that mode, so
+ * `retryAttempt}/{maxRetries}` would render nonsense like "attempt 945/10".
+ * Drop the denominator once the count passes the cap; keep the true numerator
+ * (it is deliberate telemetry of consecutive retries).
+ */
+export function formatRetryAttemptLabel(
+  retryAttempt: number,
+  maxRetries: number,
+): string {
+  return retryAttempt > maxRetries
+    ? `attempt ${retryAttempt}`
+    : `attempt ${retryAttempt}/${maxRetries}`
+}

@@ -2,7 +2,7 @@ import { c as _c } from "react/compiler-runtime";
 import * as React from 'react';
 import { useState } from 'react';
 import { Box, Text } from 'src/ink.js';
-import { formatAPIError } from 'src/services/api/errorUtils.js';
+import { formatAPIError, formatRetryAttemptLabel } from 'src/services/api/errorUtils.js';
 import type { SystemAPIErrorMessage } from 'src/types/message.js';
 import { useInterval } from 'usehooks-ts';
 import { CtrlOToExpand } from '../CtrlOToExpand.js';
@@ -103,7 +103,7 @@ export function SystemAPIErrorMessage(t0) {
   const t9 = retryInSecondsLive === 1 ? "second" : "seconds";
   let t10;
   if ($[19] !== maxRetries || $[20] !== retryAttempt || $[21] !== retryInSecondsLive || $[22] !== t9) {
-    t10 = <Text dimColor={true}>Retrying in {retryInSecondsLive}{" "}{t9}… (attempt{" "}{retryAttempt}/{maxRetries}){process.env.API_TIMEOUT_MS ? ` · API_TIMEOUT_MS=${process.env.API_TIMEOUT_MS}ms, try increasing it` : ""}</Text>;
+    t10 = <Text dimColor={true}>Retrying in {retryInSecondsLive}{" "}{t9}… ({formatRetryAttemptLabel(retryAttempt, maxRetries)}){process.env.API_TIMEOUT_MS ? ` · API_TIMEOUT_MS=${process.env.API_TIMEOUT_MS}ms, try increasing it` : ""}</Text>;
     $[19] = maxRetries;
     $[20] = retryAttempt;
     $[21] = retryInSecondsLive;
