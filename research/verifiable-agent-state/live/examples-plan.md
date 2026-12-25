@@ -1,0 +1,5 @@
+# Exploratory context intervention
+
+The first small-model project (pydantic) completed with replay but stalled on the word Type with the minimal prompt. This motivated a separate experiment. The original five arms and their analysis remain unchanged.
+
+For Qwen2.5-Coder-0.5B only, preserve up to the first two different, verified, first-try successful turns as demonstrations. Distinctness is by the final component of the type name. Use exactly the original user message and the model's actual response, in order. The first two provide a contrast without filling the prompt with repeated records. Do not inject solutions or select examples by test score. Use the same certified scheduling and fault protocol as core. Preserve the evidence separately from the examples. Report all 32 projects, with a separate descriptive readout on the last 16 project names in manifest order, which had no observed project outcomes when this intervention was defined. The intervention is exploratory, not independent confirmation or the basis for the original paired tests.
