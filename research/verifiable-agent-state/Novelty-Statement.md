@@ -1,0 +1,7 @@
+# Verifiable State Management for Long-Horizon Agents
+
+Earlier work on streaming kernels and representative families preserves decisions within a chosen failure budget. Agent recovery systems use durable receipts or aligned environment snapshots to resume execution. A different question arises when those systems retain only a priority-ordered evidence summary. After more withdrawals than anticipated, can the summary certify the exact record the complete archive would select?
+
+This study characterizes that boundary through one possible omitted record. It derives an exact parameter threshold below which a simpler prefix test recovers every certifiable answer. For independent arrivals, an insertion invisible at the last checkpoint remains invisible at all earlier cuts. This fact produces disjoint intervals of unavoidable reads and a matching online schedule, together with a cost certificate for changing prices.
+
+The evaluation separates the effects of receipt recovery, catalog access and prompt conditioning. It combines interrupted 100-edit jobs and upstream regression tests with an execution-graded patch queue, repository changes and historical agent traces. An order-sensitivity calculation explains why perfect completion with two verified examples cannot generalize even to uniform permutations of the same edit sites. A separate finite prompt check removes this order dependence for the recorded service.
