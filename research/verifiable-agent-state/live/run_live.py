@@ -111,20 +111,18 @@ def episode(service, project, root, arm, run):
     sites = project['sites']
     assert len(sites) == 16
     catalog = list(range(len(sites)))
-    if arm == 'cursor':
-        # Only an acknowledged offset is available to this controller.
-        # The tool confirms duplicate effects without writing them twice.
-        pass
     db = sqlite3.connect(run / 'effects.sqlite')
     db.execute('create table edits(i integer primary key, name text not null)')
     db.commit()
     failed, history, rejected, steps = set(), '', [], []
+    examples = {}
     worker = None
     try:
         while len(steps) < BUDGET and len(failed) < len(sites):
             if worker is None:
                 worker = subprocess.Popen([sys.executable, '-B', str(HERE / 'controller.py'),
-                                           arm, str(run / 'checkpoint.json')],
+                                           'core' if arm == 'examples' else arm,
+                                           str(run / 'checkpoint.json')],
                                           text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
                 failed = {r[0] for r in db.execute('select i from edits')}
             answer = exchange(worker, {'retired': sorted(failed) if arm != 'cursor' else [],
@@ -136,8 +134,12 @@ def episode(service, project, root, arm, run):
                 assert rank == next(i for i in catalog if i not in failed)
             observation = source_view(root, sites[rank])
             turn = utterance(observation, rejected)
-            rec = service.call(BASE + (history if arm == 'replay' else '') + turn)
-            history += turn + rec['answer'] + '<|im_end|>\n'
+            prefix = history if arm == 'replay' else ''
+            if arm == 'examples':
+                prefix = ''.join(examples.values())
+            rec = service.call(BASE + prefix + turn)
+            interaction = turn + rec['answer'] + '<|im_end|>\n'
+            history += interaction
             token = rec['answer'].strip().strip('`').strip()
             if rank in failed:
                 outcome = 'duplicate'
@@ -149,6 +151,8 @@ def episode(service, project, root, arm, run):
                 with db:
                     db.execute('insert into edits values(?,?)', (rank, token))
                 failed.add(rank)
+                if arm == 'examples' and not rejected and len(examples) < 2:
+                    examples.setdefault(observation.split('.')[-1], interaction)
                 rejected = []
                 outcome = 'write'
             crash = arm != 'clean' and outcome == 'write' and len(failed) in DEATHS
@@ -176,7 +180,11 @@ def main():
     p.add_argument('--cache', type=Path, required=True)
     p.add_argument('--out', type=Path, required=True)
     p.add_argument('--offline', action='store_true', help='replay saved calls and compare outcomes')
+    p.add_argument('--examples', action='store_true',
+                   help='additional two-example sensitivity arm on the small model')
     args = p.parse_args()
+    if args.examples and args.size != '0.5B':
+        p.error('the separate demonstration experiment uses 0.5B')
     spec = json.loads((HERE / 'migration_specs.json').read_text())
     if not args.offline:
         with args.weights.open('rb') as f:
@@ -185,13 +193,13 @@ def main():
     out = args.out
     out.mkdir(parents=True, exist_ok=True)
     store = out / ('calls-' + args.size + '.jsonl')
-    results = out / ('runs-' + args.size + '.jsonl')
+    results = out / (('extra-' if args.examples else 'runs-') + args.size + '.jsonl')
     previous = {(r['project'], r['arm']): r for r in
                 (map(json.loads, results.read_text().splitlines()) if results.exists() else [])}
     service = Service(args.weights, store, args.offline)
     for i, project in enumerate(spec['projects']):
         root = args.cache / 'src' / project['name']
-        for arm in ARMS:
+        for arm in (['examples'] if args.examples else ARMS):
             old = previous.get((project['name'], arm))
             if old and not args.offline:
                 continue
