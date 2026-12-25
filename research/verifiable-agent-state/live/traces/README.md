@@ -49,3 +49,15 @@ Across the complete tapes the checkpoint requires 6,658 catalog loads compared w
 The primary cap is 50 proposal slots per task. The receipt-based methods can replay 322 complete tapes within this cap, preserving 280 originally resolved outcomes under identical continuation. The acknowledged cursor can replay 287 complete tapes and preserves 253 such outcomes. A task contributes a retained positive label only if the original submission resolved it and its entire sequence through submission fits the cap. A truncated tape gets no retention credit, even if a prefix might already contain a working patch. The summary also reports caps of 20, 40, 60, 80 and 100. The cursor can reach position j within B slots exactly when j + floor((j−1)/10) ≤ B.
 
 These counts describe the capacity to retain existing successful sequences under an unchanged suffix. They estimate neither model accuracy after interruption nor the probability of real coordinator failure. The fixed-order abstraction makes the load reduction arithmetic. The empirical input is the distribution of observed sequences, command sizes and task outcomes.
+
+## Reported token usage
+
+[meter.csv](meter.csv) contains aggregate numerical fields per task. [meter.py](meter.py) computes the results in [meter.json](meter.json) offline. To recheck the raw data, first populate the cache with the commands above.
+
+~~~sh
+python3 meter.py | cmp - meter.json
+python3 meter.py --cache /tmp/swe-replay | cmp - meter.json
+python3 meter.py --cache /tmp/swe-replay --emit-csv | cmp - meter.csv
+~~~
+
+Every recorded action has a reported total. The residual after the reported prompt and completion fields is left unclassified. Cached counts have incomplete coverage and are never added or subtracted. The exact-retry scenario adds the measured usage of every tenth nonterminal action once more. Local receipt reconciliation has no duplicate inference. Only original calls were observed. The maximum gap is a retrospective scan over possible per-task caps. The area over the budget axis counts the total retry exposure of passing tasks, and the area with logarithmic spacing weights equal proportional changes equally.

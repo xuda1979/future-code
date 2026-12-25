@@ -2,7 +2,7 @@
 
 Python 3.12, pyarrow 25.0.1, requests. Run with an output directory outside
 the checkout. Cache and issues.jsonl contain third-party material. Keep them
-local. Only instance_id, repo, problem_statement, a and b are model inputs.
+local. Only excerpts from problem_statement, a and b reach the model.
 This is a conditional choice test, not a SWE-bench resolution score.
 """
 from concurrent.futures import ThreadPoolExecutor
