@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { COMMON_HELP_ARGS, COMMON_INFO_ARGS } from "../../constants/xml.ts";
 import { DECISION_GUIDANCE } from "../../harness/decisionGuidance.ts";
 import { AUTONOMOUS_QUESTION_REDIRECT, executionProse, isRoutineDecisionHandoff } from "../../harness/autonomyPolicy.ts";
 import { getAutoGoalSessionId, isAutoGoalBackgroundTurn } from "../../utils/autoGoalSession.ts";
@@ -626,12 +627,15 @@ export function pauseAutoGoal(cwd = process.cwd(), reason = "Paused by operator"
 
 export function resumeAutoGoal(cwd = process.cwd()): AutoGoalState | null {
   const state = readAutoGoal(cwd);
-  if (!state) return null;
-  // Reauthorizing is an explicit user command, never an automatic budget reset.
+  return state ? resumeGoalState(state, cwd, "explicit") : null;
+}
+
+function resumeGoalState(state: AutoGoalState, cwd: string, mode: "explicit" | "provider"): AutoGoalState {
   return persist(cwd, {
     ...state,
     state: "ACTIVE",
-    continuations: 0,
+    // Only explicit reauthorization grants a fresh batch.
+    continuations: mode === "explicit" ? 0 : state.continuations,
     ignoredGoalReport: readGoalReport(location(cwd).dir)?.fingerprint ?? null,
     reason: null,
     stagnantContinuations: 0,
@@ -834,12 +838,14 @@ export function resumeAutoGoalFromInput(
   // the new endpoint without spending a fresh continuation budget. Explicit
   // operator stops (Esc / stop / background) stay parked: the operator asked
   // for quiet, so no switch may resurrect them.
-  if (/^\/(?:model|endpoint)\b/i.test(trimmed)) {
+  const selection = /^\/(?:model|endpoint)[ \t]+(\S+)$/i.exec(trimmed)?.[1]?.toLowerCase();
+  if (selection) {
+    if (selection === "add" || selection.startsWith("-") ||
+        COMMON_HELP_ARGS.includes(selection) || COMMON_INFO_ARGS.includes(selection)) return null;
     try {
       const parked = readAutoGoal(cwd);
-      if (parked?.state === "PAUSED" && isUnfinishedPause(parked) && !isOperatorStopPause(parked)) {
-        return resumeAutoGoal(cwd);
-      }
+      if (!parked || !canRecoverOnProviderSwitch(parked)) return null;
+      return resumeGoalState(parked, cwd, "provider");
     } catch { /* corrupt goal state: fall through to the null default */ }
     return null;
   }
@@ -1143,6 +1149,18 @@ export const OPERATOR_STOP_PARK_REASON = "User or caller interrupted the active 
  *  clear by switching model/endpoint. */
 export function isOperatorStopPause(state: AutoGoalState): boolean {
   return state.state === "PAUSED" && state.reason === OPERATOR_STOP_PARK_REASON;
+}
+
+/** A switch can clear a provider outage, never a caller limit or hook stop.
+ * Older sessions also record provider quota failures as resource blockers. */
+function canRecoverOnProviderSwitch(state: AutoGoalState): boolean {
+  if (!isUnfinishedPause(state) || isOperatorStopPause(state)) return false;
+  if (state.maxContinuations !== null && state.continuations >= state.maxContinuations) return false;
+  const reason = state.reason ?? "";
+  if (reason.startsWith(autoGoalTerminalDiagnostic("model_error")) ||
+      /^(?:External blocker \((?:provider|credentials)\)|Model API failure after automatic recovery|Model\/runtime error|Autonomous turn aborted):/.test(reason)) return true;
+  return /^(?:External blocker \((?:resources|network)\)|Foreground request failed|Runtime failed before objective acceptance):/.test(reason) &&
+    /\b(?:provider|model api|api key|(?:model|api|token) quota)\b/i.test(reason.split(". ", 1)[0]!);
 }
 
 /** Pauses that mean the goal was interrupted, not ended: an interrupt during

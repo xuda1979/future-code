@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { autoGoalReportPath, decideAutoGoalContinuation, enableAutoGoal, OPERATOR_STOP_PARK_REASON, parkActiveAutoGoal, pauseAutoGoal,
+import { autoGoalReportPath, autoGoalTerminalDiagnostic, decideAutoGoalContinuation, enableAutoGoal, OPERATOR_STOP_PARK_REASON, parkActiveAutoGoal, pauseAutoGoal,
   readAutoGoal, recordGoalSteering, resumeAutoGoalFromInput } from '../../src/commands/goal/auto.ts'
 
 const moduleUrl = new URL('../../src/commands/goal/auto.ts', import.meta.url).href
@@ -234,6 +234,70 @@ test('a /model or /endpoint switch resumes a quota-parked unfinished goal', () =
   assert.equal(resumed?.state, 'ACTIVE')
   assert.equal(readAutoGoal(cwd)?.state, 'ACTIVE')
   assert.equal(readAutoGoal(cwd)?.reason ?? null, null)
+}))
+
+test('switching providers spends only the remaining continuation budget', () => fixture(cwd => {
+  enableAutoGoal('Drive the migration to green', cwd, 2)
+  assert.equal(next(cwd).kind, 'CONTINUE')
+  parkActiveAutoGoal('External blocker (provider): upstream 503', cwd)
+  const resumed = resumeAutoGoalFromInput('/endpoint backup', { cwd, mainThread: true })
+  assert.equal(resumed?.state, 'ACTIVE')
+  assert.equal(resumed.continuations, 1)
+  assert.equal(resumed.totalContinuations, 1)
+  assert.equal(next(cwd).kind, 'CONTINUE')
+  assert.equal(next(cwd).kind, 'BLOCKED')
+  const exhausted = readAutoGoal(cwd)
+  assert.equal(resumeAutoGoalFromInput('/model sonnet', { cwd, mainThread: true }), null)
+  assert.deepEqual(readAutoGoal(cwd), exhausted)
+  const explicit = resumeAutoGoalFromInput('continue', { cwd, mainThread: true })
+  assert.equal(explicit?.continuations, 0)
+  assert.equal(explicit.totalContinuations, 2)
+  assert.equal(next(cwd).kind, 'CONTINUE')
+}))
+
+test('a provider failure on the last authorized turn cannot renew a batch', () => fixture(cwd => {
+  enableAutoGoal('Drive the migration to green', cwd, 1)
+  assert.equal(next(cwd).kind, 'CONTINUE')
+  parkActiveAutoGoal('Model API failure after automatic recovery: quota exceeded', cwd)
+  const parked = readAutoGoal(cwd)
+  assert.equal(resumeAutoGoalFromInput('/model sonnet', { cwd, mainThread: true }), null)
+  assert.deepEqual(readAutoGoal(cwd), parked)
+}))
+
+test('a switch can still recover from terminal model errors and provider aborts', () => {
+  for (const reason of [autoGoalTerminalDiagnostic('model_error', 'HTTP 401: configured credential expired'),
+    'Model/runtime error: HTTP 429', 'Autonomous turn aborted: system error', 'External blocker (credentials): API key expired']) {
+    fixture(cwd => {
+      enableAutoGoal('Drive the migration to green', cwd)
+      parkActiveAutoGoal(reason, cwd)
+      assert.equal(resumeAutoGoalFromInput('/model sonnet', { cwd, mainThread: true })?.state, 'ACTIVE', reason)
+    })
+  }
+})
+
+test('provider selection cannot lift caller, hook or unrelated infrastructure stops', () => {
+  for (const reason of ['Explicit caller budget reached ($1).', 'Stop hook prevented continuation; inspect the hook decision.',
+    autoGoalTerminalDiagnostic('max_turns'), 'External blocker (hardware): device offline', 'External blocker (resources): disk quota exceeded']) {
+    fixture(cwd => {
+      enableAutoGoal('Drive the migration to green', cwd)
+      parkActiveAutoGoal(reason, cwd)
+      const parked = readAutoGoal(cwd)
+      assert.equal(resumeAutoGoalFromInput('/model sonnet', { cwd, mainThread: true }), null, reason)
+      assert.deepEqual(readAutoGoal(cwd), parked)
+    })
+  }
+})
+
+test('provider inspection and setup leave a recoverable goal parked', () => fixture(cwd => {
+  enableAutoGoal('Drive the migration to green', cwd)
+  parkActiveAutoGoal('Model API failure after automatic recovery: invalid credentials', cwd)
+  const parked = readAutoGoal(cwd)
+  for (const input of ['/model', '/model list', '/model --help', '/model current', '/model add id https://example.invalid',
+    '/model-helper sonnet', '/endpoint', '/endpoint status']) {
+    assert.equal(resumeAutoGoalFromInput(input, { cwd, mainThread: true }), null, input)
+    assert.deepEqual(readAutoGoal(cwd), parked)
+  }
+  assert.equal(resumeAutoGoalFromInput('/model sonnet', { cwd, mainThread: true })?.state, 'ACTIVE')
 }))
 
 test('a /model switch does not resurrect an operator-intended pause', () => fixture(cwd => {
