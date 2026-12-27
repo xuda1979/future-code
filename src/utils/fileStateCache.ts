@@ -6,6 +6,9 @@ export type FileState = {
   timestamp: number
   offset: number | undefined
   limit: number | undefined
+  // The Read result supplying this range. Edit/Write freshness checks don't
+  // depend on whether this result is still visible to the model.
+  sourceToolUseId?: string
   // True when this entry was populated by auto-injection (e.g. FUTURE.md) and
   // the injected content did not match disk (stripped HTML comments, stripped
   // frontmatter, truncated MEMORY.md). The model has only seen a partial view;
