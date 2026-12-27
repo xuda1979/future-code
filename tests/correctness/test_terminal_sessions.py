@@ -16,6 +16,7 @@ import tempfile
 import termios
 import time
 import unittest
+from contextlib import ExitStack
 
 ROOT = Path(__file__).resolve().parents[2]
 LAUNCHER = ROOT / 'future-code.sh'
@@ -150,7 +151,12 @@ class TerminalSessions(unittest.TestCase):
                         TMPDIR=str(self.path))
         proc, master = self.pty_start()  # Automatic protection, no SSH_* needed.
         self.read_until(master, b'READY-FOR-DISCONNECT')
-        session_id = next((self.path / 'sessions').iterdir()).name
+        # The registry also contains .last-gc. Directory enumeration order
+        # varies by filesystem, and a duplicate session should fail this test.
+        sessions = [p.name for p in (self.path / 'sessions').iterdir() if p.is_dir()]
+        self.assertEqual(len(sessions), 1, sessions)
+        session_id = sessions[0]
+        self.assertRegex(session_id, r'^[0-9a-f]{16}$')
         pid = int(record.read_text())
         proc.send_signal(signal.SIGHUP)  # Simulate losing the browser/SSH client.
         proc.wait(timeout=5)
@@ -324,7 +330,7 @@ class SessionReaper(unittest.TestCase):
         module = self.load()
         if not shutil.which('tmux'):
             self.skipTest('requires tmux')
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as servers:
             os.environ['FUTURE_CODE_SESSION_DIR'] = directory
             os.environ['TMUX_TMPDIR'] = directory
             self.addCleanup(os.environ.pop, 'FUTURE_CODE_SESSION_DIR', None)
@@ -354,8 +360,9 @@ class SessionReaper(unittest.TestCase):
             socket_name = f'future-code-{os.getuid()}-{live_id}'
             subprocess.run(['tmux', '-L', socket_name, '-f', '/dev/null', 'new-session',
                             '-d', '-s', 'future-code', 'sleep', '30'], check=True)
-            self.addCleanup(subprocess.run, ['tmux', '-L', socket_name, '-f', '/dev/null', 'kill-server'],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            # Stop the private server before its socket directory is removed.
+            servers.callback(subprocess.run, ['tmux', '-L', socket_name, '-f', '/dev/null', 'kill-server'],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             self.assertEqual(module.status(live)['state'], 'RUNNING')
             self.assertEqual(json.loads((live / 'status.json').read_text())['state'], 'RUNNING')
 
@@ -416,7 +423,7 @@ class SessionReaper(unittest.TestCase):
         module = self.load()
         if not shutil.which('tmux'):
             self.skipTest('requires tmux')
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory() as directory, ExitStack() as servers:
             os.environ['TMUX_TMPDIR'] = directory
             self.addCleanup(os.environ.pop, 'TMUX_TMPDIR', None)
             sock_dir = Path(directory) / f'tmux-{os.getuid()}'
@@ -426,8 +433,8 @@ class SessionReaper(unittest.TestCase):
             dead = f'future-code-{uid}-{"b" * 16}'
             subprocess.run(['tmux', '-L', live, '-f', '/dev/null', 'new-session',
                             '-d', '-s', 'future-code', 'sleep', '30'], check=True)
-            self.addCleanup(subprocess.run, ['tmux', '-L', live, '-f', '/dev/null', 'kill-server'],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            servers.callback(subprocess.run, ['tmux', '-L', live, '-f', '/dev/null', 'kill-server'],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             subprocess.run(['tmux', '-L', dead, '-f', '/dev/null', 'new-session',
                             '-d', '-s', 'future-code', 'sleep', '30'], check=True)
             subprocess.run(['tmux', '-L', dead, '-f', '/dev/null', 'kill-server'], check=True)
