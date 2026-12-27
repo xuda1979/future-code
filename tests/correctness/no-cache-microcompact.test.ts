@@ -190,6 +190,30 @@ test('evaluateNoCacheTrigger: billed input drives threshold past fixed-tax race'
   )
 })
 
+test('only estimate the transcript when the estimate can change the decision', () => {
+  const config = resolveNoCacheMCConfig({})
+  let scans = 0
+  const input = {
+    config,
+    usage: { input_tokens: 80_000 },
+    billedInputTokens: 80_000,
+    estimatedTokens: () => { scans++; return 110_000 },
+  }
+  assert.equal(evaluateNoCacheTrigger({ ...input, config: { ...config, enabled: false } }), false)
+  assert.equal(evaluateNoCacheTrigger({ ...input, usage: undefined }), false)
+  assert.equal(evaluateNoCacheTrigger({
+    ...input, usage: { ...input.usage, cache_read_input_tokens: 1000 },
+  }), false)
+  assert.equal(evaluateNoCacheTrigger({
+    ...input, usage: { ...input.usage, cache_creation_input_tokens: 1000 },
+  }), false)
+  assert.equal(evaluateNoCacheTrigger({ ...input, billedInputTokens: config.triggerTokens }), true)
+  assert.equal(scans, 0)
+  assert.equal(evaluateNoCacheTrigger(input), true)
+  assert.equal(scans, 1)
+  assert.equal(evaluateNoCacheTrigger({ ...input, estimatedTokens: () => 20_000 }), false)
+})
+
 test('clearOldToolResultsForNoCache: clears all but last N, idempotent', () => {
   const ids = ['t1', 't2', 't3', 't4', 't5', 't6', 't7']
   const big = 'x'.repeat(40_000)
@@ -200,6 +224,8 @@ test('clearOldToolResultsForNoCache: clears all but last N, idempotent', () => {
     userMessage([{ id: 't4', text: big }]),
     userMessage([{ id: 't5', text: 'small' }, { id: 't6', text: big }]),
     userMessage([{ id: 't7', text: big }]),
+    // All seven results have already reached a later model response.
+    { type: 'assistant', message: { id: 'next', content: [{ type: 'text', text: 'done' }] } },
   ]
   const stub = '[Old tool result content cleared]'
 
@@ -310,6 +336,8 @@ test('clearOldToolResultsForNoCache: distills paired old tool_use inputs', () =>
     },
     userMessage([{ id: 't3', text: 'out3' }]),
     userMessage([{ id: 't4', text: 'out4' }]),
+    // Exercise historical eviction after the model has seen these results.
+    { type: 'assistant', message: { id: 'next', content: [{ type: 'text', text: 'done' }] } },
   ]
   const calcInput = (raw: unknown) =>
     Math.ceil((typeof raw === 'string' ? raw : JSON.stringify(raw) ?? '').length / 4)
@@ -352,4 +380,90 @@ test('clearOldToolResultsForNoCache: distills paired old tool_use inputs', () =>
     calculateInputTokens: calcInput,
   })
   assert.equal(second, null)
+})
+
+const cleared = '[Old tool result content cleared]'
+
+function readBatch(responseId: string | undefined, ids: string[]) {
+  return {
+    type: 'assistant',
+    message: {
+      id: responseId,
+      usage: { input_tokens: 105_000, output_tokens: 300 },
+      content: ids.map(id => ({
+        type: 'tool_use', name: 'Read', id,
+        input: { file_path: id + 'x'.repeat(300) },
+      })),
+    },
+  }
+}
+
+function compactBatch(messages: unknown[], ids: string[], keepRecent = 1) {
+  return clearOldToolResultsForNoCache({
+    messages,
+    compactableToolIds: ids,
+    keepRecent,
+    stubMarker: cleared,
+    calculateTokens,
+    calculateInputTokens: raw => Math.ceil(String(raw).length / 4),
+  })
+}
+
+test('a fresh parallel batch larger than the configured tail reaches the model intact', () => {
+  const ids = Array.from({ length: 7 }, (_, i) => 'parallel' + i)
+  const batch = readBatch('current', ids)
+  const messages = [
+    batch,
+    userMessage(ids.map(id => ({ id, text: 'first observation ' + id }))),
+    { type: 'attachment' },
+    { type: 'user', message: { content: 'Follow-up question' } },
+  ]
+  const before = structuredClone(messages)
+  assert.equal(compactBatch(messages, ids, NO_CACHE_MC_DEFAULTS.keepRecent), null)
+  assert.deepEqual(messages, before)
+
+  // Once a different response has seen the results, normal eviction resumes.
+  const next = { type: 'assistant', message: { id: 'next', content: [{ type: 'text', text: 'done' }] } }
+  const outcome = compactBatch([...messages, next], ids, NO_CACHE_MC_DEFAULTS.keepRecent)
+  assert.ok(outcome)
+  assert.equal(outcome.keptCount, 5)
+  assert.equal(outcome.clearedCount, 4) // two paired inputs and results
+  assert.deepEqual(messages, before)
+})
+
+test('interleaved siblings keep fresh results and inputs while older calls are cleared', () => {
+  const messages = [
+    readBatch('old', ['a']),
+    userMessage([{ id: 'a', text: 'old result' }]),
+    readBatch('current', ['b']),
+    userMessage([{ id: 'b', text: 'fresh B' }]),
+    { type: 'system' },
+    readBatch('current', ['c']),
+    userMessage([{ id: 'c', text: 'fresh C' }]),
+    { type: 'assistant', message: { id: 'error', model: '<synthetic>', content: [] } },
+  ]
+  const before = structuredClone(messages)
+  const outcome = compactBatch(messages, ['a', 'b', 'c'])
+  assert.ok(outcome)
+  assert.equal(outcome.keptCount, 2)
+  assert.equal(outcome.clearedCount, 2)
+  assert.deepEqual(outcome.messages[1], userMessage([{ id: 'a', text: cleared }]))
+  assert.deepEqual(outcome.messages.slice(2), before.slice(2))
+  assert.deepEqual(messages, before)
+  assert.equal(compactBatch(outcome.messages, ['a', 'b', 'c']), null)
+})
+
+test('missing response IDs protect pending results without merging unrelated older turns', () => {
+  const messages = [
+    readBatch(undefined, ['a']),
+    userMessage([{ id: 'a', text: 'old result' }]),
+    readBatch(undefined, ['b']),
+    readBatch(undefined, ['c']),
+    userMessage([{ id: 'c', text: 'fresh C' }, { id: 'b', text: 'fresh B' }]),
+  ]
+  const outcome = compactBatch(messages, ['a', 'b', 'c'])
+  assert.ok(outcome)
+  assert.equal(outcome.keptCount, 2)
+  assert.equal(outcome.clearedCount, 2)
+  assert.deepEqual(outcome.messages.slice(2), messages.slice(2))
 })

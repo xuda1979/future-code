@@ -32,6 +32,7 @@ import {
   clearOldToolResultsForNoCache,
   evaluateNoCacheTrigger,
   resolveNoCacheMCConfig,
+  selectMicrocompactToolIds,
 } from './noCacheMicrocompact.js'
 
 // Inline from utils/toolResultStorage.ts — importing that file pulls in
@@ -313,7 +314,7 @@ export async function microcompactMessages(
     querySource &&
     isMainThreadSource(querySource) &&
     evaluateNoCacheTrigger({
-      estimatedTokens: estimateMessageTokens(messages),
+      estimatedTokens: () => estimateMessageTokens(messages),
       // On no-cache providers the last usage input IS the exact billed
       // context — authoritative for the threshold. The messages-only
       // estimate excludes the system+tools fixed tax and was observed
@@ -526,8 +527,11 @@ function maybeTimeBasedMicrocompact(
   // everything), and clearing ALL results leaves the model with zero working
   // context. Neither degenerate is sensible — always keep at least the last.
   const keepRecent = Math.max(1, config.keepRecent)
-  const keepSet = new Set(compactableIds.slice(-keepRecent))
-  const clearSet = new Set(compactableIds.filter(id => !keepSet.has(id)))
+  const { keepSet, clearSet } = selectMicrocompactToolIds(
+    messages,
+    compactableIds,
+    keepRecent,
+  )
 
   if (clearSet.size === 0) {
     return null
