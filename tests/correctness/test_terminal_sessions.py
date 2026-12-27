@@ -420,7 +420,7 @@ class SessionReaper(unittest.TestCase):
             os.environ['TMUX_TMPDIR'] = directory
             self.addCleanup(os.environ.pop, 'TMUX_TMPDIR', None)
             sock_dir = Path(directory) / f'tmux-{os.getuid()}'
-            sock_dir.mkdir()
+            sock_dir.mkdir(mode=0o700)
             uid = os.getuid()
             live = f'future-code-{uid}-{"a" * 16}'
             dead = f'future-code-{uid}-{"b" * 16}'
