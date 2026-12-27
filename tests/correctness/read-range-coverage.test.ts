@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readRangeCovers } from '../../src/utils/readRangeCoverage.ts'
+import { hasVisibleReadResult } from '../../src/utils/readResultVisibility.ts'
+import { clearOldToolResultsForNoCache } from '../../src/services/compact/noCacheMicrocompact.ts'
 
 /**
  * Behavioral test for the pure coverage predicate behind Read dedup.
@@ -113,4 +115,45 @@ test('zero-limit edge cases stay conservative', () => {
     readRangeCovers({ offset: 1, limit: 50 }, { offset: 100, limit: 0 }),
     false,
   )
+})
+
+const cleared = '[Old tool result content cleared]'
+const unchanged = 'File unchanged since last read.'
+
+function readResult(id: string, content: unknown, error = false) {
+  return {
+    type: 'user',
+    message: { content: [{ type: 'tool_result', tool_use_id: id, content, is_error: error }] },
+  }
+}
+
+test('Read dedup must lose eligibility when the backing result is compacted', () => {
+  const ids = ['first', 'recent']
+  const messages = ids.flatMap(id => [
+    { type: 'assistant', message: { id, content: [{ type: 'tool_use', id, name: 'Read' }] } },
+    readResult(id, '1\tfile contents'),
+  ])
+  const compacted = clearOldToolResultsForNoCache({
+    messages, compactableToolIds: ids, keepRecent: 1, stubMarker: cleared,
+    calculateTokens: () => 10,
+  })
+  assert.ok(compacted)
+  assert.equal(hasVisibleReadResult(messages, 'first', cleared, unchanged), true)
+  assert.equal(hasVisibleReadResult(compacted.messages, 'first', cleared, unchanged), false)
+  assert.equal(hasVisibleReadResult(compacted.messages, 'recent', cleared, unchanged), true)
+})
+
+test('Read dedup requires the exact successful text or notebook result', () => {
+  const notebook = readResult('nb', [{ type: 'text', text: 'cell contents' }])
+  assert.equal(hasVisibleReadResult([notebook], 'nb', cleared, unchanged), true)
+  assert.equal(hasVisibleReadResult([notebook], undefined, cleared, unchanged), false)
+  for (const result of [
+    readResult('different', 'contents'),
+    readResult('old', 'read failed', true),
+    readResult('old', unchanged),
+    readResult('old', []),
+    readResult('old', undefined),
+  ]) {
+    assert.equal(hasVisibleReadResult([result], 'old', cleared, unchanged), false)
+  }
 })

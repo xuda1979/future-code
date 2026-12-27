@@ -9,6 +9,7 @@ import ssl
 import tempfile
 import threading
 import unittest
+import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
@@ -34,7 +35,7 @@ class HeldOpenUpstream(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.receipts.append(body)
         self.send_response(200)
-        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Type", getattr(self.server, "content_type", "text/event-stream"))
         self.end_headers()
         chunks = [
             {"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "call-read", "function": {"name": "Read", "arguments": '{"path":"demo.py"}'}}]}, "finish_reason": None}]},
@@ -241,6 +242,128 @@ class StreamCompletionTests(unittest.TestCase):
         self.assertIn("event: error", result)
         self.assertNotIn("event: content_block_stop", result)
         self.assertNotIn("event: message_stop", result)
+
+    def buffered_reply(self, wire, stream, tools=("Read", "Search")):
+        # Some providers ignore stream=true or send SSE as application/json.
+        upstream = self.start_server(HeldOpenUpstream)
+        upstream.receipts = []
+        upstream.terminal_sent = threading.Event()
+        upstream.release = threading.Event()
+        upstream.release.set()
+        upstream.stream_lines = [wire]
+        upstream.terminal_marker = b""
+        upstream.content_type = "application/json"
+        request = self.simple_request(self.bridge_for(upstream))
+        body = json.loads(request.data)
+        body.update(stream=stream, tools=[{"name": name} for name in tools])
+        request.data = json.dumps(body).encode()
+        try:
+            response = urllib.request.urlopen(request, timeout=3)
+        except urllib.error.HTTPError as error:
+            response = error
+        with response:
+            payload = response.read().decode()
+        self.assertEqual(len(upstream.receipts), 1)
+        return response.status, payload
+
+    def test_buffered_tool_batches_are_all_or_nothing(self):
+        read = {"id": "a", "function": {"name": "Read", "arguments": '{"path":"demo.py"}'}}
+        for stream in (False, True):
+            for reason, calls in [
+                (None, [read]), ("length", [read]), ("content_filter", [read]),
+                ("tool_calls", []),
+                ("tool_calls", [read, {"id": "b", "function": {"arguments": "{}"}}]),
+                ("tool_calls", [read, {"id": "b", "function": {"name": "Search", "arguments": '{"query":'}}]),
+                ("tool_calls", [read, {"id": "b", "function": {"name": "Search", "arguments": "[]"}}]),
+            ]:
+                with self.subTest(stream=stream, reason=reason, calls=calls):
+                    wire = json.dumps({"choices": [{"message": {"tool_calls": calls}, "finish_reason": reason}]}).encode()
+                    status, data = self.buffered_reply(wire, stream)
+                    self.assertEqual(status, 502)
+                    self.assertIn("error", json.loads(data))
+                    self.assertNotIn("demo.py", data)
+
+    def test_buffered_sse_cannot_repair_a_missing_finish_or_skip_bad_data(self):
+        call = {"index": 0, "id": "a", "function": {"name": "Read", "arguments": "{}"}}
+        start = self.line({"tool_calls": [call]})
+        end = self.line({}, "tool_calls")
+        for wire in [start, start + b"data: [DONE]\n\n" + end,
+                     start + b"data: {bad\n\n" + end,
+                     start + b'data: {"error":{"message":"failed"}}\n\n' + end]:
+            for stream in (False, True):
+                with self.subTest(stream=stream, wire=wire):
+                    status, data = self.buffered_reply(wire, stream)
+                    self.assertEqual(status, 502)
+                    self.assertIn("error", json.loads(data))
+
+    def test_buffered_valid_tool_and_text_limit_match_live_stream(self):
+        call = {"index": 0, "id": "a", "function": {"name": "Read", "arguments": '{"path":"demo.py"}'}}
+        wire = self.line({"tool_calls": [call]}, "tool_calls") + b'data: {"choices":[],"usage":{"prompt_tokens":73}}\n\ndata: [DONE]\n\n'
+        status, data = self.buffered_reply(wire, False)
+        self.assertEqual(status, 200)
+        result = json.loads(data)
+        self.assertEqual(result["content"], [{"type": "tool_use", "id": "a", "name": "Read", "input": {"path": "demo.py"}}])
+        self.assertEqual(result["usage"]["input_tokens"], 73)
+        status, data = self.buffered_reply(wire, True)
+        self.assertEqual(status, 200)
+        self.assertEqual(data.count("event: content_block_stop"), 1)
+        self.assertEqual(data.count("event: message_stop"), 1)
+        for stream in (False, True):
+            limited = {"choices": [{"message": {"content": "partial"}, "finish_reason": "length"}]}
+            status, data = self.buffered_reply(json.dumps(limited).encode(), stream)
+            self.assertEqual(status, 200)
+            self.assertIn('"stop_reason":"max_tokens"', data.replace(" ", ""))
+
+    def test_bad_parallel_delta_never_releases_the_first_tool(self):
+        first = {"index": 0, "id": "a", "function": {"name": "Read", "arguments": "{}"}}
+        for bad in [None, {"index": 1, "function": []},
+                    {"index": 1, "function": {"name": "Search", "arguments": []}},
+                    {"index": 2, "function": {"name": "Search", "arguments": "{}"}}]:
+            with self.subTest(bad=bad):
+                wire = self.line({"tool_calls": [first, bad]}, "tool_calls")
+                live, _ = self.run_stream([wire])
+                self.assert_stream_failed(live)
+                self.assertEqual(self.buffered_reply(wire, False)[0], 502)
+
+    def test_unindexed_independent_calls_do_not_overwrite_each_other(self):
+        chunks = [
+            self.line({"tool_calls": [{"id": "a", "function": {"name": "Read", "arguments": "{}"}}]}),
+            self.line({"tool_calls": [{"id": "b", "function": {"name": "Search", "arguments": "{}"}}]}, "tool_calls"),
+        ]
+        live, _ = self.run_stream(chunks, body_extra={"tools": [{"name": "Read"}, {"name": "Search"}]})
+        self.assertEqual(live.count("event: content_block_stop"), 2)
+        status, data = self.buffered_reply(b"".join(chunks), False)
+        self.assertEqual(status, 200)
+        self.assertEqual([b["id"] for b in json.loads(data)["content"]], ["a", "b"])
+
+    def test_deltas_cannot_change_a_tool_identity_in_flight(self):
+        first = {"index": 0, "id": "a", "function": {"name": "Read", "arguments": ""}}
+        for changed in [{"id": "b", "function": {"arguments": "{}"}},
+                        {"function": {"name": "Search", "arguments": "{}"}}]:
+            chunks = [self.line({"tool_calls": [first]}),
+                      self.line({"tool_calls": [{"index": 0, **changed}]}, "tool_calls")]
+            live, _ = self.run_stream(chunks)
+            self.assert_stream_failed(live)
+            self.assertEqual(self.buffered_reply(b"".join(chunks), False)[0], 502)
+
+    def test_sse_out_of_order_indices_and_object_arguments_are_preserved(self):
+        calls = [{"index": 1, "id": "b", "function": {"name": "Search", "arguments": {"query": "needle"}}},
+                 {"index": 0, "id": "a", "function": {"name": "Read", "arguments": '{"path":"demo.py"}'}}]
+        wire = self.line({"tool_calls": calls}, "tool_calls")
+        status, data = self.buffered_reply(wire, False)
+        self.assertEqual(status, 200)
+        self.assertEqual([b["input"] for b in json.loads(data)["content"]], [{"path": "demo.py"}, {"query": "needle"}])
+        live, _ = self.run_stream([wire], body_extra={"tools": [{"name": "Read"}, {"name": "Search"}]})
+        self.assertIn("needle", live)
+        self.assertEqual(live.count("event: content_block_stop"), 2)
+
+    def test_buffered_sse_nameless_arguments_require_a_single_offered_tool(self):
+        wire = self.line({"tool_calls": [{"index": 0, "function": {"arguments": '{"path":"demo.py"}'}}]}, "tool_calls")
+        self.assertEqual(self.buffered_reply(wire, False)[0], 502)
+        status, data = self.buffered_reply(wire, False, tools=("Read",))
+        self.assertEqual(status, 200)
+        block, = json.loads(data)["content"]
+        self.assertEqual((block["name"], block["input"]), ("Read", {"path": "demo.py"}))
 
     def test_done_without_space_and_crlf_is_terminal(self):
         result, upstream = self.run_stream([self.line({"content": "ok"}, "stop")], marker=b"data:[DONE]\r\n\r\n", hold_open=True)

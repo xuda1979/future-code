@@ -66,3 +66,11 @@ test('dedup keeps its safety guards', () => {
     'file_unchanged stub return must remain',
   )
 })
+
+test('both text and notebook Reads tie their dedup guard to a visible result', () => {
+  assert.equal(source.match(/sourceToolUseId: context\.toolUseId/g)?.length, 2)
+  assert.match(
+    source,
+    /&&\s*hasVisibleReadResult\(\s*context\.messages,\s*existingState\.sourceToolUseId,\s*TOOL_RESULT_CLEARED_MESSAGE,\s*FILE_UNCHANGED_STUB,?\s*\)/,
+  )
+})

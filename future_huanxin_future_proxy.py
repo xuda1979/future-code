@@ -381,17 +381,21 @@ def tool_arguments(value: Any) -> str:
 
 
 def parse_tool_input(arguments: Any) -> dict[str, Any]:
-    if isinstance(arguments, dict):
-        return arguments
-    if isinstance(arguments, str) and arguments:
-        try:
-            parsed = json.loads(arguments)
-        except Exception:
-            return {"arguments": arguments}
-        if isinstance(parsed, dict):
-            return parsed
-        return {"arguments": parsed}
-    return {}
+    # A broken argument string must never become a different, executable
+    # {"arguments": ...} object. No-argument tools may omit the payload.
+    if arguments is None or arguments == "":
+        return {}
+    parsed = json.loads(arguments) if isinstance(arguments, str) else arguments
+    if not isinstance(parsed, dict):
+        raise ValueError("Upstream tool arguments must be a JSON object")
+    return parsed
+
+
+def validate_completion(reason: Any, has_tools: bool) -> None:
+    if not isinstance(reason, str) or not reason:
+        raise ValueError("Upstream response ended without a completion reason")
+    if has_tools != (reason == "tool_calls"):
+        raise ValueError("Upstream finish reason does not match its tool calls")
 
 
 def convert_tools(raw_tools: Any) -> list[dict[str, Any]] | None:
@@ -1138,37 +1142,61 @@ def is_upstream_timeout(value: BaseException) -> bool:
     return isinstance(value, (TimeoutError, socket.timeout))
 
 
-def merge_tool_call_deltas(message: dict[str, Any], deltas: list[Any]) -> None:
-    existing = message.get("tool_calls")
-    if not isinstance(existing, list):
-        existing = []
-        message["tool_calls"] = existing
-    for raw in deltas:
+def tool_call_deltas(deltas: Any, calls: dict[int, Any]):
+    """Normalize both SSE paths without discarding malformed batch members."""
+    if deltas is None:
+        return
+    if not isinstance(deltas, list):
+        raise ValueError("Invalid upstream tool calls")
+    for position, raw in enumerate(deltas):
         if not isinstance(raw, dict):
-            continue
-        index = raw.get("index")
-        if not isinstance(index, int) or index < 0:
-            index = max(0, len(existing) - 1)
-        while len(existing) <= index:
-            existing.append({"id": None, "type": "function", "function": {"name": "", "arguments": ""}})
-        entry = existing[index]
+            raise ValueError("Invalid upstream tool delta")
         call_id = raw.get("id")
-        if isinstance(call_id, str) and call_id:
-            entry["id"] = call_id
-        if isinstance(raw.get("type"), str) and raw["type"]:
-            entry["type"] = raw["type"]
+        index = raw.get("index")
+        if index is None:
+            # Gateways sometimes omit indices on self-contained calls. A
+            # different ID starts a new call, even in a later SSE frame.
+            index = position
+            if call_id and calls:
+                index = next((i for i, call in calls.items() if call.get("id") == call_id), position)
+                if index in calls and calls[index].get("id") not in (None, call_id):
+                    index = max(calls) + 1
+            elif len(calls) > 1 and len(deltas) == 1:
+                raise ValueError("Ambiguous upstream tool fragment")
+        if type(index) is not int or index < 0:
+            raise ValueError("Invalid upstream tool index")
         function = raw.get("function")
-        if isinstance(function, dict):
-            entry_fn = entry.setdefault("function", {"name": "", "arguments": ""})
-            name = function.get("name")
-            if isinstance(name, str) and name:
-                entry_fn["name"] = name
-            arguments = function.get("arguments")
-            if isinstance(arguments, str):
-                entry_fn["arguments"] = str(entry_fn.get("arguments") or "") + arguments
+        if function is None:
+            # Some providers send the call ID before its function.
+            function = {}
+        if not isinstance(function, dict):
+            raise ValueError("Invalid upstream tool function")
+        arguments = function.get("arguments")
+        if isinstance(arguments, dict):
+            arguments = tool_arguments(arguments)
+        if arguments is not None and not isinstance(arguments, str):
+            raise ValueError("Invalid upstream tool arguments")
+        name = function.get("name")
+        if name is not None and not isinstance(name, str):
+            raise ValueError("Invalid upstream tool name")
+        previous = calls.get(index)
+        if previous:
+            if call_id and previous.get("id") and call_id != previous["id"]:
+                raise ValueError("Upstream changed tool call ID")
+            previous_name = previous.get("function", previous).get("name")
+            if name and previous_name and name != previous_name:
+                raise ValueError("Upstream changed tool name")
+        yield index, call_id, name, arguments
 
 
-def merge_delta(message: dict[str, Any], delta: dict[str, Any]) -> None:
+def validate_tool_indices(calls: dict[int, Any]) -> None:
+    # Deltas may arrive out of order. A gap at completion means a missing
+    # call, and a sparse index must never cause a large placeholder allocation.
+    if calls and max(calls) != len(calls) - 1:
+        raise ValueError("Missing upstream tool call")
+
+
+def merge_delta(message: dict[str, Any], delta: dict[str, Any], calls: dict[int, Any]) -> None:
     content = delta.get("content")
     if isinstance(content, str):
         message["content"] = str(message.get("content") or "") + content
@@ -1176,9 +1204,31 @@ def merge_delta(message: dict[str, Any], delta: dict[str, Any]) -> None:
         value = delta.get(key)
         if isinstance(value, str):
             message[key] = str(message.get(key) or "") + value
-    tool_calls = delta.get("tool_calls")
-    if isinstance(tool_calls, list) and tool_calls:
-        merge_tool_call_deltas(message, tool_calls)
+    for index, call_id, name, arguments in tool_call_deltas(delta.get("tool_calls"), calls):
+        entry = calls.setdefault(index, {"type": "function", "function": {}})
+        if isinstance(call_id, str) and call_id:
+            entry["id"] = call_id
+        function = entry["function"]
+        if isinstance(name, str) and name:
+            function["name"] = name
+        if arguments is not None:
+            function["arguments"] = function.get("arguments", "") + arguments
+
+
+def decode_stream_data(line: str) -> dict[str, Any] | None:
+    line = line.strip()
+    if not line.startswith("data:"):
+        return None
+    data = line[len("data:"):].strip()
+    if not data or data == "[DONE]":
+        return None
+    try:
+        chunk = json.loads(data)
+    except (ValueError, TypeError) as exc:
+        raise ValueError("Upstream sent malformed stream data") from exc
+    if not isinstance(chunk, dict) or "error" in chunk:
+        raise ValueError("Upstream reported an invalid or failed stream")
+    return chunk
 
 
 def parse_chat_stream(stream_body: str) -> dict[str, Any]:
@@ -1187,19 +1237,15 @@ def parse_chat_stream(stream_body: str) -> dict[str, Any]:
         "object": "chat.completion",
         "created": int(time.time()),
         "model": "glm5.2",
-        "choices": [{"index": 0, "message": {"role": "assistant", "content": ""}, "finish_reason": "stop"}],
+        "choices": [{"index": 0, "message": {"role": "assistant", "content": ""}, "finish_reason": None}],
     }
     message = response["choices"][0]["message"]
+    calls: dict[int, Any] = {}
     for line in stream_body.splitlines():
-        line = line.strip()
-        if not line.startswith("data:"):
-            continue
-        data = line.removeprefix("data:").strip()
-        if not data or data == "[DONE]":
-            continue
-        try:
-            chunk = json.loads(data)
-        except Exception:
+        if is_stream_done_line(line):
+            break
+        chunk = decode_stream_data(line)
+        if chunk is None:
             continue
         if isinstance(chunk.get("id"), str):
             response["id"] = chunk["id"]
@@ -1218,10 +1264,13 @@ def parse_chat_stream(stream_body: str) -> dict[str, Any]:
             continue
         delta = choices[0].get("delta")
         if isinstance(delta, dict):
-            merge_delta(message, delta)
+            merge_delta(message, delta, calls)
         finish_reason = choices[0].get("finish_reason")
         if isinstance(finish_reason, str):
             response["choices"][0]["finish_reason"] = finish_reason
+    if calls:
+        validate_tool_indices(calls)
+        message["tool_calls"] = [calls[i] for i in range(len(calls))]
     return response
 
 
@@ -1832,25 +1881,36 @@ def _upstream_chat_once(server: ThreadingHTTPServer, request: urllib.request.Req
 
 
 def future_response(server: ThreadingHTTPServer, body: dict[str, Any], upstream: dict[str, Any]) -> dict[str, Any]:
-    if not isinstance(upstream, dict):
-        upstream = {}
-    choice: dict[str, Any] = {}
+    if not isinstance(upstream, dict) or "error" in upstream:
+        raise ValueError("Invalid upstream response")
     choices = upstream.get("choices")
-    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
-        choice = choices[0]
-    message = choice.get("message") if isinstance(choice.get("message"), dict) else {}
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        raise ValueError("Missing upstream choice")
+    choice = choices[0]
+    message = choice.get("message")
+    if not isinstance(message, dict):
+        raise ValueError("Missing upstream message")
     content_blocks: list[dict[str, Any]] = []
     tool_calls = message.get("tool_calls")
+    if tool_calls is not None and not isinstance(tool_calls, list):
+        raise ValueError("Invalid upstream tool calls")
+    validate_completion(choice.get("finish_reason"), bool(tool_calls))
     if isinstance(tool_calls, list):
         for tool_call in tool_calls:
             if not isinstance(tool_call, dict):
-                continue
+                raise ValueError("Invalid upstream tool call")
             function = tool_call.get("function")
             if not isinstance(function, dict):
-                continue
+                raise ValueError("Missing upstream tool function")
             name = function.get("name")
+            if not name and "arguments" in function:
+                # GLM can send arguments without the name. As on the live
+                # path the name is unambiguous only with one offered tool.
+                offered = convert_tools(body.get("tools")) or []
+                if len(offered) == 1:
+                    name = offered[0]["function"]["name"]
             if not isinstance(name, str) or not name:
-                continue
+                raise ValueError("Missing upstream tool name")
             call_id = tool_call.get("id") if isinstance(tool_call.get("id"), str) else f"toolu_{uuid.uuid4().hex[:12]}"
             content_blocks.append(
                 {
@@ -1879,6 +1939,8 @@ def future_response(server: ThreadingHTTPServer, body: dict[str, Any], upstream:
         content_blocks.insert(0 if not reasoning_text else 1, {"type": "text", "text": text})
     usage = upstream.get("usage") if isinstance(upstream.get("usage"), dict) else {}
     stop_reason = "tool_use" if any(block.get("type") == "tool_use" for block in content_blocks) else "end_turn"
+    if choice["finish_reason"] == "length":
+        stop_reason = "max_tokens"
     input_tokens = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
     output_tokens = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
     if input_tokens + output_tokens <= 0:
@@ -2064,7 +2126,7 @@ class FutureStreamWriter:
             "content_block_start",
             {
                 "index": block["future_index"],
-                "content_block": {"type": "tool_use", "id": block["id"], "name": block["name"], "input": {}},
+                "content_block": {"type": "tool_use", "id": block["id"] or f"toolu_{uuid.uuid4().hex[:12]}", "name": block["name"], "input": {}},
             },
         )
         self._flush_tool_arguments(block)
@@ -2081,34 +2143,25 @@ class FutureStreamWriter:
         block["emitted_arguments"] = len(block["arguments"])
 
     def add_tool_calls(self, deltas: list[Any]) -> None:
-        for raw in deltas:
-            if not isinstance(raw, dict):
-                continue
-            oai_index = raw.get("index")
-            if not isinstance(oai_index, int) or oai_index < 0:
-                oai_index = len(self.tool_blocks)
+        for oai_index, call_id, name, arguments in tool_call_deltas(deltas, self.tool_blocks):
             block = self.tool_blocks.get(oai_index)
             if block is None:
                 block = {
                     "future_index": None,
-                    "id": raw.get("id") if isinstance(raw.get("id"), str) and raw.get("id") else f"toolu_{uuid.uuid4().hex[:12]}",
+                    "id": None,
                     "name": "",
                     "started": False,
                     "arguments": [],
                     "emitted_arguments": 0,
                 }
                 self.tool_blocks[oai_index] = block
-            call_id = raw.get("id")
             if isinstance(call_id, str) and call_id:
                 block["id"] = call_id
-            function = raw.get("function")
-            if not isinstance(function, dict):
-                continue
-            name = function.get("name")
             if isinstance(name, str) and name:
                 block["name"] = name
-            arguments = function.get("arguments")
-            if isinstance(arguments, str) and arguments:
+            if arguments is not None:
+                block["has_arguments"] = True
+            if arguments:
                 # Some gateways send arguments before the name. Retain them
                 # until the block can be identified; losing them forces repair
                 # turns and can turn a valid call into a different operation.
@@ -2123,21 +2176,15 @@ class FutureStreamWriter:
         # A transport EOF alone is not model completion. Never close a partial
         # tool block (which admits execution in the client) after a dropped SSE
         # stream, and never guess one tool from several offered tools.
-        if not self.finish_reason:
-            raise ValueError("Upstream stream ended without a completion reason")
-        if self.finish_reason == "tool_calls" and not self.tool_blocks:
-            raise ValueError("Upstream completed without identifying its tool call")
-        if self.tool_blocks and self.finish_reason != "tool_calls":
-            raise ValueError("Upstream did not complete its tool call")
+        validate_completion(self.finish_reason, bool(self.tool_blocks))
+        validate_tool_indices(self.tool_blocks)
         for block in self.tool_blocks.values():
             if not block["name"]:
-                if self.finish_reason == "tool_calls" and len(self.tool_names) == 1:
+                if block.get("has_arguments") and len(self.tool_names) == 1:
                     block["name"] = self.tool_names[0]
                 else:
                     raise ValueError("Upstream did not identify its tool call")
-            arguments = "".join(block["arguments"]) or "{}"
-            if not isinstance(json.loads(arguments), dict):
-                raise ValueError("Upstream tool arguments must be a JSON object")
+            parse_tool_input("".join(block["arguments"]))
         # Close any open thinking block first. If GLM produced only reasoning
         # (no text, no tool calls), ensure at least an empty text block exists
         # so the Future message shape is valid and Future Code doesn't render
@@ -2236,18 +2283,9 @@ def is_stream_done_line(line: str) -> bool:
 
 
 def feed_stream_line(writer: FutureStreamWriter, line: str) -> None:
-    line = line.strip()
-    if not line.startswith("data:"):
+    chunk = decode_stream_data(line)
+    if chunk is None:
         return
-    data = line[len("data:"):].strip()
-    if not data or data == "[DONE]":
-        return
-    try:
-        chunk = json.loads(data)
-    except (ValueError, TypeError) as exc:
-        raise ValueError("Upstream sent malformed stream data") from exc
-    if not isinstance(chunk, dict) or "error" in chunk:
-        raise ValueError("Upstream reported an invalid or failed stream")
     usage = chunk.get("usage")
     if isinstance(usage, dict):
         writer.usage = usage
@@ -2265,7 +2303,7 @@ def feed_stream_line(writer: FutureStreamWriter, line: str) -> None:
             if isinstance(value, str):
                 writer.add_reasoning(value)
         tool_calls = delta.get("tool_calls")
-        if isinstance(tool_calls, list) and tool_calls:
+        if tool_calls is not None:
             writer.add_tool_calls(tool_calls)
     finish_reason = choice.get("finish_reason")
     if isinstance(finish_reason, str):
@@ -2372,7 +2410,7 @@ class Handler(BaseHTTPRequestHandler):
                     len(body.get("messages") or []),
                     len(body.get("tools") or []),
                     status,
-                    list(upstream.keys()),
+                    list(upstream.keys()) if isinstance(upstream, dict) else [],
                 )
             )
             if status >= 400:
@@ -2387,7 +2425,14 @@ class Handler(BaseHTTPRequestHandler):
                 return
             write_json(self, status, upstream)
             return
-        response = future_response(server, body, upstream)  # type: ignore[arg-type]
+        try:
+            response = future_response(server, body, upstream)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            write_json(self, HTTPStatus.BAD_GATEWAY, {"error": {
+                "message": "Provider returned an incomplete or invalid response",
+                "type": "upstream_stream_error",
+            }})
+            return
         # Defensive: filter out any None/non-dict blocks that could sneak in from
         # a malformed upstream response (root cause of the Jul-23 NoneType crash
         # at this exact line). Also guarantees the write_stream loop below is safe.

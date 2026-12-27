@@ -18,8 +18,8 @@
  * the usage carries non-zero cache fields and this path stays dormant.
  *
  * Clearing reuses the time-based microcompact semantics: all but the most
- * recent N compactable tool results are content-replaced with a stub marker,
- * keeping at least one result as working context.
+ * recent N compactable tool results are content-replaced with a stub marker.
+ * The latest response's tool batch always survives its first trip to the model.
  */
 
 export type NoCacheMCConfig = {
@@ -127,24 +127,24 @@ export function hasNoCacheSignal(usage: unknown): boolean {
  * while the messages estimate stayed under 100K).
  */
 export function evaluateNoCacheTrigger(input: {
-  estimatedTokens: number
+  estimatedTokens: number | (() => number)
   billedInputTokens?: number
   usage: unknown
   config: NoCacheMCConfig
 }): boolean {
-  if (!input.config.enabled) return false
-  const estimate = Number.isFinite(input.estimatedTokens)
-    ? input.estimatedTokens
-    : 0
+  if (!input.config.enabled || !hasNoCacheSignal(input.usage)) return false
   const billed =
     typeof input.billedInputTokens === 'number' &&
     Number.isFinite(input.billedInputTokens)
       ? input.billedInputTokens
       : 0
-  if (Math.max(estimate, billed) < input.config.triggerTokens) {
-    return false
-  }
-  return hasNoCacheSignal(input.usage)
+  if (billed >= input.config.triggerTokens) return true
+  // Walking the transcript serializes every tool input. Only do this if the
+  // usage gate passed and the billed count alone did not settle the decision.
+  const estimate = typeof input.estimatedTokens === 'function'
+    ? input.estimatedTokens()
+    : input.estimatedTokens
+  return Number.isFinite(estimate) && estimate >= input.config.triggerTokens
 }
 
 export type NoCacheClearOutcome = {
@@ -152,6 +152,50 @@ export type NoCacheClearOutcome = {
   tokensSaved: number
   clearedCount: number
   keptCount: number
+}
+
+type RoundMessage = {
+  type?: string
+  message?: { id?: string; model?: string; content?: unknown }
+}
+
+/**
+ * Content clearing happens before the next model request. Even a very large
+ * parallel batch must reach the model once. Streamed siblings share one
+ * response ID and may have results or attachments interleaved between them.
+ * Without an ID we can still protect all trailing results, but must not
+ * treat unrelated anonymous responses as one unbounded batch.
+ */
+export function selectMicrocompactToolIds(
+  messages: readonly unknown[],
+  ids: readonly string[],
+  keepRecent: number,
+): { keepSet: Set<string>; clearSet: Set<string> } {
+  const keepSet = new Set(ids.slice(-Math.max(1, keepRecent)))
+  const clearSet = new Set(ids.filter(id => !keepSet.has(id)))
+  if (!clearSet.size) return { keepSet, clearSet }
+
+  const history = messages as readonly RoundMessage[]
+  let start = history.length
+  let responseId: string | undefined
+  for (let i = history.length - 1; i >= 0; i--) {
+    const msg = history[i]
+    if (msg?.type !== 'assistant' || msg.message?.model === '<synthetic>') continue
+    if (start !== history.length && msg.message?.id !== responseId) break
+    start = i
+    responseId = msg.message?.id
+    if (!responseId) break
+  }
+  for (let i = start; i < history.length; i++) {
+    const content = history[i]?.message?.content
+    if (!Array.isArray(content)) continue
+    for (const block of content) {
+      const id = block?.type === 'tool_use' ? block.id
+        : block?.type === 'tool_result' ? block.tool_use_id : undefined
+      if (typeof id === 'string' && clearSet.delete(id)) keepSet.add(id)
+    }
+  }
+  return { keepSet, clearSet }
 }
 
 /**
@@ -191,7 +235,7 @@ export function distillToolUseInput(input: unknown, previewChars: number): unkno
  *
  * `compactableToolIds` is the caller's compactable tool_use_id list in
  * encounter order (microCompact.ts collectCompactableToolIds); the last
- * `keepRecent` entries are kept as working context.
+ * `keepRecent` entries and any unseen batch are kept as working context.
  */
 export function clearOldToolResultsForNoCache(input: {
   messages: unknown[]
@@ -206,8 +250,11 @@ export function clearOldToolResultsForNoCache(input: {
   const previewChars = input.toolUsePreviewChars ?? 200
   const ids = input.compactableToolIds
   if (ids.length <= keepRecent) return null
-  const keepSet = new Set(ids.slice(-keepRecent))
-  const clearSet = new Set(ids.filter(id => !keepSet.has(id)))
+  const { keepSet, clearSet } = selectMicrocompactToolIds(
+    input.messages,
+    ids,
+    keepRecent,
+  )
   if (clearSet.size === 0) return null
 
   let tokensSaved = 0

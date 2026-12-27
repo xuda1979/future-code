@@ -38,6 +38,8 @@ import { logFileOperation } from '../../utils/fileOperationAnalytics.js'
 import { formatFileSize } from '../../utils/format.js'
 import { getFsImplementation } from '../../utils/fsOperations.js'
 import { readRangeCovers } from '../../utils/readRangeCoverage.js'
+import { hasVisibleReadResult } from '../../utils/readResultVisibility.js'
+import { TOOL_RESULT_CLEARED_MESSAGE } from '../../utils/toolResultStorage.js'
 import {
   compressImageBufferWithTokenLimit,
   createImageMetadataText,
@@ -522,8 +524,9 @@ export const FileReadTool = buildTool({
     // Dedup: if an earlier Read in this conversation already covers the
     // requested range and the file hasn't changed on disk, return a stub
     // instead of re-sending the full content.
-    // The earlier Read tool_result is still in context — two full copies
-    // waste cache_creation tokens on every subsequent turn. BQ proxy shows
+    // Only do this while the earlier Read result is still in context. The
+    // file cache outlives microcompaction and is also used by Edit/Write.
+    // Two full copies waste cache_creation tokens on every turn. BQ proxy shows
     // ~18% of Read calls are same-file collisions (up to 2.64% of fleet
     // cache_creation). Only applies to text/notebook reads — images/PDFs
     // aren't cached in readFileState so won't match here.
@@ -559,6 +562,12 @@ export const FileReadTool = buildTool({
         readRangeCovers(
           { offset: existingState.offset, limit: existingState.limit },
           { offset, limit },
+        ) &&
+        hasVisibleReadResult(
+          context.messages,
+          existingState.sourceToolUseId,
+          TOOL_RESULT_CLEARED_MESSAGE,
+          FILE_UNCHANGED_STUB,
         )
       ) {
         try {
@@ -849,6 +858,7 @@ async function callInner(
     readFileState.set(fullFilePath, {
       content: cellsJson,
       timestamp: Math.floor(stats.mtimeMs),
+      sourceToolUseId: context.toolUseId,
       offset,
       limit,
     })
@@ -1039,6 +1049,7 @@ async function callInner(
   readFileState.set(fullFilePath, {
     content,
     timestamp: Math.floor(mtimeMs),
+    sourceToolUseId: context.toolUseId,
     offset,
     limit,
   })
