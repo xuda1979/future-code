@@ -17,6 +17,7 @@ import termios
 import time
 import unittest
 from contextlib import ExitStack
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 LAUNCHER = ROOT / 'future-code.sh'
@@ -237,6 +238,77 @@ class TerminalSessions(unittest.TestCase):
         base.mkdir(mode=0o755)
         base.chmod(0o755)  # mkdir mode is masked by the process umask
         self.assertIn('mode 700', self.call('--detach', '--', sys.executable, '-c', 'pass', check=False).stderr)
+
+
+class SessionStatusRace(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location('terminal_sessions', SESSIONS)
+        self.module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.module)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name)
+        self.running = {'id': self.path.name, 'state': 'RUNNING', 'exitCode': None}
+
+    def test_worker_can_confirm_a_launch_after_the_tmux_client_timed_out(self):
+        module = self.module
+        module.write_json(self.path / 'status.json', {
+            **self.running, 'state': 'UNKNOWN', 'error': 'launch timed out',
+        })
+        module.write_json(self.path / 'launch.json', ['fixture'])
+        module.tmux = lambda *a, **kw: None
+
+        def child_wait(proc, path):
+            self.assertEqual(module.read_status(path), self.running)
+            return 37
+
+        module.wait_and_reap = child_wait
+        with patch.object(module.signal, 'signal'), patch.object(module.subprocess, 'Popen'):
+            self.assertEqual(module.worker(self.path), 37)
+        result = module.read_status(self.path)
+        self.assertEqual((result['state'], result['exitCode']), ('EXITED', 37))
+        self.assertNotIn('error', result)
+
+    def test_probe_started_during_boot_must_not_retire_a_newly_running_session(self):
+        module = self.module
+        module.write_json(self.path / 'status.json', {**self.running, 'state': 'STARTING'})
+
+        def finish_launch(*args, **kwargs):
+            module.commit_status(self.path, self.running, expected='STARTING')
+            return subprocess.CompletedProcess([], 1, stderr='no server running')
+
+        module.tmux = finish_launch
+        self.assertEqual(module.status(self.path), self.running)
+        self.assertEqual(module.read_status(self.path), self.running)
+
+    def test_confirmed_stop_replaces_unknown_and_survives_late_worker_updates(self):
+        module = self.module
+        module.write_json(self.path / 'status.json', self.running)
+        module.tmux = lambda *a, **kw: subprocess.CompletedProcess([], 1, stderr='no server running')
+        self.assertEqual(module.status(self.path)['state'], 'UNKNOWN')
+        stopped = {**self.running, 'state': 'STOPPED', 'finishedAt': 100}
+        self.assertEqual(module.commit_status(self.path, stopped), stopped)
+        for state in ('RUNNING', 'EXITED', 'FAILED'):
+            self.assertEqual(module.commit_status(self.path, {**self.running, 'state': state}), stopped)
+            self.assertEqual(module.read_status(self.path), stopped)
+
+    def test_late_dead_server_probe_cannot_replace_a_terminal_receipt(self):
+        module = self.module
+        module.tmux = lambda *a, **kw: subprocess.CompletedProcess([], 1, stderr='no server running')
+        for state, code in [('STOPPED', None), ('EXITED', 37), ('FAILED', 1)]:
+            with self.subTest(state=state):
+                module.write_json(self.path / 'status.json', self.running)
+                terminal = {**self.running, 'state': state, 'exitCode': code, 'finishedAt': 100}
+
+                def finish_during_probe(data, path):
+                    # Deterministic interleaving after status() re-read RUNNING
+                    # and before the stale UNKNOWN would replace status.json.
+                    module.write_json(path / 'status.json', terminal)
+                    return 99
+
+                module._finished_at = finish_during_probe
+                self.assertEqual(module.status(self.path), terminal)
+                self.assertEqual(module.read_status(self.path), terminal)
 
 
 class TerminalLogBounds(unittest.TestCase):

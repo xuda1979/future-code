@@ -5,6 +5,7 @@ One private tmux server per invocation preserves the invoking environment withou
 copying credentials into command lines or serializing environment variables.
 Attach/status never restart a command or infer objective completion from exit 0.
 """
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -126,15 +127,37 @@ def read_status(path):
                 'error': f'unreadable session status: {error}'}
 
 
+def commit_status(path, data, *, expected=None):
+    """Serialize status transitions without holding a lock across tmux calls.
+
+    The directory is stable across atomic replacements of status.json. A stale
+    probe cannot supersede a stop or exit. A confirmed outcome can still
+    replace UNKNOWN if the probe won the race.
+    """
+    directory = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        current = read_status(path)
+        if current['state'] in {'STOPPED', 'EXITED', 'FAILED'}:
+            return current
+        if expected is not None and current['state'] != expected:
+            return current
+        write_json(path / 'status.json', data)
+        return data
+    finally:
+        os.close(directory)
+
+
 def status(path):
     data = read_status(path)
     if data['state'] not in TERMINAL:
+        was_running = data['state'] == 'RUNNING'
         live = tmux(path, 'has-session', '-t', SESSION_NAME, check=False)
         if live.returncode:
             # The child may have committed its exit receipt while has-session
             # was in flight. Prefer that receipt over a stale RUNNING snapshot.
             data = read_status(path)
-            if data['state'] in TERMINAL:
+            if data['state'] in TERMINAL or (not was_running and data['state'] == 'RUNNING'):
                 return data
             # A lost PTY/server cannot tell us whether detached external effects
             # completed. Leave reconciliation to the existing durable runtime.
@@ -154,7 +177,7 @@ def status(path):
                 finished = _finished_at(data, path)
                 data = {**data, 'finishedAt': finished or time.time()}
                 try:
-                    write_json(path / 'status.json', data)
+                    data = commit_status(path, data, expected='RUNNING')
                 except OSError:
                     pass
     return data
@@ -372,16 +395,20 @@ def worker(path):
         proc = subprocess.Popen(argv, env=env)
         signal.signal(signal.SIGTERM, lambda *_: proc.send_signal(signal.SIGTERM))
         data = json.loads((path / 'status.json').read_text())
-        write_json(path / 'status.json', {**data, 'state': 'RUNNING'})
+        # A slow tmux launch can outlive the launching client's timeout.
+        # The worker now has a real child, resolving that UNKNOWN receipt.
+        data.pop('error', None)
+        data.pop('finishedAt', None)
+        commit_status(path, {**data, 'state': 'RUNNING'})
         code = wait_and_reap(proc, path)
         code = code if code >= 0 else 128 - code
-        write_json(path / 'status.json', {**data, 'state': 'EXITED',
-                   'exitCode': code, 'finishedAt': time.time()})
+        commit_status(path, {**data, 'state': 'EXITED',
+                             'exitCode': code, 'finishedAt': time.time()})
         return code
     except Exception as error:
         data = json.loads((path / 'status.json').read_text())
-        write_json(path / 'status.json', {**data, 'state': 'FAILED',
-                   'error': str(error), 'exitCode': 1, 'finishedAt': time.time()})
+        commit_status(path, {**data, 'state': 'FAILED',
+                             'error': str(error), 'exitCode': 1, 'finishedAt': time.time()})
         print(f'future-code: session failed: {error}', file=sys.stderr)
         return 1
     finally:
@@ -447,8 +474,8 @@ def main(args):
             if data['state'] in TERMINAL:
                 raise ValueError(f'session is already {data["state"]}; no process was signalled')
             tmux(path, 'kill-session', '-t', SESSION_NAME)
-            write_json(path / 'status.json', {**data, 'state': 'STOPPED',
-                       'exitCode': None, 'finishedAt': time.time()})
+            commit_status(path, {**data, 'state': 'STOPPED',
+                                 'exitCode': None, 'finishedAt': time.time()})
         return 0
     if command not in ('--persist', '--detach'):
         raise ValueError(f'unknown session command: {command}')
@@ -490,9 +517,8 @@ def main(args):
             (path / 'launch.json').unlink(missing_ok=True)
         data = json.loads((path / 'status.json').read_text())
         if data['state'] == 'STARTING':
-            write_json(path / 'status.json', {**data,
-                       'state': 'UNKNOWN' if uncertain else 'FAILED',
-                       'error': str(error), 'exitCode': None})
+            commit_status(path, {**data, 'state': 'UNKNOWN' if uncertain else 'FAILED',
+                                 'error': str(error), 'exitCode': None}, expected='STARTING')
         raise
     print(f'future-code: persistent session {path.name}; reconnect with future-code --attach {path.name}',
           file=sys.stderr, flush=True)
