@@ -24,19 +24,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: "1.4.2"
       - name: Toolchain versions
         run: |
           node --version
           bun --version
           python3 --version
           git --version
-      - name: Install the pinned TypeScript parser for scoped source evidence
-        run: |
-          npm install --prefix "$RUNNER_TEMP/foundry-parser" --no-audit --no-fund --ignore-scripts 'typescript@5.9.3'
-          ln -s "$RUNNER_TEMP/foundry-parser/node_modules" node_modules
+      - name: Install locked dependencies for the offline regression suites
+        run: bun install --frozen-lockfile --ignore-scripts
       - name: Paired warm dispatch gate
         run: |
           baseline=f679ab6ae86b304a89293fb330f559ff739f78df
