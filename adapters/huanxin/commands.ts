@@ -399,7 +399,12 @@ export function buildCapturedCommand(
   // is unbuffered and cap-exact on BOTH the Linux daemon (GNU coreutils 8.32)
   // and the macOS host; `stdbuf -o0 head` is the eager fallback where stdbuf
   // exists; plain `head` is the last resort (correct only without a straggler).
-  const reader = `binmode(STDIN);binmode(STDOUT);$|=1;my $c=${cap};my $n=0;while((my $r=sysread(STDIN,my $b,65536))>0){my $w=$b;if($n+length($w)>$c){$w=substr($w,0,$c-$n)}$n+=length($w);syswrite(STDOUT,$w);last if $n>=$c}`;
+  // A read error is distinct from EOF. A failed or short write must also
+  // return nonzero so the shell never acknowledges a partial capture.
+  const reader =
+    `binmode(STDIN);binmode(STDOUT);my $left=${cap};while($left>0){` +
+    `my $r=sysread(STDIN,my $b,$left<65536?$left:65536);exit 1 unless defined $r;last if $r==0;` +
+    `my $w=syswrite(STDOUT,$b);exit 1 unless defined($w) && $w==$r;$left-=$r}`;
   parts.push(
     `{ ${gc} ` +
       `__hx_o=$(mktemp "\${TMPDIR:-/tmp}/.hxcap.XXXXXX" 2>/dev/null); ` +
@@ -417,27 +422,27 @@ export function buildCapturedCommand(
       // form kept the daemon's SINGLE serial shell `busy` until the job exited
       // (hours → every later call starves and times out at waitMs+30s). The
       // producer writes `$__hx_o.st` the instant the FOREGROUND command exits,
-      // so we free the shell then; the straggler keeps draining harmlessly into
-      // the detached (eager-flushing) pipeline and is GC'd. The eager consumer
-      // already flushed the foreground bytes to disk by the time `.st` appears.
-      `( { { ${runCmd}; echo $? > "$__hx_o.st"; } | { __hx_cap > "$__hx_o"; cat >/dev/null; }; } >/dev/null 2>&1 </dev/null & ); ` +
-      // Wait for the FOREGROUND command to finish. Long foreground commands
-      // legitimately keep the shell busy here (same as waiting on them
-      // directly); `echo $?` always writes `.st` when the command exits (even
-      // on a non-zero status), and the daemon's own waitMs is the outer bound.
-      `__hx_i=0; while [ ! -f "$__hx_o.st" ] && [ $__hx_i -lt 60000 ]; do sleep 0.05; __hx_i=$(( __hx_i + 1 )); done; ` +
-      // Short settle + size-stability poll guards the final write without ever
-      // breaking on the first sample (which could race ahead of the capper's
-      // first write and read 0).
-      `sleep 0.1; __hx_p=0; __hx_a=x; while [ $__hx_p -lt 20 ]; do __hx_b=$(wc -c < "$__hx_o" 2>/dev/null | tr -d ' '); if [ "$__hx_a" = "$__hx_b" ]; then break; fi; __hx_a=$__hx_b; __hx_p=$(( __hx_p + 1 )); sleep 0.05; done; ` +
-      `__hx_s=$(cat "$__hx_o.st" 2>/dev/null); rm -f "$__hx_o.st" 2>/dev/null; __hx_n=$(wc -c < "$__hx_o" 2>/dev/null | tr -d ' '); ` +
+      // so a straggler may keep draining into the detached pipeline. Equal
+      // size samples can both precede the reader's first write. Wait for a
+      // positive acknowledgment after EOF or the byte cap instead.
+      `__hx_ready=$(mktemp "$__hx_o.ready.XXXXXX" 2>/dev/null) || __hx_ready=; ` +
+      `( { { ${runCmd}; echo $? > "$__hx_o.st"; } | { __hx_cap > "$__hx_o" && [ -n "$__hx_ready" ] && printf 1 > "$__hx_ready"; cat >/dev/null; }; } >/dev/null 2>&1 </dev/null & ); ` +
+      // Wait for a populated foreground status, then bound the separate wait
+      // for capture. A detached child may hold the pipe open indefinitely.
+      `__hx_i=0; while [ ! -s "$__hx_o.st" ] && [ $__hx_i -lt 60000 ]; do sleep 0.05; __hx_i=$(( __hx_i + 1 )); done; ` +
+      `__hx_p=0; while [ ! -s "$__hx_ready" ] && [ $__hx_p -lt 20 ]; do sleep 0.05; __hx_p=$(( __hx_p + 1 )); done; ` +
+      `__hx_s=$(cat "$__hx_o.st" 2>/dev/null); rm -f "$__hx_o.st" 2>/dev/null; ` +
       // Push only the TAIL to the xterm: the daemon captures the visible
       // viewport (last few KB), and read_file recovers the FULL output from
       // "$__hx_o" via outputPath. cat-ing the whole file pushes needless bytes
       // through the browser terminal/WebSocket (~+1.1s on multi-MB output,
       // measured live) for content the viewport then discards.
+      // Keep the actual exit status and any visible bytes on a stalled reader.
+      // The existing "-" sentinel tells the client completeness is unknown.
+      `if [ ! -s "$__hx_ready" ]; then __hx_path=-; __hx_n=0; ` +
+      `else rm -f -- "$__hx_ready"; __hx_path=$__hx_o; __hx_n=$(wc -c < "$__hx_o" 2>/dev/null | tr -d ' '); fi; ` +
       `tail -c ${TAIL_PUSH_BYTES} "$__hx_o"; ` +
-      `printf '\\n${OUT_SENTINEL}:%s:%s:%s\\n' "$__hx_s" "$__hx_n" "$__hx_o"; ` +
+      `printf '\\n${OUT_SENTINEL}:%s:%s:%s\\n' "$__hx_s" "$__hx_n" "$__hx_path"; ` +
       `else ` +
       `${runCmd}; __hx_s=$?; ` +
       `printf '\\n${OUT_SENTINEL}:%s:%s:%s\\n' "$__hx_s" 0 -; ` +

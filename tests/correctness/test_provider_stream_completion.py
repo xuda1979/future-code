@@ -356,6 +356,72 @@ class StreamCompletionTests(unittest.TestCase):
         live, _ = self.run_stream([wire], body_extra={"tools": [{"name": "Read"}, {"name": "Search"}]})
         self.assertIn("needle", live)
         self.assertEqual(live.count("event: content_block_stop"), 2)
+        events = [json.loads(line[6:]) for line in live.splitlines() if line.startswith("data: ")]
+        self.assertEqual([e["content_block"]["id"] for e in events if e["type"] == "content_block_start"], ["a", "b"])
+        self.assertEqual([e["index"] for e in events if e["type"] == "content_block_stop"], [0, 1])
+
+    def test_late_id_is_preserved_and_identified_arguments_still_stream(self):
+        handler = SimpleNamespace(wfile=io.BytesIO())
+        writer = proxy.FutureStreamWriter(handler, "test", "fixture", ["Read"])
+        writer.start()
+        writer.add_tool_calls([{"index": 0, "function": {"name": "Read", "arguments": '{"path":'}}])
+        writer.add_tool_calls([{"index": 0, "id": "provider-id"}])
+        preview = handler.wfile.getvalue().decode()
+        self.assertIn('"id":"provider-id"', preview)
+        self.assertIn("input_json_delta", preview)
+        self.assertNotIn("content_block_stop", preview)
+        writer.add_tool_calls([{"index": 0, "function": {"arguments": '"demo.py"}'}}])
+        writer.finish_reason = "tool_calls"
+        writer.finish()
+        events = [json.loads(line[6:]) for line in handler.wfile.getvalue().splitlines() if line.startswith(b"data: ")]
+        block, = [event["content_block"] for event in events if event["type"] == "content_block_start"]
+        self.assertEqual(block["id"], "provider-id")
+        self.assertEqual(json.loads("".join(e["delta"]["partial_json"] for e in events if e["type"] == "content_block_delta")), {"path": "demo.py"})
+
+    def test_duplicate_call_ids_never_release_parallel_tools(self):
+        calls = [{"index": i, "id": "duplicate", "function": {"name": "Read", "arguments": "{}"}} for i in range(2)]
+        wire = self.line({"tool_calls": calls}, "tool_calls")
+        live, _ = self.run_stream([wire])
+        self.assert_stream_failed(live)
+        buffered = json.dumps({"choices": [{"message": {"tool_calls": calls}, "finish_reason": "tool_calls"}]}).encode()
+        for payload in (wire, buffered):
+            for stream in (False, True):
+                with self.subTest(stream=stream, payload=payload):
+                    self.assertEqual(self.buffered_reply(payload, stream)[0], 502)
+
+    def test_unindexed_duplicates_cannot_merge_into_an_executable_call(self):
+        calls = [{"id": "a", "function": {"name": "Read", "arguments": part}}
+                 for part in ('{"path":', '"demo.py"}')]
+        wire = self.line({"tool_calls": calls}, "tool_calls")
+        live, _ = self.run_stream([wire])
+        self.assert_stream_failed(live)
+        self.assertEqual(self.buffered_reply(wire, False)[0], 502)
+        # Repeating an ID across frames identifies a legitimate continuation.
+        frames = [self.line({"tool_calls": calls[:1]}), self.line({"tool_calls": calls[1:]}, "tool_calls")]
+        live, _ = self.run_stream(frames)
+        self.assertEqual(live.count("event: content_block_stop"), 1)
+        self.assertEqual(self.buffered_reply(b"".join(frames), False)[0], 200)
+
+    def test_idless_no_argument_call_keeps_its_place_and_gets_an_object(self):
+        calls = [{"index": 0, "function": {"name": "List"}},
+                 {"index": 1, "id": "b", "function": {"name": "Read", "arguments": '{"path":"demo.py"}'}}]
+        wire = self.line({"tool_calls": calls}, "tool_calls")
+        live, _ = self.run_stream([wire], body_extra={"tools": [{"name": "List"}, {"name": "Read"}]})
+        events = [json.loads(line[6:]) for line in live.splitlines() if line.startswith("data: ")]
+        first, second = [e["content_block"] for e in events if e["type"] == "content_block_start"]
+        self.assertTrue(first["id"])
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual((first["name"], second["name"], second["id"]), ("List", "Read", "b"))
+        args = {e["index"]: json.loads(e["delta"]["partial_json"]) for e in events if e["type"] == "content_block_delta"}
+        self.assertEqual(args, {0: {}, 1: {"path": "demo.py"}})
+        self.assertEqual([e["index"] for e in events if e["type"] == "content_block_stop"], [0, 1])
+
+    def test_invalid_usage_cannot_fail_after_tool_release(self):
+        call = {"index": 0, "id": "read", "function": {"name": "Read", "arguments": "{}"}}
+        wire = self.line({"tool_calls": [call]}, "tool_calls") + b'data: {"choices":[],"usage":{"prompt_tokens":"invalid"}}\n\n'
+        live, _ = self.run_stream([wire])
+        self.assert_stream_failed(live)
+        self.assertEqual(self.buffered_reply(wire, False)[0], 502)
 
     def test_buffered_sse_nameless_arguments_require_a_single_offered_tool(self):
         wire = self.line({"tool_calls": [{"index": 0, "function": {"arguments": '{"path":"demo.py"}'}}]}, "tool_calls")

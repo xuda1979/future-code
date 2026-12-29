@@ -686,6 +686,30 @@ async function* queryLoop(
 
     const assistantMessages: AssistantMessage[] = []
     const toolResults: (UserMessage | AttachmentMessage)[] = []
+    // Each update is drained once, either during model streaming or afterwards.
+    // Hook stops and context changes must survive either completion order.
+    let shouldPreventContinuation = false
+    let updatedToolUseContext = toolUseContext
+    function recordToolUpdate(update: { message?: Message; newContext?: ToolUseContext }) {
+      if (update.message) {
+        if (
+          update.message.type === 'attachment' &&
+          update.message.attachment.type === 'hook_stopped_continuation'
+        ) {
+          shouldPreventContinuation = true
+        }
+        toolResults.push(
+          ...normalizeMessagesForAPI(
+            [update.message],
+            toolUseContext.options.tools,
+          ).filter(_ => _.type === 'user'),
+        )
+      }
+      if (update.newContext) {
+        updatedToolUseContext = { ...update.newContext, queryTracking }
+      }
+    }
+
     // @see https://docs.future.com/en/docs/build-with-future/tool-use
     // Note: stop_reason === 'tool_use' is unreliable -- it's not always set correctly.
     // Set during streaming whenever a tool_use block arrives — the sole
@@ -1054,15 +1078,8 @@ async function* queryLoop(
               !toolUseContext.abortController.signal.aborted
             ) {
               for (const result of streamingToolExecutor.getCompletedResults()) {
-                if (result.message) {
-                  yield result.message
-                  toolResults.push(
-                    ...normalizeMessagesForAPI(
-                      [result.message],
-                      toolUseContext.options.tools,
-                    ).filter(_ => _.type === 'user'),
-                  )
-                }
+                if (result.message) yield result.message
+                recordToolUpdate(result)
               }
             }
           }
@@ -1919,9 +1936,6 @@ async function* queryLoop(
       return { reason: 'completed' }
     }
 
-    let shouldPreventContinuation = false
-    let updatedToolUseContext = toolUseContext
-
     queryCheckpoint('query_tool_execution_start')
     activity({ kind: 'phase', phase: 'tools' })
 
@@ -1948,27 +1962,8 @@ async function* queryLoop(
       if (update.message) {
         activity({ kind: 'progress' })
         yield update.message
-
-        if (
-          update.message.type === 'attachment' &&
-          update.message.attachment.type === 'hook_stopped_continuation'
-        ) {
-          shouldPreventContinuation = true
-        }
-
-        toolResults.push(
-          ...normalizeMessagesForAPI(
-            [update.message],
-            toolUseContext.options.tools,
-          ).filter(_ => _.type === 'user'),
-        )
       }
-      if (update.newContext) {
-        updatedToolUseContext = {
-          ...update.newContext,
-          queryTracking,
-        }
-      }
+      recordToolUpdate(update)
     }
     queryCheckpoint('query_tool_execution_end')
 

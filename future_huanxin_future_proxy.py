@@ -391,6 +391,17 @@ def parse_tool_input(arguments: Any) -> dict[str, Any]:
     return parsed
 
 
+def resolve_tool_id(raw_id: Any, seen: set[str]) -> str:
+    """Each result must identify exactly one call within this turn."""
+    if raw_id is not None and not isinstance(raw_id, str):
+        raise ValueError("Invalid upstream tool call ID")
+    call_id = raw_id or f"toolu_{uuid.uuid4().hex[:12]}"
+    if call_id in seen:
+        raise ValueError("Duplicate upstream tool call ID")
+    seen.add(call_id)
+    return call_id
+
+
 def validate_completion(reason: Any, has_tools: bool) -> None:
     if not isinstance(reason, str) or not reason:
         raise ValueError("Upstream response ended without a completion reason")
@@ -1148,10 +1159,19 @@ def tool_call_deltas(deltas: Any, calls: dict[int, Any]):
         return
     if not isinstance(deltas, list):
         raise ValueError("Invalid upstream tool calls")
+    frame_ids: set[str] = set()
     for position, raw in enumerate(deltas):
         if not isinstance(raw, dict):
             raise ValueError("Invalid upstream tool delta")
         call_id = raw.get("id")
+        if call_id is not None and not isinstance(call_id, str):
+            raise ValueError("Invalid upstream tool call ID")
+        if call_id:
+            # Distinct entries in this frame must not be joined by ID into
+            # one valid-looking call. Later frames may continue the same ID.
+            if call_id in frame_ids:
+                raise ValueError("Duplicate upstream tool call ID")
+            frame_ids.add(call_id)
         index = raw.get("index")
         if index is None:
             # Gateways sometimes omit indices on self-contained calls. A
@@ -1896,6 +1916,7 @@ def future_response(server: ThreadingHTTPServer, body: dict[str, Any], upstream:
         raise ValueError("Invalid upstream tool calls")
     validate_completion(choice.get("finish_reason"), bool(tool_calls))
     if isinstance(tool_calls, list):
+        seen_ids: set[str] = set()
         for tool_call in tool_calls:
             if not isinstance(tool_call, dict):
                 raise ValueError("Invalid upstream tool call")
@@ -1911,7 +1932,7 @@ def future_response(server: ThreadingHTTPServer, body: dict[str, Any], upstream:
                     name = offered[0]["function"]["name"]
             if not isinstance(name, str) or not name:
                 raise ValueError("Missing upstream tool name")
-            call_id = tool_call.get("id") if isinstance(tool_call.get("id"), str) else f"toolu_{uuid.uuid4().hex[:12]}"
+            call_id = resolve_tool_id(tool_call.get("id"), seen_ids)
             content_blocks.append(
                 {
                     "type": "tool_use",
@@ -2014,6 +2035,7 @@ class FutureStreamWriter:
         self.text_index: int | None = None
         self.thinking_index: int | None = None
         self.tool_blocks: dict[int, dict[str, Any]] = {}
+        self.next_tool_index = 0
         self.reasoning_buffer: list[str] = []
         # All generated output (text, reasoning, tool arguments) so finish()
         # can estimate output_tokens when the upstream reports no usage.
@@ -2126,7 +2148,7 @@ class FutureStreamWriter:
             "content_block_start",
             {
                 "index": block["future_index"],
-                "content_block": {"type": "tool_use", "id": block["id"] or f"toolu_{uuid.uuid4().hex[:12]}", "name": block["name"], "input": {}},
+                "content_block": {"type": "tool_use", "id": block["id"], "name": block["name"], "input": {}},
             },
         )
         self._flush_tool_arguments(block)
@@ -2167,10 +2189,19 @@ class FutureStreamWriter:
                 # turns and can turn a valid call into a different operation.
                 block["arguments"].append(arguments)
                 self.text_parts.append(arguments)
-            if not block["started"] and block["name"]:
-                self._start_tool_block(block)
-            elif block["started"]:
+            if block["started"]:
                 self._flush_tool_arguments(block)
+        self._start_ready_tools()
+
+    def _start_ready_tools(self) -> None:
+        # A start event fixes both the public ID and the position. A later
+        # frame can still supply the ID or fill a gap in provider indices.
+        while self.next_tool_index in self.tool_blocks:
+            block = self.tool_blocks[self.next_tool_index]
+            if not block["id"] or not block["name"]:
+                break
+            self._start_tool_block(block)
+            self.next_tool_index += 1
 
     def finish(self) -> None:
         # A transport EOF alone is not model completion. Never close a partial
@@ -2178,51 +2209,46 @@ class FutureStreamWriter:
         # stream, and never guess one tool from several offered tools.
         validate_completion(self.finish_reason, bool(self.tool_blocks))
         validate_tool_indices(self.tool_blocks)
-        for block in self.tool_blocks.values():
+        seen_ids: set[str] = set()
+        for index in range(len(self.tool_blocks)):
+            block = self.tool_blocks[index]
+            block["id"] = resolve_tool_id(block["id"], seen_ids)
             if not block["name"]:
                 if block.get("has_arguments") and len(self.tool_names) == 1:
                     block["name"] = self.tool_names[0]
                 else:
                     raise ValueError("Upstream did not identify its tool call")
             parse_tool_input("".join(block["arguments"]))
+        # The client may execute a tool as soon as it receives its stop event.
+        # Parse the final usage frame before releasing any member of the batch.
+        usage = self.usage or {}
+        input_tokens = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
+        output_tokens = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
         # Close any open thinking block first. If GLM produced only reasoning
         # (no text, no tool calls), ensure at least an empty text block exists
         # so the Future message shape is valid and Future Code doesn't render
         # an empty turn. The reasoning itself is already surfaced via the
         # thinking block streamed in add_reasoning().
         self._close_thinking()
-        # GLM 5.2's streaming tool_call deltas omit the function name (they only
-        # carry {"index":0,"function":{"arguments":""}}). If the upstream signalled
-        # finish_reason="tool_calls" but we never started a tool block (because
-        # add_tool_calls waits for a name), resolve the name from the request's
-        # tool list and synthesize the tool_use block so Future Code actually
-        # receives the tool call instead of a silent end_turn.
-        if self.finish_reason == "tool_calls":
-            for oai_index, block in self.tool_blocks.items():
-                if block["started"]:
-                    continue
-                if block["name"]:
-                    self._start_tool_block(block)
-                    if not block["arguments"]:
-                        self._send(
-                            "content_block_delta",
-                            {"index": block["future_index"], "delta": {"type": "input_json_delta", "partial_json": "{}"}},
-                        )
-                    self.any_output = True
+        self._start_ready_tools()
+        for index in range(len(self.tool_blocks)):
+            block = self.tool_blocks[index]
+            if not block["arguments"]:
+                self._send(
+                    "content_block_delta",
+                    {"index": block["future_index"], "delta": {"type": "input_json_delta", "partial_json": "{}"}},
+                )
+                self.any_output = True
         if not self.any_output:
             self._ensure_text_open()
             self.any_output = True
         self._close_text()
-        for block in self.tool_blocks.values():
-            if block["started"] and block["future_index"] is not None:
-                self._send("content_block_stop", {"index": block["future_index"]})
-        has_tool = any(block["started"] for block in self.tool_blocks.values())
+        for index in range(len(self.tool_blocks)):
+            self._send("content_block_stop", {"index": self.tool_blocks[index]["future_index"]})
+        has_tool = bool(self.tool_blocks)
         stop_reason = "tool_use" if has_tool else "end_turn"
         if self.finish_reason == "length" and not has_tool:
             stop_reason = "max_tokens"
-        usage = self.usage or {}
-        input_tokens = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
-        output_tokens = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
         if input_tokens + output_tokens <= 0:
             # Upstream reported no usable usage. Estimate both sides from the
             # request body and the generated output so Future Code receives a
