@@ -5,6 +5,7 @@ One private tmux server per invocation preserves the invoking environment withou
 copying credentials into command lines or serializing environment variables.
 Attach/status never restart a command or infer objective completion from exit 0.
 """
+from contextlib import contextmanager
 import fcntl
 import json
 import os
@@ -49,20 +50,6 @@ WORKER_REAP_TICK_SECONDS = 60                  # proc.wait poll granularity
 # stay empty and are never removed on exit/crash — accumulating one inode per
 # run over days. Reap only empty files past this window.
 PROXY_LOG_RETENTION_SECONDS = 24 * 3600
-# A crash leaves status.json at RUNNING while the private server is gone. status()
-# reconciles that to UNKNOWN in memory on every call; if it never persists the
-# reconcile, each dead session re-spawns `tmux has-session` on every listing so
-# `--sessions`/`--gc` latency grows linearly with the dead count (144 of 157
-# sessions observed). These has-session stderr markers prove the *server* is
-# unreachable — not just a missing session mid-boot — so we may persist UNKNOWN
-# once. Deliberately excludes "can't find session": a listing racing a just
-# created session could see that while the server is still coming up.
-DEAD_SERVER_MARKERS = (
-    'no such file or directory',
-    'no server running',
-    'server exited unexpectedly',
-    'error connecting to',
-)
 
 
 def root():
@@ -109,8 +96,14 @@ def is_dead_server(result):
     gone (dead socket / exited server) rather than a transient miss while a
     freshly created session is still booting. Only these markers let status()
     persist UNKNOWN so dead sessions stop costing a has-session spawn per list."""
-    text = (result.stderr or '').lower()
-    return any(marker in text for marker in DEAD_SERVER_MARKERS)
+    text = (result.stderr or '').strip().lower()
+    # "error connecting to" alone also covers permission and resource errors.
+    return result.returncode == 1 and (
+        text in ('no server running', 'server exited unexpectedly')
+        or text.startswith('no server running on ')
+        or (text.startswith('error connecting to ') and
+            text.endswith(('(no such file or directory)', '(connection refused)')))
+    )
 
 
 def read_status(path):
@@ -127,6 +120,17 @@ def read_status(path):
                 'error': f'unreadable session status: {error}'}
 
 
+@contextmanager
+def locked_session(path):
+    """Serialize status writes and final removal on the stable directory."""
+    directory = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(directory)
+
+
 def commit_status(path, data, *, expected=None):
     """Serialize status transitions without holding a lock across tmux calls.
 
@@ -134,9 +138,7 @@ def commit_status(path, data, *, expected=None):
     probe cannot supersede a stop or exit. A confirmed outcome can still
     replace UNKNOWN if the probe won the race.
     """
-    directory = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        fcntl.flock(directory, fcntl.LOCK_EX)
+    with locked_session(path):
         current = read_status(path)
         if current['state'] in {'STOPPED', 'EXITED', 'FAILED'}:
             return current
@@ -144,8 +146,6 @@ def commit_status(path, data, *, expected=None):
             return current
         write_json(path / 'status.json', data)
         return data
-    finally:
-        os.close(directory)
 
 
 def status(path):
@@ -216,16 +216,18 @@ def reap_sockets(keep=None):
             continue
         if match.group(1) in keep:
             continue
-        # A socket with no live server is a stale file: has-session fails.
-        result = subprocess.run(['tmux', '-L', name, '-f', '/dev/null',
-                                 'has-session', '-t', SESSION_NAME],
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
-        if result.returncode == 0:
-            continue  # live server still owns it
         try:
+            before = entry.lstat()
+            result = subprocess.run(['tmux', '-L', name, '-f', '/dev/null',
+                                     'has-session', '-t', SESSION_NAME],
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                    text=True, timeout=10)
+            # Never unlink a replacement socket or trust a transient client error.
+            if not is_dead_server(result) or not os.path.samestat(before, entry.lstat()):
+                continue
             entry.unlink()
             removed.append(name)
-        except OSError:
+        except (OSError, subprocess.TimeoutExpired):
             pass
     return removed
 
@@ -280,22 +282,39 @@ def reap_sessions(now=None):
     now = time.time() if now is None else now
     finished = []
     for path in session_dirs():
-        data = status(path)  # reconciles dead servers to UNKNOWN
+        try:
+            data = status(path)  # reconciles dead servers to UNKNOWN
+        except (OSError, subprocess.TimeoutExpired):
+            continue
         if data['state'] not in TERMINAL:
             continue  # RUNNING (or a still-live server): never reap
-        finished.append((_finished_at(data, path), path))
+        if data['state'] == 'UNKNOWN':
+            # A transient miss can be UNKNOWN only in the display snapshot.
+            # The persisted RUNNING receipt still owns its logs and registry.
+            data = read_status(path)
+            if data['state'] not in TERMINAL and data['state'] != 'STARTING':
+                continue
+        finished.append((_finished_at(data, path), path, data))
     finished.sort()  # oldest first
     removed = []
     excess = len(finished) - SESSION_MAX_RETAINED
-    for index, (finished_at, path) in enumerate(finished):
+    for index, (finished_at, path, data) in enumerate(finished):
         old = now - finished_at > SESSION_RETENTION_SECONDS
         over_cap = index < excess and now - finished_at > SESSION_MIN_RETAINED_SECONDS
         if not (old or over_cap):
             continue
         try:
-            shutil.rmtree(path)
-            removed.append(path.name)
-        except OSError:
+            # A timed-out launch can still acquire an owner. Probe only when
+            # due for deletion, outside the lock, then fence late receipts.
+            if data['state'] in ('UNKNOWN', 'STARTING'):
+                if not is_dead_server(tmux(path, 'has-session', '-t', SESSION_NAME, check=False)):
+                    continue
+            with locked_session(path):
+                if read_status(path) != data:
+                    continue
+                shutil.rmtree(path)
+                removed.append(path.name)
+        except (OSError, subprocess.TimeoutExpired):
             pass
     return removed
 

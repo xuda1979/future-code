@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { register } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { register, stripTypeScriptTypes } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 register('./streaming-tool-executor-loader.mjs', import.meta.url);
@@ -30,6 +31,59 @@ function fixture(run: (...args: any[]) => AsyncGenerator<any>) {
       ? update.message.message.content.filter((block: any) => block.type === 'tool_result') : []);
   };
   return { executor, add, drain, context, inProgress: () => [...inProgress] };
+}
+
+// Run both production drains and the query's stop decision against the real
+// executor. Only the surrounding model, telemetry and API formatting are absent.
+const query = readFileSync(new URL('../../src/query.ts', import.meta.url), 'utf8');
+function between(start: string, end: string) {
+  const from = query.indexOf(start);
+  const to = query.indexOf(end, from + start.length);
+  assert.ok(from >= 0 && to > from, `missing query region ${start}`);
+  return query.slice(from + start.length, to);
+}
+const drainTurn = new Function(stripTypeScriptTypes(`
+  async function* drain(streamingToolExecutor, toolUseContext) {
+    const queryTracking = { depth: 3 }, queryChainIdForAnalytics = 'test';
+    toolUseContext.queryTracking = queryTracking;
+    const normalizeMessagesForAPI = messages => messages;
+    const activity = () => {}, logEvent = () => {}, queryCheckpoint = () => {};
+    ${between('    const assistantMessages: AssistantMessage[] = []', "    queryCheckpoint('query_setup_start')")}
+    ${between("activity({ kind: 'phase', phase: 'model-tools' })\n              }\n            }",
+        "\n          }\n          queryCheckpoint('query_api_streaming_end')")}
+    yield { type: 'test_boundary' };
+    ${between("      return { reason: 'completed' }\n    }\n\n", "    queryCheckpoint('query_tool_execution_end')")}
+    ${between('// If a hook indicated to prevent continuation, stop here', '// Only completed successful tool results')}
+    return { reason: 'next_turn', marker: updatedToolUseContext.marker, depth: updatedToolUseContext.queryTracking.depth,
+      results: toolResults.length };
+  }
+`, { mode: 'strip' }) + '\nreturn drain;')();
+
+for (const early of [false, true]) {
+  for (const stop of [true, false]) {
+    test(`${early ? 'early' : 'late'} tool drain ${stop ? 'honors hook stop' : 'retains the updated context'} exactly once`, async () => {
+      const f = fixture(async function* (call) {
+        yield { ...result(call.id), contextModifier: {
+          modifyContext: (ctx: any) => ({ ...ctx, marker: 'modified' }),
+        } };
+        if (stop) yield { message: { type: 'attachment', attachment: { type: 'hook_stopped_continuation' } } };
+      });
+      f.add('effect', 'Write');
+      if (early) await new Promise(resolve => setImmediate(resolve));
+      const turn = drainTurn(f.executor, f.context);
+      const emitted = [];
+      let item = await turn.next();
+      while (!item.done) {
+        emitted.push(item.value.type);
+        item = await turn.next();
+      }
+      const messages = stop ? ['user', 'attachment'] : ['user'];
+      assert.deepEqual(emitted, early ? [...messages, 'test_boundary'] : ['test_boundary', ...messages]);
+      assert.deepEqual(item.value, stop ? { reason: 'hook_stopped' } :
+        { reason: 'next_turn', marker: 'modified', depth: 3, results: 1 });
+      assert.deepEqual(f.inProgress(), []);
+    });
+  }
 }
 
 test('a throwing tool stream becomes one paired error and later work completes', { timeout: 2000 }, async () => {

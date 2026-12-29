@@ -310,6 +310,88 @@ class SessionStatusRace(unittest.TestCase):
                 self.assertEqual(module.status(self.path), terminal)
                 self.assertEqual(module.read_status(self.path), terminal)
 
+    def test_gc_keeps_old_session_and_socket_on_inconclusive_probes(self):
+        module = self.module
+        session_id = 'a' * 16
+        path = self.path / session_id
+        running = {**self.running, 'id': session_id}
+        log = path / 'output.log'
+        name = f'future-code-{os.getuid()}-{session_id}'
+        with patch.dict(os.environ, FUTURE_CODE_SESSION_DIR=str(self.path),
+                        TMUX_TMPDIR=str(self.path)):
+            module.socket_dir().mkdir()
+            sock = module.socket_dir() / name
+            now = time.time() + module.SESSION_RETENTION_SECONDS + 3600
+            for error in ("can't find session: future-code", 'protocol version mismatch',
+                          'error connecting to /tmp/socket (Permission denied)'):
+                with self.subTest(error=error), patch.object(
+                        module.subprocess, 'run', return_value=subprocess.CompletedProcess(
+                            [], 1, stderr=error)):
+                    path.mkdir(exist_ok=True)
+                    sock.touch()
+                    log.write_text('still working')
+                    module.write_json(path / 'status.json', running)
+                    self.assertEqual(module.reap_sessions(now), [])
+                    self.assertEqual(module.read_status(path), running)
+                    self.assertEqual(log.read_text(), 'still working')
+                    self.assertEqual(module.reap_sockets(), [])
+                    self.assertTrue(sock.exists())
+            with patch.object(module.subprocess, 'run',
+                              side_effect=subprocess.TimeoutExpired(['tmux'], timeout=10)):
+                self.assertEqual(module.reap_sessions(now), [])
+                self.assertEqual(module.read_status(path), running)
+                self.assertEqual(module.reap_sockets(), [])
+                self.assertTrue(sock.exists())
+
+    def test_gc_rechecks_uncertain_receipts_and_preserves_late_launch(self):
+        module = self.module
+        path = self.path / ('b' * 16)
+        path.mkdir()
+        unknown = {'id': path.name, 'state': 'UNKNOWN', 'exitCode': None, 'finishedAt': 1}
+        module.write_json(path / 'status.json', unknown)
+        with patch.dict(os.environ, FUTURE_CODE_SESSION_DIR=str(self.path)):
+            module.tmux = lambda *a, **kw: subprocess.CompletedProcess([], 0)
+            self.assertEqual(module.reap_sessions(), [])
+            self.assertEqual(module.read_status(path), unknown)
+
+            def late_worker(*args, **kwargs):
+                module.commit_status(path, {**self.running, 'id': path.name})
+                return subprocess.CompletedProcess([], 1, stderr='no server running')
+
+            module.tmux = late_worker
+            self.assertEqual(module.reap_sessions(), [])
+            self.assertEqual(module.read_status(path)['state'], 'RUNNING')
+
+    def test_gc_removes_confirmed_dead_session_and_only_the_probed_socket(self):
+        module = self.module
+        path = self.path / ('c' * 16)
+        path.mkdir()
+        module.write_json(path / 'status.json', {**self.running, 'id': path.name})
+        dead = subprocess.CompletedProcess(
+            [], 1, stderr='error connecting to /tmp/socket (No such file or directory)')
+        self.assertTrue(module.is_dead_server(
+            subprocess.CompletedProcess([], 1, stderr='no server running on /tmp/socket')))
+        with patch.dict(os.environ, FUTURE_CODE_SESSION_DIR=str(self.path),
+                        TMUX_TMPDIR=str(self.path)):
+            module.tmux = lambda *a, **kw: dead
+            self.assertEqual(module.reap_sessions(time.time() + module.SESSION_RETENTION_SECONDS + 3600),
+                             [path.name])
+            module.socket_dir().mkdir()
+            sock = module.socket_dir() / f'future-code-{os.getuid()}-{path.name}'
+            sock.touch()
+
+            def replace_socket(*args, **kwargs):
+                sock.rename(self.path / 'old-socket')
+                sock.touch()
+                return dead
+
+            with patch.object(module.subprocess, 'run', side_effect=replace_socket):
+                self.assertEqual(module.reap_sockets(), [])
+                self.assertTrue(sock.exists())
+            with patch.object(module.subprocess, 'run', return_value=dead):
+                self.assertEqual(module.reap_sockets(), [sock.name])
+                self.assertFalse(sock.exists())
+
 
 class TerminalLogBounds(unittest.TestCase):
     def test_log_rotation_bounds_disk_without_dropping_latest_output(self):

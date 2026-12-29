@@ -31,7 +31,7 @@ const stripSignatureBlocks = new Function('feature', 'isConnectorTextBlock', sig
 // services are injected; durable objective decisions and state remain real.
 const source = readFileSync(new URL('../../src/query.ts', import.meta.url), 'utf8');
 const start = source.indexOf('      // A completed model turn is not a completed explicitly opted-in R&D goal.');
-const end = source.indexOf('\n    }\n\n    let shouldPreventContinuation', start);
+const end = source.indexOf("\n    }\n\n    queryCheckpoint('query_tool_execution_start')", start);
 assert.ok(start > 0 && end > start);
 const body = source.slice(start, end);
 const compiled = stripTypeScriptTypes([
@@ -452,7 +452,7 @@ test('an old in-flight failure cannot authenticate a later objective or steering
 // single API 400 quota error permanently paused an autonomous loop, which then
 // emitted "Paused per host directive … Say the word to resume" and sat idle.
 const apiRegionStart = source.indexOf('      const noUsableResponse = activeGoal &&');
-const apiRegionEnd = source.indexOf('\n    }\n\n    let shouldPreventContinuation', apiRegionStart);
+const apiRegionEnd = source.indexOf("\n    }\n\n    queryCheckpoint('query_tool_execution_start')", apiRegionStart);
 assert.ok(apiRegionStart > 0 && apiRegionEnd > apiRegionStart);
 const apiBody = source.slice(apiRegionStart, apiRegionEnd);
 const apiCompiled = stripTypeScriptTypes([
