@@ -399,7 +399,12 @@ export function buildCapturedCommand(
   // is unbuffered and cap-exact on BOTH the Linux daemon (GNU coreutils 8.32)
   // and the macOS host; `stdbuf -o0 head` is the eager fallback where stdbuf
   // exists; plain `head` is the last resort (correct only without a straggler).
-  const reader = `binmode(STDIN);binmode(STDOUT);$|=1;my $c=${cap};my $n=0;while((my $r=sysread(STDIN,my $b,65536))>0){my $w=$b;if($n+length($w)>$c){$w=substr($w,0,$c-$n)}$n+=length($w);syswrite(STDOUT,$w);last if $n>=$c}`;
+  // A read error is distinct from EOF. A failed or short write must also
+  // return nonzero so the shell never acknowledges a partial capture.
+  const reader =
+    `binmode(STDIN);binmode(STDOUT);my $left=${cap};while($left>0){` +
+    `my $r=sysread(STDIN,my $b,$left<65536?$left:65536);exit 1 unless defined $r;last if $r==0;` +
+    `my $w=syswrite(STDOUT,$b);exit 1 unless defined($w) && $w==$r;$left-=$r}`;
   parts.push(
     `{ ${gc} ` +
       `__hx_o=$(mktemp "\${TMPDIR:-/tmp}/.hxcap.XXXXXX" 2>/dev/null); ` +

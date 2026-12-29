@@ -445,6 +445,22 @@ test("commands: failed reader preserves exit status and cannot certify completen
   assert.equal(parsed.path, "-");
 });
 
+test("commands: Perl capture cannot acknowledge failed reads or writes", t => {
+  if (spawnSync("perl", ["-e", "exit 0"]).status !== 0) return t.skip("requires Perl");
+  // Close the handle inside Perl. On startup it may reopen a missing fd
+  // as /dev/null, which would turn the fault into an ordinary EOF.
+  for (const closedFd of ["STDIN", "STDOUT"]) {
+    const cmd = buildCapturedCommand("echo PAYLOAD; exit 3");
+    const run = spawnSync("bash", ["-c", `perl() { command perl -e 'close ${closedFd};' "$@"; }; ` + cmd],
+      { encoding: "utf8", timeout: 5000 });
+    assert.equal(run.status, 0, run.stderr);
+    const parsed = parseCapturedOutput(run.stdout);
+    assert.ok(parsed);
+    assert.equal(parsed.status, 3);
+    assert.equal(parsed.path, "-", `reader with ${closedFd} reported a complete file`);
+  }
+});
+
 test("commands: buildCapturedCommand caps a >8MiB flood without killing the producer", () => {
   // A runaway producer must not fill the shared training-disk /tmp. The stream
   // is capped at CAPTURE_CAP_BYTES (head kept) while the rest drains to EOF, so
