@@ -418,6 +418,33 @@ test("commands: buildCapturedCommand emits VALID shell that runs + preserves sta
   assert.ok(parsed!.bytes < CAPTURE_CAP_BYTES);
 });
 
+test("commands: a slow reader cannot turn a completed command into empty output", () => {
+  // Force the consumer to start after the producer exits. The old size poll
+  // accepted the empty file twice before the first write reached disk.
+  const cmd = buildCapturedCommand("echo FIRST; echo LAST; exit 7");
+  const run = spawnSync("bash", ["-c", "perl() { sleep 0.4; cat; }; " + cmd],
+    { encoding: "utf8", timeout: 5000 });
+  assert.equal(run.status, 0, run.stderr);
+  const parsed = parseCapturedOutput(run.stdout);
+  assert.ok(parsed);
+  assert.equal(parsed.status, 7);
+  assert.equal(parsed.output, "FIRST\nLAST\n\n");
+  assert.equal(parsed.bytes, 11);
+  assert.notEqual(parsed.path, "-");
+});
+
+test("commands: failed reader preserves exit status and cannot certify completeness", () => {
+  const cmd = buildCapturedCommand("echo VISIBLE; exit 9");
+  const run = spawnSync("bash", ["-c", "perl() { cat; return 1; }; " + cmd],
+    { encoding: "utf8", timeout: 5000 });
+  assert.equal(run.status, 0, run.stderr);
+  const parsed = parseCapturedOutput(run.stdout);
+  assert.ok(parsed);
+  assert.equal(parsed.status, 9);
+  assert.ok(parsed.output.includes("VISIBLE"));
+  assert.equal(parsed.path, "-");
+});
+
 test("commands: buildCapturedCommand caps a >8MiB flood without killing the producer", () => {
   // A runaway producer must not fill the shared training-disk /tmp. The stream
   // is capped at CAPTURE_CAP_BYTES (head kept) while the rest drains to EOF, so
